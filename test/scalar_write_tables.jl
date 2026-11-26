@@ -22,7 +22,14 @@ lit(elems; kwargs...) = generate(vout, SU.Const{SymReal}(elems); kwargs...)
 without_tables() = Dict{Any, Any}(Code.SCALAR_WRITE_TABLES_KEY => false)
 call(ex, args...) = Base.invokelatest(eval(ex), args...)
 uses_tables(ex) = occursin(r"fill_constant_at!|set_constants!", string(ex))
-nbatches(ex) = count("batched_setindex!", string(ex))
+# The calls `batched_setindex!(buffer, (indices...), values...)` in `ex`.
+function batch_calls(ex, calls = Expr[])
+    ex isa Expr || return calls
+    ex.head === :call && ex.args[1] === Code.batched_setindex! && Meta.isexpr(ex.args[3], :tuple) && push!(calls, ex)
+    foreach(arg -> batch_calls(arg, calls), ex.args)
+    return calls
+end
+nbatches(ex) = length(batch_calls(ex))
 
 pv = collect(1.0:8.0)
 
@@ -59,10 +66,14 @@ end
     @test call(ex, fill(NaN, 6, 8), pv) == expected
     # Only the non-constant values are left to the batches, in the order of the memory.
     ndynamic = count(((i, j),) -> (i + j) % 5 == 0, nz)
-    batch = only(m.captures[1] for m in eachmatch(r"batched_setindex!\)\([^,]+, \((.*?)\), \(CartesianIndex", str))
-    @test count("convert", batch) == ndynamic
-    cart = [parse.(Int, m.captures) for m in eachmatch(r"CartesianIndex\((\d+), (\d+)\)", last(split(str, batch)))][1:ndynamic]
-    @test issorted(cart; by = reverse)
+    calls = batch_calls(ex)
+    @test all(c -> length(c.args) - 3 == length(c.args[3].args) <= Code.BATCHED_SETINDEX_BATCH_SIZE, calls)
+    cart = reduce(vcat, [c.args[3].args for c in calls])
+    @test length(cart) == ndynamic && issorted(cart)
+    @test length(calls) == cld(ndynamic, Code.BATCHED_SETINDEX_BATCH_SIZE)
+    # The last call, and only that one, is inlined (see `emit_scalar_writes!`).
+    inlined(x) = x isa Expr && ((x.head === :macrocall && x.args[1] == GlobalRef(Base, Symbol("@inline")) && x.args[end] in calls) + sum(inlined, x.args; init = 0))
+    @test inlined(ex) == 1
     # Every value is converted to the element type, one element at a time.
     @test call(ex, fill(NaN32, 6, 8), pv) == Float32.(expected)
     res = call(ex, Matrix{BigFloat}(undef, 6, 8), pv)
@@ -82,11 +93,10 @@ end
         big, SU.ArrayMaker{SymReal}([[k:k] for k in 1:n], Any[SU.Const{SymReal}([e]) for e in elems(n)]); kwargs...
     )
     small, large = gen(700), gen(7000)
-    # One batch per `BATCHED_SETINDEX_BATCH_SIZE` non-constant values and one call for
-    # the single one among the elements, nothing per constant.
-    @test nbatches(small) == cld(70, Code.BATCHED_SETINDEX_BATCH_SIZE) + 1
-    @test nbatches(large) == cld(700, Code.BATCHED_SETINDEX_BATCH_SIZE) + 1
-    @test nbatches(gen(700; rewrites = without_tables())) == cld(699, Code.BATCHED_SETINDEX_BATCH_SIZE) + 1
+    # One batch per `BATCHED_SETINDEX_BATCH_SIZE` non-constant values, nothing per constant.
+    @test nbatches(small) == cld(70, Code.BATCHED_SETINDEX_BATCH_SIZE)
+    @test nbatches(large) == cld(700, Code.BATCHED_SETINDEX_BATCH_SIZE)
+    @test nbatches(gen(700; rewrites = without_tables())) == cld(699, Code.BATCHED_SETINDEX_BATCH_SIZE)
     buf = fill(NaN, 7000)
     call(large, buf, pv)
     @test buf == [i % 10 == 0 ? pv[1] + i : i % 3 == 0 ? 2.5 : 0.25 * i for i in 1:7000]

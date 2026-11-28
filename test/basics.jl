@@ -891,6 +891,23 @@ end
     @test unwrap_const(substitute(exp(a), Dict(a=>2); fold = Val(true))) ≈ exp(2)
 end
 
+@testset "`substitute` with untyped rules caches shared subexpressions" begin
+    @syms a b c
+    # Each level uses the previous one twice: O(K) distinct nodes, O(2^K) tree size.
+    ex = a
+    for _ in 1:6
+        ex = sin(ex) * cos(ex) + c
+    end
+    nvisits = Ref(0)
+    filterer = x -> (nvisits[] += 1; SymbolicUtils.default_substitute_filter(x))
+    typed = substitute(ex, Dict(a => b); filterer)
+    ntyped = nvisits[]
+    nvisits[] = 0
+    untyped = substitute(ex, Dict{Any, Any}(a => b); filterer)
+    @test isequal(untyped, typed)
+    @test nvisits[] == ntyped
+end
+
 @testset "query" begin
     @syms a b c
     @test query(isequal(a), a + b)

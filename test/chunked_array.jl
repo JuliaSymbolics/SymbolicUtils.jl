@@ -26,6 +26,22 @@ struct RawNumber <: Real
     RawNumber(v, ::Val{:raw}) = new(v)
 end
 
+# Promotion that is not associative: `Source + Int -> First`, `First + Int -> Final`.
+struct SourceAmount <: Real
+    v::Int
+end
+struct FirstAmount <: Real
+    v::Int
+end
+struct FinalAmount <: Real
+    v::Int
+end
+FirstAmount(x::SourceAmount) = FirstAmount(x.v)
+FinalAmount(x::SourceAmount) = FinalAmount(x.v)
+Base.promote_rule(::Type{SourceAmount}, ::Type{Int}) = FirstAmount
+Base.promote_rule(::Type{FirstAmount}, ::Type{Int}) = FinalAmount
+Base.promote_rule(::Type{FinalAmount}, ::Type{Int}) = FinalAmount
+
 function compile(body, proto = nothing)
     args = Any[DestructuredArgs(xs, :arg; create_bindings = false)]
     proto === nothing || push!(args, :proto)
@@ -40,12 +56,25 @@ function reference(elems, proto; cse = false)
 end
 chunked(elems, similarto; cse = false) = compile(cse ? Code.cse(MakeArray(elems, similarto)) : MakeArray(elems, similarto))
 
+# The generated function of `elems` and its unchunked reference, with the first element
+# supplied at run time.
+function with_runtime_element(elems)
+    p = Sym{SymReal}(:chunk_p; type = Real)
+    elems = reshape([p; vec(elems)[2:end]], size(elems))
+    f = eval(toexpr(Func([p], [], MakeArray(elems, Array))))
+    ref = eval(toexpr(Func([p, :proto], [], MakeArray(elems, :proto))))
+    return f, x -> ref(x, Array{Any}(undef, ntuple(_ -> 0, ndims(elems))))
+end
+
 same(a, b) = typeof(a) == typeof(b) && size(a) == size(b) && isequal(a, b)
 
+# The most arguments of any call, not counting the `create_array` fallback of chunked code.
 function max_call_args(ex)
     ex isa Expr || return 0
-    return max(ex.head === :call ? length(ex.args) : 0, maximum(max_call_args, ex.args; init = 0))
+    here = ex.head === :call && ex.args[1] !== Code.create_array ? length(ex.args) : 0
+    return max(here, maximum(max_call_args, ex.args; init = 0))
 end
+is_chunked(ex) = occursin("_promote_into", string(ex))
 
 inputs = (rand(NV), rand(Float32, NV), rand(1:5, NV), rand(ComplexF64, NV),
           Rational{Int}[i // 3 for i in 1:NV], big.(rand(NV)))
@@ -75,6 +104,9 @@ inputs = (rand(NV), rand(Float32, NV), rand(1:5, NV), rand(ComplexF64, NV),
         f = chunked(banded(), Array)
         rt = Base.return_types(f, Tuple{Vector{Float64}}; world = Base.get_world_counter())
         @test rt == [Matrix{Float64}]
+        # The fallback is compiled away when the element types are known.
+        typed = eval(:(code_typed($f, Tuple{Vector{Float64}})))
+        @test !occursin("create_array", string(typed))
     end
 
     @testset "the cse case has temporaries" begin
@@ -184,13 +216,43 @@ inputs = (rand(NV), rand(Float32, NV), rand(1:5, NV), rand(ComplexF64, NV),
     end
 
     @testset "an irrational literal keeps the single call" begin
-        # `pi` promotes with `Int` to `Float64` but with `Float32` to `Float32`, so the element
-        # type depends on the order of the elements and on the Julia version.
         elems = Number[1, pi, fill(1.0f0, 62)...]
-        @test max_call_args(toexpr(MakeArray(elems, Array))) > length(elems)
+        @test !is_chunked(toexpr(MakeArray(elems, Array)))
         ref = reference(elems, Vector{Float64}(undef, 0))
         f = chunked(elems, Vector)
         @test same(@invokelatest(f(inputs[1])), @invokelatest(ref(inputs[1])))
+    end
+
+    @testset "an irrational supplied at run time, $dims" for dims in ((64,), (8, 8))
+        elems = reshape([zero_lit(1); zero_lit(1); fill(zero_lit(1.0f0), 62)], dims)
+        f, ref = with_runtime_element(elems)
+        res = @invokelatest f(pi)
+        @test same(res, @invokelatest(ref(pi)))
+        # Julia 1.10 promotes from the right, later versions from the left.
+        @test eltype(res) == (VERSION < v"1.11" ? Float32 : Float64)
+        # Other values of the same function take the chunked path.
+        @test same(@invokelatest(f(2)), @invokelatest(ref(2)))
+    end
+
+    @testset "non-associative promotion and literal zeros, $dims" for dims in ((64,), (8, 8))
+        f, ref = with_runtime_element(fill(zero_lit(0), dims))
+        res = @invokelatest f(SourceAmount(7))
+        @test same(res, @invokelatest(ref(SourceAmount(7))))
+        @test eltype(res) == (VERSION < v"1.11" ? FirstAmount : FinalAmount)
+        @test res[1].v == 7
+    end
+
+    @testset "promotion is associative over the chunked types" begin
+        ints = [Bool, Int8, Int16, Int32, Int64, Int128, UInt8, UInt16, UInt32, UInt64,
+            UInt128, BigInt]
+        reals = Any[ints; Float16; Float32; Float64; BigFloat; [Rational{T} for T in ints]]
+        types = Any[reals; [Complex{T} for T in reals]]
+        @test all(T -> T <: Code._FoldableNumber, types)
+        # Closed, associative and idempotent: any grouping gives the same element type.
+        @test all(promote_type(a, b) in types for a in types, b in types)
+        @test all(promote_type(a, a) === a for a in types)
+        grouped(a, b, c) = promote_type(promote_type(a, b), c) === promote_type(a, promote_type(b, c))
+        @test all(grouped(a, b, c) for a in types, b in types, c in types)
     end
 
     @testset "fresh array on every call" begin
@@ -206,12 +268,13 @@ inputs = (rand(NV), rand(Float32, NV), rand(1:5, NV), rand(ComplexF64, NV),
     @testset "no call with an argument per element" begin
         elems = banded()
         ex = toexpr(MakeArray(elems, Array))
+        @test is_chunked(ex)
         @test max_call_args(ex) <= Code.ARRAY_CHUNK_SIZE + 8
         # Below the threshold, the call is unchanged.
         small = toexpr(MakeArray(elems[1:4, 1:4], Array))
-        @test max_call_args(small) == 5 + length(elems[1:4, 1:4])
+        @test !is_chunked(small)
         # Other array types and fixed element types keep the single call.
-        @test max_call_args(toexpr(MakeArray(elems, Array, Float64))) > length(elems)
-        @test max_call_args(toexpr(MakeArray(elems, :proto))) > length(elems)
+        @test !is_chunked(toexpr(MakeArray(elems, Array, Float64)))
+        @test !is_chunked(toexpr(MakeArray(elems, :proto)))
     end
 end

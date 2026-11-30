@@ -1368,9 +1368,8 @@ MakeArray
 
 MakeArray(elems, similarto) = MakeArray(elems, similarto, nothing)
 
-# Arrays with at least this many elements are built from chunks (see `_chunked_array_expr`)
-# instead of one `create_array` call with one argument per element, whose compile time grows
-# faster than linearly with the number of arguments.
+# From this size, arrays are built by `_chunked_array_expr`: the compile time of one call with
+# an argument per element grows faster than linearly in the number of arguments.
 const CHUNKED_ARRAY_MIN_ELEMS = 64
 # Number of element types promoted by each call when finding the element type.
 const ARRAY_CHUNK_SIZE = 32
@@ -1382,7 +1381,7 @@ function toexpr(a::MakeArray, st)
     elT = a.output_eltype
     elems = [toexpr(x, st) for x in a.elems]
     if _use_chunked_array(a, T, elems)
-        return _chunked_array_expr(elems, size(a.elems))
+        return _chunked_array_expr(T, elems, size(a.elems))
     end
     quote
         $create_array($T,
@@ -1396,15 +1395,21 @@ end
 _is_numeric_element(x::BasicSymbolic) = symtype(x) <: Number
 _is_numeric_element(x) = x isa Number
 
-# Chunking applies to a `Vector` or `Matrix` of numbers whose element type is inferred, which
-# is the case `create_array` handles with `[elems...]` and `vhcat`. An `Irrational` literal
-# keeps the single call: its promotion with other types is not associative, so the element
-# type would depend on the order in which the types are folded, which differs between Julia
-# versions.
+# The numbers of Base. `promote_type` is closed, associative and idempotent over these (tested
+# exhaustively), which makes the element type independent of how `create_array` groups them.
+const _BaseInteger = Union{Bool, Int8, Int16, Int32, Int64, Int128, UInt8, UInt16, UInt32,
+                           UInt64, UInt128, BigInt}
+const _BaseReal = Union{_BaseInteger, Float16, Float32, Float64, BigFloat,
+                        Rational{<:_BaseInteger}}
+const _FoldableNumber = Union{_BaseReal, Complex{<:_BaseReal}}
+
+# `Vector`s and `Matrix`es of numbers with an inferred element type. A literal of another
+# number type, such as `pi`, always needs the single call.
 function _use_chunked_array(a::MakeArray, T, elems)
     T isa Type && T <: Array && a.output_eltype === nothing &&
         ndims(a.elems) in (1, 2) && length(elems) >= CHUNKED_ARRAY_MIN_ELEMS &&
-        all(_is_numeric_element, a.elems) && !any(x -> x isa Irrational, elems)
+        all(_is_numeric_element, a.elems) &&
+        !any(x -> x isa Number && !(x isa _FoldableNumber), elems)
 end
 
 # Literals that are skipped when they are zero: the numbers of Base whose value is determined
@@ -1436,24 +1441,19 @@ function _filled_array(::Type{T}, value, stored, dims...) where {T}
     return arr
 end
 
-# The promotion of `T` and the types of `xs`, from the left. A long list is folded in groups.
+# `T` promoted with the types of `xs`, or `nothing` if one of them is not foldable.
 _promote_into(::Type{T}) where {T} = T
-@inline function _promote_into(::Type{T}, x, xs...) where {T}
+_promote_into(::Nothing, xs...) = nothing
+@inline function _promote_into(::Type{T}, x::_FoldableNumber, xs...) where {T}
     _promote_into(promote_type(T, typeof(x)), xs...)
 end
+_promote_into(::Type{T}, x, xs...) where {T} = nothing
 
-# `create_array` takes one argument per element, and the time to compile one call grows faster
-# than linearly in the number of arguments. This evaluates the non-zero elements into local
-# variables instead and stores them into an array. The element type is found from their types
-# and the types of the skipped literal zeros, folded from the left in the order of the
-# elements, as `create_array` does on current Julia. That agrees with `create_array` as long as
-# `promote_type` is associative over these types, as it is for the numbers of Base apart from
-# `Irrational`, and a repeated type does not change the promotion. The array is filled with the
-# zero literal only if zeros were skipped. Literal zeros, the bulk of a dense Jacobian, are not
-# emitted. The code uses no local functions, so it can be compiled where closures are not
-# allowed. The temporaries have fresh names, so they cannot capture or shadow a binding of the
-# caller.
-function _chunked_array_expr(elems, dims)
+# Invariants: the element type and values are those of `create_array`. The element type is
+# folded here only over `_FoldableNumber`s, with a run of skipped zeros counted once. Any
+# other runtime type gets the single `create_array` call with all the operands, which is
+# compiled away when the types are known. No local functions, for closure-free compilation.
+function _chunked_array_expr(T, elems, dims)
     # Only the most common type of zero literal is skipped, so one fill value suffices, and
     # only when they are at least half of the elements, so that filling is not wasted work.
     zero_types = Any[typeof(x) for x in elems if _is_zero_literal(x)]
@@ -1478,6 +1478,7 @@ function _chunked_array_expr(elems, dims)
             push!(items, names[p])
         end
     end
+    operands = [is_skipped(elems[p]) ? zero_value : names[p] for p in eachindex(elems)]
     folds = Expr[]
     for group in Iterators.partition(items, ARRAY_CHUNK_SIZE)
         push!(folds, :($eltype_var = $_promote_into($eltype_var, $(group...))))
@@ -1489,9 +1490,13 @@ function _chunked_array_expr(elems, dims)
             $(evaluate...)
             $eltype_var = $(Union{})
             $(folds...)
-            $out = $alloc
-            $(stores...)
-            $out
+            if $eltype_var === nothing
+                $create_array($T, nothing, Val{$(length(dims))}(), Val{$dims}(), $(operands...))
+            else
+                $out = $alloc
+                $(stores...)
+                $out
+            end
         end
     end
 end

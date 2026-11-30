@@ -42,6 +42,25 @@ Base.promote_rule(::Type{SourceAmount}, ::Type{Int}) = FirstAmount
 Base.promote_rule(::Type{FirstAmount}, ::Type{Int}) = FinalAmount
 Base.promote_rule(::Type{FinalAmount}, ::Type{Int}) = FinalAmount
 
+# A zero-based array, so that no package is needed for offset axes.
+struct ZeroTo <: AbstractUnitRange{Int}
+    n::Int
+end
+Base.first(::ZeroTo) = 0
+Base.last(r::ZeroTo) = r.n - 1
+Base.axes(r::ZeroTo) = (r,)
+Base.getindex(::ZeroTo, i::Int) = i
+struct ZeroBased{T, N} <: AbstractArray{T, N}
+    data::Array{T, N}
+end
+Base.size(a::ZeroBased) = size(a.data)
+Base.axes(a::ZeroBased) = map(ZeroTo, size(a.data))
+Base.getindex(a::ZeroBased{T, N}, i::Vararg{Int, N}) where {T, N} = a.data[(i .+ 1)...]
+Base.setindex!(a::ZeroBased{T, N}, v, i::Vararg{Int, N}) where {T, N} = a.data[(i .+ 1)...] = v
+function Base.similar(::Type{<:Array{T}}, ax::Tuple{ZeroTo, Vararg{ZeroTo}}) where {T}
+    ZeroBased(Array{T}(undef, map(r -> r.n, ax)))
+end
+
 function compile(body, proto = nothing)
     args = Any[DestructuredArgs(xs, :arg; create_bindings = false)]
     proto === nothing || push!(args, :proto)
@@ -252,6 +271,13 @@ inputs = (rand(NV), rand(Float32, NV), rand(1:5, NV), rand(ComplexF64, NV),
         @test all(promote_type(a, a) === a for a in types)
         grouped(a, b, c) = promote_type(promote_type(a, b), c) === promote_type(a, promote_type(b, c))
         @test all(grouped(a, b, c) for a in types, b in types, c in types)
+    end
+
+    @testset "offset axes of the elements, $dims" for dims in ((64,), (8, 8))
+        elems = ZeroBased([zero_lit(i % 3) for i in reshape(1:64, dims)])
+        f = chunked(elems, Array)
+        res = @invokelatest f(inputs[1])
+        @test same(res, reshape([i % 3 for i in 1:64], dims))
     end
 
     @testset "fresh array on every call" begin

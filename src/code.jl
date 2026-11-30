@@ -1408,6 +1408,7 @@ const _FoldableNumber = Union{_BaseReal, Complex{<:_BaseReal}}
 function _use_chunked_array(a::MakeArray, T, elems)
     T isa Type && T <: Array && a.output_eltype === nothing &&
         ndims(a.elems) in (1, 2) && length(elems) >= CHUNKED_ARRAY_MIN_ELEMS &&
+        all(ax -> first(ax) == 1, axes(a.elems)) &&
         all(_is_numeric_element, a.elems) &&
         !any(x -> x isa Number && !(x isa _FoldableNumber), elems)
 end

@@ -27,22 +27,29 @@ function rrule(::typeof(Code.create_array), A::Type{<:AbstractArray}, T, u::Val{
   y, create_array_pullback
 end
 
-# The pieces of chunked `MakeArray` code. Only the stores carry gradients.
+# The pieces of chunked `MakeArray` code. The pullbacks only index, so they can be
+# differentiated again.
 ChainRulesCore.@non_differentiable Code._promote_into(::Any...)
-ChainRulesCore.@non_differentiable Code._filled_array(::Any...)
 
-# The stored entries replace those of `out`, so `out` gets no cotangent there.
-function rrule(::typeof(Code._store!), out, positions::Vector{Int}, xs::Vararg{Any, N}) where {N}
-  y = Code._store!(out, positions, xs...)
-  function store_pullback(Δ)
+function rrule(::typeof(Code._concat_chunks), chunks::Vararg{Vector, N}) where {N}
+  y = Code._concat_chunks(chunks...)
+  lengths = map(length, chunks)
+  stops = cumsum(collect(lengths))
+  function concat_chunks_pullback(Δ)
     dy = unthunk(Δ)
-    dout = collect(dy)
-    for p in positions
-      dout[p] = zero(dout[p])
-    end
-    (NoTangent(), dout, NoTangent(), ntuple(i -> dy[positions[i]], Val(N))...)
+    (NoTangent(), ntuple(i -> dy[(stops[i] - lengths[i] + 1):stops[i]], Val(N))...)
   end
-  y, store_pullback
+  y, concat_chunks_pullback
+end
+
+function rrule(::typeof(Code._scatter), values::Vector, value, positions::Vector{Int},
+               dims::Vararg{Int, D}) where {D}
+  y = Code._scatter(values, value, positions, dims...)
+  function scatter_pullback(Δ)
+    dy = unthunk(Δ)
+    (NoTangent(), dy[positions], NoTangent(), NoTangent(), ntuple(_ -> NoTangent(), Val(D))...)
+  end
+  y, scatter_pullback
 end
 
 function rrule(::typeof(SymbolicUtils.array_literal), sz::NTuple{D, Int}, elems::Vararg{Any, N}) where {D, N}

@@ -1442,14 +1442,17 @@ function _filled_array(::Type{T}, value, stored, dims...) where {T}
     return arr
 end
 
-# `out` with `xs` stored at the distinct `positions`. Generated code stores through this so
-# that reverse-mode AD sees a function with a pullback (ChainRulesCore extension), not a
-# mutation. Not inlined, and `positions` is a vector, so that it compiles once per signature.
-@noinline function _store!(out, positions::Vector{Int}, xs::Vararg{Any, N}) where {N}
-    for i in 1:N
-        out[positions[i]] = xs[i]
+# The chunks one after the other. This and `_scatter` have reverse-mode rules (ChainRulesCore
+# extension) whose pullbacks only index, so that AD of the pullbacks works too.
+_concat_chunks(chunks::Vector{T}...) where {T} = vcat(chunks...)
+
+# An array of `dims` with `values` at the sorted linear `positions` and `value` elsewhere.
+function _scatter(values::Vector{T}, value, positions::Vector{Int}, dims::Int...) where {T}
+    arr = _filled_array(T, value, positions, dims...)
+    for i in eachindex(values, positions)
+        arr[positions[i]] = values[i]
     end
-    return out
+    return arr
 end
 
 # `T` promoted with the types of `xs`, or `nothing` if one of them is not foldable.
@@ -1475,11 +1478,27 @@ function _chunked_array_expr(T, elems, dims)
     end
     is_skipped(x) = _is_zero_literal(x) && typeof(x) === zero_type
     nonzero = [i for i in eachindex(elems) if !is_skipped(elems[i])]
-    out, eltype_var = gensym(:array), gensym(:eltype)
+    eltype_var = gensym(:eltype)
     names = Dict(i => gensym(:element) for i in nonzero)
     evaluate = [:($(names[i]) = $(elems[i])) for i in nonzero]
-    stores = [:($out = $_store!($out, $(collect(group)), $((names[i] for i in group)...)))
-              for group in Iterators.partition(nonzero, ARRAY_CHUNK_SIZE)]
+    # Chunks of the stored elements, converted to the element type, then joined in a tree of
+    # bounded fan-out. Nothing is mutated after it is created, so AD sees only pure calls.
+    build = Expr[]
+    level = Any[]
+    for group in (isempty(nonzero) ? [Int[]] : Iterators.partition(nonzero, ARRAY_CHUNK_SIZE))
+        chunk = gensym(:chunk)
+        push!(build, :($chunk = $create_array($Array, $eltype_var, Val{1}(),
+                                              Val{$((length(group),))}(),
+                                              $((names[i] for i in group)...))))
+        push!(level, chunk)
+    end
+    while length(level) > 1
+        level = map(collect(Iterators.partition(level, ARRAY_CHUNK_SIZE))) do group
+            joined = gensym(:chunk)
+            push!(build, :($joined = $_concat_chunks($(group...))))
+            joined
+        end
+    end
     # The elements and, as one zero each, the runs of skipped zeros between them, in order.
     zero_value = zero_type === nothing ? nothing : zero(zero_type)
     items = Any[]
@@ -1495,8 +1514,9 @@ function _chunked_array_expr(T, elems, dims)
     for group in Iterators.partition(items, ARRAY_CHUNK_SIZE)
         push!(folds, :($eltype_var = $_promote_into($eltype_var, $(group...))))
     end
-    alloc = zero_type === nothing ? :($Array{$eltype_var}($(Base.undef), $(dims...))) :
-            :($_filled_array($eltype_var, $zero_value, $nonzero, $(dims...)))
+    values = only(level)
+    result = zero_type !== nothing ? :($_scatter($values, $zero_value, $nonzero, $(dims...))) :
+             length(dims) == 1 ? values : :($reshape($values, $(dims...)))
     quote
         let
             $(evaluate...)
@@ -1505,9 +1525,8 @@ function _chunked_array_expr(T, elems, dims)
             if $eltype_var === nothing
                 $create_array($T, nothing, Val{$(length(dims))}(), Val{$dims}(), $(operands...))
             else
-                $out = $alloc
-                $(stores...)
-                $out
+                $(build...)
+                $result
             end
         end
     end

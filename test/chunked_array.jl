@@ -88,10 +88,12 @@ end
 
 same(a, b) = typeof(a) == typeof(b) && size(a) == size(b) && isequal(a, b)
 
-# The most arguments of any call, not counting the `create_array` fallback of chunked code.
+# The most arguments of any call, not counting the `create_array` fallback of chunked code,
+# which is the call with an inferred element type.
 function max_call_args(ex)
     ex isa Expr || return 0
-    here = ex.head === :call && ex.args[1] !== Code.create_array ? length(ex.args) : 0
+    fallback = ex.head === :call && ex.args[1] === Code.create_array && ex.args[3] in (nothing, :nothing)
+    here = ex.head === :call && !fallback ? length(ex.args) : 0
     return max(here, maximum(max_call_args, ex.args; init = 0))
 end
 is_chunked(ex) = occursin("_promote_into", string(ex))
@@ -214,7 +216,7 @@ inputs = (rand(NV), rand(Float32, NV), rand(1:5, NV), rand(ComplexF64, NV),
         elems = [xs[mod1(i, NV)] + i for i in 1:NV^2]
         elems[7] = zero_lit(0)
         ex = string(toexpr(MakeArray(elems, Array)))
-        @test !occursin("_filled_array", ex)
+        @test !occursin("_scatter", ex)
         ref = reference(elems, Vector{Float64}(undef, 0))
         f = chunked(elems, Vector{Float64})
         for x in inputs
@@ -302,17 +304,28 @@ inputs = (rand(NV), rand(Float32, NV), rand(1:5, NV), rand(ComplexF64, NV),
         end
     end
 
-    @testset "rrule of the stores" begin
-        out = [1.0, 2.0]
-        y, back = rrule(Code._store!, out, [1], 5.0)
-        @test y === out
-        @test out == [5.0, 2.0]
-        Δ = [1.0, 1.0]
-        @test @inferred(back(Δ)) == (NoTangent(), [0.0, 1.0], NoTangent(), 1.0)
-        @test Δ == [1.0, 1.0]
+    @testset "higher-order reverse mode, $dims" for dims in ((64,), (8, 8))
+        # Linear elements, because Zygote is slow to compile second derivatives.
+        x = Sym{SymReal}(:chunk_p; type = Real)
+        for coefs in (1:64, [isodd(i) ? i : 0 for i in 1:64])
+            elems = reshape([c == 0 ? zero_lit(0) : c * x for c in coefs], dims)
+            f = eval(toexpr(Func([x], [], MakeArray(elems, Array))))
+            @test is_chunked(toexpr(MakeArray(elems, Array)))
+            g(v) = sum(abs2, f(v))
+            @test vec(@invokelatest(Zygote.jacobian(f, 0.7))[1]) == coefs
+            @test @invokelatest(Zygote.hessian_reverse(g, 0.7)) == 2 * sum(abs2, coefs)
+            @test @invokelatest(Zygote.hessian(v -> g(v[1]), [0.7])) == fill(2.0 * sum(abs2, coefs), 1, 1)
+        end
+    end
 
-        _, back = rrule(Code._store!, ones(2, 2), [3, 2], 5.0, 7.0)
-        @test back([1.0 3.0; 2.0 4.0]) == (NoTangent(), [1.0 0.0; 0.0 4.0], NoTangent(), 3.0, 2.0)
+    @testset "rrules of the pieces" begin
+        y, back = rrule(Code._concat_chunks, [1.0, 2.0], [3.0], [4.0, 5.0])
+        @test y == [1.0, 2.0, 3.0, 4.0, 5.0]
+        @test @inferred(back([1.0, 2.0, 3.0, 4.0, 5.0])) == (NoTangent(), [1.0, 2.0], [3.0], [4.0, 5.0])
+
+        y, back = rrule(Code._scatter, [5.0, 7.0], 0, [2, 3], 2, 2)
+        @test y == [0.0 7.0; 5.0 0.0]
+        @test @inferred(back([1.0 3.0; 2.0 4.0])) == (NoTangent(), [2.0, 3.0], NoTangent(), NoTangent(), NoTangent(), NoTangent())
     end
 
     @testset "abstract component types keep the single call, $dims" for dims in ((64,), (8, 8))

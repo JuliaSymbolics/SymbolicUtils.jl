@@ -1371,7 +1371,7 @@ MakeArray(elems, similarto) = MakeArray(elems, similarto, nothing)
 # From this size, arrays are built by `_chunked_array_expr`: the compile time of one call with
 # an argument per element grows faster than linearly in the number of arguments.
 const CHUNKED_ARRAY_MIN_ELEMS = 64
-# Number of element types promoted by each call when finding the element type.
+# Number of elements handled by each call that promotes or stores them.
 const ARRAY_CHUNK_SIZE = 32
 
 function toexpr(a::MakeArray, st)
@@ -1442,6 +1442,15 @@ function _filled_array(::Type{T}, value, stored, dims...) where {T}
     return arr
 end
 
+# `out` with `xs` stored at `positions`. Generated code stores through this function so that
+# reverse-mode AD sees a function with a pullback (ChainRulesCore extension), not a mutation.
+# Each position of `out` must be stored only once.
+_store!(out, ::Tuple{}) = out
+@inline function _store!(out, positions::Tuple, x, xs...)
+    out[first(positions)] = x
+    _store!(out, Base.tail(positions), xs...)
+end
+
 # `T` promoted with the types of `xs`, or `nothing` if one of them is not foldable.
 _promote_into(::Type{T}) where {T} = T
 _promote_into(::Nothing, xs...) = nothing
@@ -1468,7 +1477,8 @@ function _chunked_array_expr(T, elems, dims)
     out, eltype_var = gensym(:array), gensym(:eltype)
     names = Dict(i => gensym(:element) for i in nonzero)
     evaluate = [:($(names[i]) = $(elems[i])) for i in nonzero]
-    stores = [:($out[$i] = $(names[i])) for i in nonzero]
+    stores = [:($out = $_store!($out, $(Tuple(group)), $((names[i] for i in group)...)))
+              for group in Iterators.partition(nonzero, ARRAY_CHUNK_SIZE)]
     # The elements and, as one zero each, the runs of skipped zeros between them, in order.
     zero_value = zero_type === nothing ? nothing : zero(zero_type)
     items = Any[]

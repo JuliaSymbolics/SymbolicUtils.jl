@@ -3,6 +3,7 @@ using SymbolicUtils.Code
 using SymbolicUtils: Const, Sym, SymReal
 using SparseArrays
 using RuntimeGeneratedFunctions
+using ChainRulesCore, Zygote
 RuntimeGeneratedFunctions.init(@__MODULE__)
 
 const NV = 12
@@ -278,6 +279,36 @@ inputs = (rand(NV), rand(Float32, NV), rand(1:5, NV), rand(ComplexF64, NV),
         f = chunked(elems, Array)
         res = @invokelatest f(inputs[1])
         @test same(res, reshape([i % 3 for i in 1:64], dims))
+    end
+
+    @testset "reverse mode, $dims" for dims in ((64,), (8, 8))
+        x = Sym{SymReal}(:chunk_p; type = Real)
+        f = eval(toexpr(Func([x], [], MakeArray(fill(x, dims), Array))))
+        @test @invokelatest(Zygote.gradient(v -> sum(f(v)), 1.0)) == (64.0,)
+    end
+
+    @testset "reverse mode with literal zeros, $(cse ? "cse" : "no cse")" for cse in (false, true)
+        # Small, because Zygote is slow to compile either construction.
+        M = banded()[1:8, 1:8]
+        for (elems, proto) in ((M, Matrix{Float64}(undef, 0, 0)), (vec(M), Vector{Float64}(undef, 0)))
+            ref = reference(elems, proto; cse)
+            f = chunked(elems, Array; cse)
+            @test is_chunked(toexpr(MakeArray(elems, Array)))
+            weights = reshape(1.0:length(elems), size(elems))
+            y, back = @invokelatest Zygote.pullback(f, inputs[1])
+            yref, backref = @invokelatest Zygote.pullback(ref, inputs[1])
+            @test same(y, yref)
+            @test isequal(@invokelatest(back(weights)), @invokelatest(backref(weights)))
+        end
+    end
+
+    @testset "rrule of the stores" begin
+        out = zeros(2, 2)
+        y, back = rrule(Code._store!, out, (3, 2), 5.0, 7.0)
+        @test y === out
+        @test out == [0.0 5.0; 7.0 0.0]
+        Δ = [1.0 3.0; 2.0 4.0]
+        @test @inferred(back(Δ)) == (NoTangent(), Δ, NoTangent(), 3.0, 2.0)
     end
 
     @testset "fresh array on every call" begin

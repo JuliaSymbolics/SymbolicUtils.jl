@@ -27,6 +27,20 @@ function rrule(::typeof(Code.create_array), A::Type{<:AbstractArray}, T, u::Val{
   y, create_array_pullback
 end
 
+# The pieces of chunked `MakeArray` code. Only the stores carry gradients.
+ChainRulesCore.@non_differentiable Code._promote_into(::Any...)
+ChainRulesCore.@non_differentiable Code._filled_array(::Any...)
+
+# The cotangent of `out` passes through: no position is stored twice.
+function rrule(::typeof(Code._store!), out, positions::NTuple{N, Int}, xs::Vararg{Any, N}) where {N}
+  y = Code._store!(out, positions, xs...)
+  function store_pullback(Δ)
+    dy = unthunk(Δ)
+    (NoTangent(), dy, NoTangent(), ntuple(i -> dy[positions[i]], Val(N))...)
+  end
+  y, store_pullback
+end
+
 function rrule(::typeof(SymbolicUtils.array_literal), sz::NTuple{D, Int}, elems::Vararg{Any, N}) where {D, N}
   y = SymbolicUtils.array_literal(sz, elems...)
   project = ntuple(i -> ProjectTo(elems[i]), Val(N))

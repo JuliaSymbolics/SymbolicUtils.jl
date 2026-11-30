@@ -95,15 +95,14 @@ inputs = (rand(NV), rand(Float32, NV), rand(1:5, NV), rand(ComplexF64, NV),
         ref = reference(elems, Vector{Float64}(undef, 0); cse)
         f = chunked(elems, Vector{Float64}; cse)
         for x in inputs
-            x isa Vector{Rational{Int}} && continue # `sin` is not defined on rationals
             @test same(@invokelatest(f(x)), @invokelatest(ref(x)))
         end
     end
 
     @testset "inferred element type" begin
         f = chunked(banded(), Array)
-        rt = Base.return_types(f, Tuple{Vector{Float64}}; world = Base.get_world_counter())
-        @test rt == [Matrix{Float64}]
+        x = inputs[1]
+        @test eval(:(@inferred $f($x))) isa Matrix{Float64}
         # The fallback is compiled away when the element types are known.
         typed = eval(:(code_typed($f, Tuple{Vector{Float64}})))
         @test !occursin("create_array", string(typed))

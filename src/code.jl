@@ -1371,7 +1371,7 @@ MakeArray(elems, similarto) = MakeArray(elems, similarto, nothing)
 # From this size, arrays are built by `_chunked_array_expr`: the compile time of one call with
 # an argument per element grows faster than linearly in the number of arguments.
 const CHUNKED_ARRAY_MIN_ELEMS = 64
-# Number of elements handled by each call that promotes or stores them.
+# Number of elements, or of chunks, handled by each call that promotes, builds or joins them.
 const ARRAY_CHUNK_SIZE = 32
 
 function toexpr(a::MakeArray, st)

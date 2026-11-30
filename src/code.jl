@@ -1395,13 +1395,14 @@ end
 _is_numeric_element(x::BasicSymbolic) = symtype(x) <: Number
 _is_numeric_element(x) = x isa Number
 
-# The numbers of Base. `promote_type` is closed, associative and idempotent over these (tested
-# exhaustively), which makes the element type independent of how `create_array` groups them.
-const _BaseInteger = Union{Bool, Int8, Int16, Int32, Int64, Int128, UInt8, UInt16, UInt32,
-                           UInt64, UInt128, BigInt}
-const _BaseReal = Union{_BaseInteger, Float16, Float32, Float64, BigFloat,
-                        Rational{<:_BaseInteger}}
-const _FoldableNumber = Union{_BaseReal, Complex{<:_BaseReal}}
+# The numbers of Base, with concrete component types. `promote_type` is closed, associative and
+# idempotent over these (tested exhaustively), so the grouping in `create_array` cannot matter.
+const _BitIntTypes = (Int8, Int16, Int32, Int64, Int128, UInt8, UInt16, UInt32, UInt64, UInt128)
+const _IEEEFloatTypes = (Float16, Float32, Float64)
+const _IntegerTypes = (Bool, BigInt, _BitIntTypes...)
+const _RealTypes = (_IntegerTypes..., _IEEEFloatTypes..., BigFloat,
+                    map(T -> Rational{T}, _IntegerTypes)...)
+const _FoldableNumber = Union{_RealTypes..., map(T -> Complex{T}, _RealTypes)...}
 
 # `Vector`s and `Matrix`es of numbers with an inferred element type. A literal of another
 # number type, such as `pi`, always needs the single call.
@@ -1416,10 +1417,9 @@ end
 # Literals that are skipped when they are zero: the numbers of Base whose value is determined
 # by its type, so that `x === zero(x)` is exactly "a positive zero" (`-0.0` is kept). Other
 # number types are emitted like any other element.
-const _BitInt = Union{Int8, Int16, Int32, Int64, Int128, UInt8, UInt16, UInt32, UInt64, UInt128}
-const _IEEEFloat = Union{Float16, Float32, Float64}
-const _SkippableZero = Union{Bool, _BitInt, _IEEEFloat, Complex{<:Union{_BitInt, _IEEEFloat}},
-                             Rational{<:_BitInt}}
+const _SkippableZero = Union{Bool, _BitIntTypes..., _IEEEFloatTypes...,
+                             map(T -> Complex{T}, (_BitIntTypes..., _IEEEFloatTypes...))...,
+                             map(T -> Rational{T}, _BitIntTypes)...}
 _is_zero_literal(x) = x isa _SkippableZero && x === zero(x)
 
 # An array of `dims` whose elements, except those at the sorted positions `stored` that the

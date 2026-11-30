@@ -266,7 +266,7 @@ inputs = (rand(NV), rand(Float32, NV), rand(1:5, NV), rand(ComplexF64, NV),
             UInt128, BigInt]
         reals = Any[ints; Float16; Float32; Float64; BigFloat; [Rational{T} for T in ints]]
         types = Any[reals; [Complex{T} for T in reals]]
-        @test all(T -> T <: Code._FoldableNumber, types)
+        @test Union{types...} == Code._FoldableNumber
         # Closed, associative and idempotent: any grouping gives the same element type.
         @test all(promote_type(a, b) in types for a in types, b in types)
         @test all(promote_type(a, a) === a for a in types)
@@ -309,6 +309,17 @@ inputs = (rand(NV), rand(Float32, NV), rand(1:5, NV), rand(ComplexF64, NV),
         @test out == [0.0 5.0; 7.0 0.0]
         Δ = [1.0 3.0; 2.0 4.0]
         @test @inferred(back(Δ)) == (NoTangent(), Δ, NoTangent(), 3.0, 2.0)
+    end
+
+    @testset "abstract component types keep the single call, $dims" for dims in ((64,), (8, 8))
+        T = Union{Int8, Int16}
+        for x in (Complex{T}(Int8(1), Int8(0)), Complex{T}(Int8(0), Int8(0)),
+                  Rational{T}(Int8(0)))
+            elems = fill(x, dims)
+            @test !is_chunked(toexpr(MakeArray(elems, Array)))
+            f = chunked(elems, Array)
+            @test same(@invokelatest(f(inputs[1])), elems)
+        end
     end
 
     @testset "fresh array on every call" begin

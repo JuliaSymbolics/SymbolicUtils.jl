@@ -37,6 +37,7 @@ function rrule(::typeof(Code._concat_chunks), chunks::Vararg{Vector, N}) where {
   stops = cumsum(collect(lengths))
   function concat_chunks_pullback(Δ)
     dy = unthunk(Δ)
+    dy isa AbstractZero && return (NoTangent(), ntuple(_ -> dy, Val(N))...)
     (NoTangent(), ntuple(i -> dy[(stops[i] - lengths[i] + 1):stops[i]], Val(N))...)
   end
   y, concat_chunks_pullback
@@ -47,7 +48,8 @@ function rrule(::typeof(Code._scatter), values::Vector, value, positions::Vector
   y = Code._scatter(values, value, positions, dims...)
   function scatter_pullback(Δ)
     dy = unthunk(Δ)
-    (NoTangent(), dy[positions], NoTangent(), NoTangent(), ntuple(_ -> NoTangent(), Val(D))...)
+    dvalues = dy isa AbstractZero ? dy : dy[positions]
+    (NoTangent(), dvalues, NoTangent(), NoTangent(), ntuple(_ -> NoTangent(), Val(D))...)
   end
   y, scatter_pullback
 end

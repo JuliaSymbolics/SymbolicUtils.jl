@@ -326,6 +326,12 @@ inputs = (rand(NV), rand(Float32, NV), rand(1:5, NV), rand(ComplexF64, NV),
         y, back = rrule(Code._scatter, [5.0, 7.0], 0, [2, 3], 2, 2)
         @test y == [0.0 7.0; 5.0 0.0]
         @test @inferred(back([1.0 3.0; 2.0 4.0])) == (NoTangent(), [2.0, 3.0], NoTangent(), NoTangent(), NoTangent(), NoTangent())
+
+        # An output with no contribution to the derivative gives zero cotangents.
+        _, back = rrule(Code._concat_chunks, [1.0], [2.0])
+        @test back(ZeroTangent()) == (NoTangent(), ZeroTangent(), ZeroTangent())
+        _, back = rrule(Code._scatter, [5.0], 0, [2], 2)
+        @test back(ZeroTangent()) == (NoTangent(), ZeroTangent(), NoTangent(), NoTangent(), NoTangent())
     end
 
     @testset "abstract component types keep the single call, $dims" for dims in ((64,), (8, 8))

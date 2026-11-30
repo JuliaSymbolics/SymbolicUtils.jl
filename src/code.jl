@@ -1444,7 +1444,7 @@ end
 
 # The chunks one after the other. This and `_scatter` have reverse-mode rules (ChainRulesCore
 # extension) whose pullbacks only index, so that AD of the pullbacks works too.
-_concat_chunks(chunks::Vector{T}...) where {T} = vcat(chunks...)
+_concat_chunks(chunks::Vector...) = vcat(chunks...)
 
 # An array of `dims` with `values` at the sorted linear `positions` and `value` elsewhere.
 function _scatter(values::Vector{T}, value, positions::Vector{Int}, dims::Int...) where {T}

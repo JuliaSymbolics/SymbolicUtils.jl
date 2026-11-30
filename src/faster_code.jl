@@ -2052,13 +2052,6 @@ function setarray_unwrap(@nospecialize(val))
 end
 
 """
-    setarray_constant(val)
-
-The value code generation gives the element `val` of a `SetArray`, if it is a constant.
-"""
-setarray_constant(@nospecialize(val)) = unwrap_const(setarray_unwrap(val))
-
-"""
     setarray_constants(cs, elems)
 
 Look for the numeric constants among the `elems` of a `SetArray`. Returns `nothing` if

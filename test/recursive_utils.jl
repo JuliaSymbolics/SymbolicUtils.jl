@@ -326,3 +326,45 @@ end
     # it throws ArgumentError instead of building broadcast(substitute, ...).
     @test_throws Union{MethodError, ArgumentError} substitute.(Xarr, w => -w)
 end
+
+@testset "Untyped substitution preserves effectful visits" begin
+    calls = Ref(0)
+    tick() = (calls[] += 1)
+    node = term(tick; type = Int)
+    ex = term(tuple, node, node; type = Tuple{Int, Int})
+    for run in (evaluate, x -> substitute(x, Dict{Any, Any}(); fold = Val(true)),
+                x -> substitute(x, Dict{Any, Any}(:unused => 0); fold = Val(true)))
+        calls[] = 0
+        @test unwrap_const(run(ex)) == (1, 2)
+        @test calls[] == 2
+    end
+
+    @syms x
+    inner = sin(x)
+    node = cos(inner)
+    ex = term(tuple, node, node)
+    visits = Ref(0)
+    filterer = function (ex)
+        if ex === inner
+            visits[] += 1
+            return visits[] == 1
+        end
+        return default_substitute_filter(ex)
+    end
+    result = substitute(ex, Dict{Any, Any}(x => 0.0); filterer)
+    @test visits[] == 2
+    @test isequal(arguments(result)[1], cos(sin(Const{SymReal}(0.0))))
+    @test arguments(result)[2] === node
+end
+
+@testset "Substitution skips incompatible cache keys" begin
+    @syms x y
+    @syms t vartype=TreeReal
+    op = Term{TreeReal}(identity, [t]; type = SymbolicUtils.FnType{Tuple{Real}, Real, Nothing})
+    ex = Term{SymReal}(op, [x]; type = Real)
+    # Operation heads are visited recursively. Both expression-derived and
+    # rule-inferred caches must tolerate a head with a different vartype.
+    for rules in (Dict{Any, Any}(y => 0), Dict(y => 0))
+        @test substitute(ex, rules) === ex
+    end
+end

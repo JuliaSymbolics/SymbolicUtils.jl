@@ -23,7 +23,9 @@ made about the symbolic algebra. It can take one of three values:
   represent an expression.
 
 A given expression must be pure in its `vartype`. In other words, no operation supports operands
-of different `vartype`s.
+of different `vartype`s. Substitution tolerates a symbolic operation head with a different
+`vartype` by traversing it without storing it in the enclosing expression's typed cache;
+this does not permit mixing operand `vartype`s.
 
 !!! warning "A short note on (im-)mutability"
 

@@ -891,21 +891,34 @@ end
     @test unwrap_const(substitute(exp(a), Dict(a=>2); fold = Val(true))) ≈ exp(2)
 end
 
+# Count rule lookups without replacing the default substitution filter.
+struct CountingSubstitutionDict{K, V} <: AbstractDict{K, V}
+    dict::Dict{K, V}
+    lookups::Base.RefValue{Int}
+end
+Base.length(d::CountingSubstitutionDict) = length(d.dict)
+Base.iterate(d::CountingSubstitutionDict, state...) = iterate(d.dict, state...)
+function Base.get(d::CountingSubstitutionDict, key, default)
+    d.lookups[] += 1
+    return get(d.dict, key, default)
+end
+
 @testset "`substitute` with untyped rules caches shared subexpressions" begin
     @syms a b c
-    # Each level uses the previous one twice: O(K) distinct nodes, O(2^K) tree size.
-    ex = a
-    for _ in 1:6
-        ex = sin(ex) * cos(ex) + c
+    counts = Int[]
+    for depth in (4, 8)
+        ex, expected = a, b
+        for _ in 1:depth
+            ex = sin(ex) * cos(ex) + c
+            expected = sin(expected) * cos(expected) + c
+        end
+        rules = CountingSubstitutionDict(Dict{Any, Any}(a => b), Ref(0))
+        @test isequal(substitute(ex, rules), expected)
+        @test isequal(substitute(ex, Dict(a => b)), expected)
+        push!(counts, rules.lookups[])
     end
-    nvisits = Ref(0)
-    filterer = x -> (nvisits[] += 1; SymbolicUtils.default_substitute_filter(x))
-    typed = substitute(ex, Dict(a => b); filterer)
-    ntyped = nvisits[]
-    nvisits[] = 0
-    untyped = substitute(ex, Dict{Any, Any}(a => b); filterer)
-    @test isequal(untyped, typed)
-    @test nvisits[] == ntyped
+    # Doubling the depth must grow with the distinct nodes, not the expanded tree.
+    @test 0 < counts[1] < counts[2] <= 2 * counts[1]
 end
 
 @testset "query" begin

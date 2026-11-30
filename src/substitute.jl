@@ -167,7 +167,7 @@ function (s::DefaultSubstituter{Fold})(ex::BasicSymbolic{T}) where {T, Fold}
     result === nothing || return Const{T}(result)
     iscall(ex) || return ex
     s.filter(ex) || return ex
-    if s.cache !== nothing
+    if s.cache !== nothing && ex isa keytype(s.cache)
         result = get(s.cache, ex, nothing)
         result === nothing || return result
     end
@@ -208,7 +208,7 @@ function (s::DefaultSubstituter{Fold})(ex::BasicSymbolic{T}) where {T, Fold}
     else
         ex
     end
-    if s.cache !== nothing
+    if s.cache !== nothing && ex isa keytype(s.cache)
         s.cache[ex] = result
     end
     return result
@@ -259,6 +259,10 @@ substitute any subexpression that matches a key in `dict` with
 the corresponding value. If `fold=Val(false)`,
 expressions which can be evaluated won't be evaluated.
 
+When rules do not determine a symbolic vartype, non-folding substitution with the
+default filter derives a cache from the expression's vartype. Folding and custom
+filters retain per-path traversal in this case, since they may have side effects.
+
 ```julia-repl
 julia> substitute(1+sqrt(y), Dict(y => 2), fold=Val(true))
 2.414213562373095
@@ -275,7 +279,8 @@ function substitute(expr, dict; fold::Val{Fold}=Val{false}(), filterer=default_s
     # If the rules don't determine the vartype (e.g. `Dict{Any, Any}`), take it from
     # the expression so the cache is still used. Without it, shared subexpressions
     # are revisited and substitution can take exponential time.
-    if VT === Nothing && expr isa BasicSymbolic
+    # Folding and custom filters can be stateful: preserve their per-path visits.
+    if VT === Nothing && !Fold && filterer === default_substitute_filter && expr isa BasicSymbolic
         VT = vartype(expr)
     end
     if VT === Nothing

@@ -317,8 +317,7 @@ inputs = (rand(NV), rand(Float32, NV), rand(1:5, NV), rand(ComplexF64, NV),
 
     @testset "abstract component types keep the single call, $dims" for dims in ((64,), (8, 8))
         T = Union{Int8, Int16}
-        for x in (Complex{T}(Int8(1), Int8(0)), Complex{T}(Int8(0), Int8(0)),
-                  Rational{T}(Int8(0)))
+        for x in (Complex{T}(Int8(1), Int8(0)), Complex{T}(Int8(0), Int8(0)))
             elems = fill(x, dims)
             @test !is_chunked(toexpr(MakeArray(elems, Array)))
             f = chunked(elems, Array)

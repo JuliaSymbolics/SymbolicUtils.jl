@@ -303,12 +303,16 @@ inputs = (rand(NV), rand(Float32, NV), rand(1:5, NV), rand(ComplexF64, NV),
     end
 
     @testset "rrule of the stores" begin
-        out = zeros(2, 2)
-        y, back = rrule(Code._store!, out, (3, 2), 5.0, 7.0)
+        out = [1.0, 2.0]
+        y, back = rrule(Code._store!, out, [1], 5.0)
         @test y === out
-        @test out == [0.0 5.0; 7.0 0.0]
-        Δ = [1.0 3.0; 2.0 4.0]
-        @test @inferred(back(Δ)) == (NoTangent(), Δ, NoTangent(), 3.0, 2.0)
+        @test out == [5.0, 2.0]
+        Δ = [1.0, 1.0]
+        @test @inferred(back(Δ)) == (NoTangent(), [0.0, 1.0], NoTangent(), 1.0)
+        @test Δ == [1.0, 1.0]
+
+        _, back = rrule(Code._store!, ones(2, 2), [3, 2], 5.0, 7.0)
+        @test back([1.0 3.0; 2.0 4.0]) == (NoTangent(), [1.0 0.0; 0.0 4.0], NoTangent(), 3.0, 2.0)
     end
 
     @testset "abstract component types keep the single call, $dims" for dims in ((64,), (8, 8))

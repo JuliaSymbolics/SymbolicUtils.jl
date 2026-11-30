@@ -1442,13 +1442,14 @@ function _filled_array(::Type{T}, value, stored, dims...) where {T}
     return arr
 end
 
-# `out` with `xs` stored at `positions`. Generated code stores through this function so that
-# reverse-mode AD sees a function with a pullback (ChainRulesCore extension), not a mutation.
-# Each position of `out` must be stored only once.
-_store!(out, ::Tuple{}) = out
-@inline function _store!(out, positions::Tuple, x, xs...)
-    out[first(positions)] = x
-    _store!(out, Base.tail(positions), xs...)
+# `out` with `xs` stored at the distinct `positions`. Generated code stores through this so
+# that reverse-mode AD sees a function with a pullback (ChainRulesCore extension), not a
+# mutation. Not inlined, and `positions` is a vector, so that it compiles once per signature.
+@noinline function _store!(out, positions::Vector{Int}, xs::Vararg{Any, N}) where {N}
+    for i in 1:N
+        out[positions[i]] = xs[i]
+    end
+    return out
 end
 
 # `T` promoted with the types of `xs`, or `nothing` if one of them is not foldable.
@@ -1477,7 +1478,7 @@ function _chunked_array_expr(T, elems, dims)
     out, eltype_var = gensym(:array), gensym(:eltype)
     names = Dict(i => gensym(:element) for i in nonzero)
     evaluate = [:($(names[i]) = $(elems[i])) for i in nonzero]
-    stores = [:($out = $_store!($out, $(Tuple(group)), $((names[i] for i in group)...)))
+    stores = [:($out = $_store!($out, $(collect(group)), $((names[i] for i in group)...)))
               for group in Iterators.partition(nonzero, ARRAY_CHUNK_SIZE)]
     # The elements and, as one zero each, the runs of skipped zeros between them, in order.
     zero_value = zero_type === nothing ? nothing : zero(zero_type)

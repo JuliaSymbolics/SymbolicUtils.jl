@@ -31,12 +31,16 @@ end
 ChainRulesCore.@non_differentiable Code._promote_into(::Any...)
 ChainRulesCore.@non_differentiable Code._filled_array(::Any...)
 
-# The cotangent of `out` passes through: no position is stored twice.
-function rrule(::typeof(Code._store!), out, positions::NTuple{N, Int}, xs::Vararg{Any, N}) where {N}
+# The stored entries replace those of `out`, so `out` gets no cotangent there.
+function rrule(::typeof(Code._store!), out, positions::Vector{Int}, xs::Vararg{Any, N}) where {N}
   y = Code._store!(out, positions, xs...)
   function store_pullback(Δ)
     dy = unthunk(Δ)
-    (NoTangent(), dy, NoTangent(), ntuple(i -> dy[positions[i]], Val(N))...)
+    dout = collect(dy)
+    for p in positions
+      dout[p] = zero(dout[p])
+    end
+    (NoTangent(), dout, NoTangent(), ntuple(i -> dy[positions[i]], Val(N))...)
   end
   y, store_pullback
 end

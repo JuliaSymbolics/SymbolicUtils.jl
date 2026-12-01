@@ -1999,9 +1999,11 @@ function promote_symtype(::typeof(complex), T::TypeT, S::TypeT)
     @assert S <: Real
     Complex{promote_type_fast_path(T, S)}
 end
-function promote_shape(::typeof(complex), @nospecialize(shs::ShapeT...))
-    for sh in shs
-        is_array_shape(sh) && _throw_array(complex, shs...)
+promote_shape(::typeof(complex), @nospecialize(sh::ShapeT)) = sh
+function promote_shape(::typeof(complex), @nospecialize(sha::ShapeT), @nospecialize(shb::ShapeT))
+    # `Unknown(-1)` is the inferred shape of opaque calls, including real-typed ones.
+    for sh in (sha, shb)
+        is_array_shape(sh) && sh != Unknown(-1) && _throw_array(complex, sha, shb)
     end
     return ShapeVecT()
 end

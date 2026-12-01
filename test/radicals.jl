@@ -1,4 +1,5 @@
 using Test, SymbolicUtils
+import NaNMath
 using SymbolicUtils: Const, unwrap_const
 using SymbolicUtils.Code: toexpr
 
@@ -120,6 +121,50 @@ end
         @test unwrap_const(substitute(cbrt(x), Dict(x => -8.0); fold = Val(true))) == -2.0
         root_argument = @rule cbrt(~a) => ~a
         @test isequal(root_argument(cbrt(x)), x)
+    end
+
+    @testset "wide coefficients in colliding radicands" begin
+        p, k = 1_000_000_007, 5_000_000_000
+        a, b, c = k * sqrt(C(2)), C(2p)^(3 // 4), sqrt(C(p))
+        expected = k * sqrt(2.0) * (2.0p)^(3 // 4) * sqrt(p)
+        for product in ((a * b) * c, (a * c) * b)
+            @test unwrap_const(arguments(product)[1]) == big(k) * 2p
+            for generator in (toexpr, f -> SymbolicUtils.Code.fast_toexpr(f, SymbolicUtils.IRStructure{SymReal}(), Dict{Any, Any}()))
+                @test eval(generator(product)) ≈ expected
+            end
+        end
+    end
+
+    @testset "wide exponent sums" begin
+        q = typemax(Int) - 2
+        a, b, c = sqrt(C(2)), C(6)^(1 // q), sqrt(C(3))
+        for product in ((a * b) * c, (a * c) * b)
+            @test eval(toexpr(product)) ≈ sqrt(6.0) * 6.0^(1 // q)
+        end
+        d = C(2)^(1 // q)
+        @test eval(toexpr((a * d) / C(2)^(1 // (q - 2)))) ≈ sqrt(2.0)
+        @test eval(toexpr((cbrt(C(2))^2)^typemax(Int))) == Inf
+    end
+
+    @testset "oversized powers of numbers stay unevaluated" begin
+        wide = (3 * big(typemax(Int)) + 4) // 3
+        @test unwrap_const(C(1)^wide) == 1
+        @test eval(toexpr(C(1)^wide)) == 1
+        s2 = sqrt(C(2))
+        for power in (C(2)^wide, C(2)^(Int64(10)^12 + 1 // 2), s2^(Int64(10)^12), (s2 * x)^(Int64(10)^12))
+            @test operation(power) === (^)
+            @test isequal(power / power, C(1))
+            @test isequal(arguments(power * x), [x, power]) || isequal(arguments(power * x), [power, x])
+        end
+        @test unwrap_const(s2^128) == big(2)^64
+        @test unwrap_const((s2 * x)^128 / x^128) == big(2)^64
+    end
+
+    @testset "roots require numeric arguments" begin
+        @syms s::String
+        for root in (sqrt, cbrt, NaNMath.sqrt)
+            @test_throws ArgumentError root(s)
+        end
     end
 
     @testset "large root index" begin

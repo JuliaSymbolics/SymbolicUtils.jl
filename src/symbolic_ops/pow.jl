@@ -71,12 +71,31 @@ function _exact_coeff_pow(coeff::Union{Integer, Rational, Complex{<:Union{Intege
 end
 _exact_coeff_pow(coeff, b) = coeff ^ b
 
+const _ExactNumber = Union{Integer, Rational, Complex{<:Union{Integer, Rational}}}
+
+# `op(a, b)` for the coefficients and exponents of numeric radicals. Exact values are combined
+# in `BigInt` arithmetic and narrowed when they fit.
+function _exact_op(op, @nospecialize(a), @nospecialize(b))
+    a isa _ExactNumber && b isa _ExactNumber || return op(a, b)
+    return _narrow_coeff(op(_widen_coeff(a), _widen_coeff(b)), false)
+end
+
+# A numeric radical whose whole power may take more bits than this is left unevaluated.
+const RADICAL_COEFF_BIT_LIMIT = 2^16
+
+function _is_expandable_radical(@nospecialize(n::Integer), @nospecialize(e))
+    (e isa Union{Integer, Rational} && !isone(n)::Bool) || return true
+    bound = max(1, div(RADICAL_COEFF_BIT_LIMIT, ndigits(n; base = 2)::Int))
+    return (-bound <= e <= bound)::Bool
+end
+
 """
     _radical_parts(n::Integer, e)
 
 Write `n ^ e`, for a positive integer `n` and an integer or rational `e`, as `c * r ^ f`
 and return `(c, r, f)`, where `0 <= f < 1` and `r` has no `denominator(f)`-th power
 factor that `_split_perfect_power` finds. `r` is `1` when the power is rational.
+The cost grows with `e`, so powers are screened with `_is_expandable_radical`.
 """
 function _radical_parts(@nospecialize(n::Integer), @nospecialize(e::Union{Integer, Rational}))
     # split out the common case by hand; everything else is a dynamic dispatch
@@ -85,6 +104,7 @@ function _radical_parts(@nospecialize(n::Integer), @nospecialize(e::Union{Intege
 end
 
 function _radical_parts_kernel(n::Integer, e::Union{Integer, Rational})
+    isone(n) && return 1, 1, zero(e)
     k = floor(Int, e)
     f = e - k
     c = iszero(k) ? one(n) : k > 0 ? big(n) ^ k : 1 // big(n) ^ (-k)
@@ -96,6 +116,10 @@ end
 
 _is_radical_base(@nospecialize(n)) = n isa Integer && !(n isa Bool) && (n > 0)::Bool
 _is_radical_exp(@nospecialize(e)) = e isa Rational && !(isone(denominator(e)))::Bool
+# Whether `n ^ e` is a numeric radical that takes part in canonicalization.
+function _is_radical(@nospecialize(n), @nospecialize(e))
+    return _is_radical_base(n) && _is_radical_exp(e) && _is_expandable_radical(n, e)
+end
 
 # The canonical form of `n ^ e`: a rational coefficient times `r ^ f` with `0 < f < 1`.
 function _const_radical(::Type{T}, n::Integer, e::Rational, type::TypeT) where {T}
@@ -110,7 +134,7 @@ end
 function _is_const_radical(x::BasicSymbolic)
     @match x begin
         BSImpl.Term(; f, args) => f === (^) && isconst(args[1]) && isconst(args[2]) &&
-            _is_radical_base(unwrap_const(args[1])) && _is_radical_exp(unwrap_const(args[2]))
+            _is_radical(unwrap_const(args[1]), unwrap_const(args[2]))
         _ => false
     end
 end
@@ -122,8 +146,12 @@ end
 function _const_pow(::Type{T}, n::Union{Integer, Rational}, b::Rational, type::TypeT) where {T}
     @nospecialize n b
     iszero(n)::Bool && return Const{T}((b > 0)::Bool ? 0 : n ^ b)
-    # a negative base is left unevaluated rather than throwing a `DomainError`
-    (n < 0)::Bool && return BSImpl.Term{T}(^, ArgsT{T}((Const{T}(n), Const{T}(b))); type)
+    # a negative base is left unevaluated rather than throwing a `DomainError`, as is a
+    # power too large to expand
+    if (n < 0)::Bool || !_is_expandable_radical(numerator(n), b) ||
+            !_is_expandable_radical(denominator(n), b)
+        return BSImpl.Term{T}(^, ArgsT{T}((Const{T}(n), Const{T}(b))); type)
+    end
     n isa Integer && return _const_radical(T, n, b, type)
     num = _const_radical(T, numerator(n), b, type)
     den = _const_radical(T, denominator(n), -b, type)
@@ -195,9 +223,15 @@ function ^(a::BasicSymbolic{T}, b::Union{AbstractArray{<:Number}, Number, BasicS
             BSImpl.Term(; f, args) && if f === (^) && isconst(args[2]) && symtype(args[2]) <: Number &&
                     (safe_isinteger(b) || b isa Real && (p = unwrap_const(args[2]); p isa Real && (0 < p <= 1)::Bool)) end => begin
                 base, exp = args
-                exp = unwrap_const(exp) * b
+                n = unwrap_const(base)
+                radical = _is_radical_base(n)
+                exp = radical ? _exact_op(*, unwrap_const(exp), b) : unwrap_const(exp) * b
                 exp isa Rational && isone(denominator(exp))::Bool && (exp = numerator(exp))
-                return Const{T}(base ^ exp)
+                if !radical || !(exp isa Union{Integer, Rational})
+                    return Const{T}(base ^ exp)
+                elseif _is_expandable_radical(n, exp)
+                    return _const_radical(T, n, exp // 1, Real)
+                end
             end
             BSImpl.Term(; f, args) && if f === sqrt || f === cbrt end => begin
                 root = f === sqrt ? 2 : 3
@@ -217,13 +251,24 @@ function ^(a::BasicSymbolic{T}, b::Union{AbstractArray{<:Number}, Number, BasicS
         @match a begin
             BSImpl.AddMul(; coeff, dict, variant, shape, type) && if variant == AddMulVariant.MUL end => begin
                 if safe_isinteger(b)
+                    if _has_const_key(dict)
+                        powers = ACDict{T}()
+                        for (k, v) in dict
+                            if isconst(k)
+                                p = _exact_op(*, b, v)
+                                _is_expandable_radical(unwrap_const(k)::Integer, p) ||
+                                    return BSImpl.Term{T}(^, ArgsT{T}((a, Const{T}(b))); type)
+                                powers[k] = p
+                            else
+                                powers[k] = b * v
+                            end
+                        end
+                        coeff = _normalize_radicals!(T, _exact_coeff_pow(coeff, b), powers)
+                        return Mul{T}(coeff, powers; shape, type)
+                    end
                     coeff = _exact_coeff_pow(coeff, b)
                     dict = copy(dict)
                     map!(Base.Fix1(*, b), values(dict))
-                    if _has_const_key(dict)
-                        coeff = _normalize_radicals!(T, coeff, dict)
-                        return Mul{T}(coeff, dict; shape, type)
-                    end
                     return BSImpl.AddMul{T}(coeff, dict, variant; shape, type)
                 elseif coeff isa Real && !_isone(coeff) && !_isone(-coeff)
                     # A non-integer power does not distribute over a product (`sqrt(x*y)` is

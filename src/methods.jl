@@ -145,10 +145,12 @@ end
                 [+, -, *, /, //, \, ^, exp, sqrt, cbrt])
 # the `sqrt` skip above also matches `NaNMath.sqrt`, which stays an ordinary call
 function NaNMath.sqrt(a::BasicSymbolic{SymReal})
+    assert_like(NaNMath.sqrt, Number, a)
     return Term{SymReal}(NaNMath.sqrt, ArgsT{SymReal}((a,)); type = promote_symtype(NaNMath.sqrt, symtype(a)))
 end
 
 function _symbolic_root(f, a::BasicSymbolic{SymReal})
+    assert_like(f, Number, a)
     sh = promote_shape(f, shape(a))
     if isconst(a)
         result = _const_root(SymReal, f, unwrap_const(a))

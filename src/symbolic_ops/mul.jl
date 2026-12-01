@@ -175,12 +175,12 @@ function _normalize_radicals!(::Type{T}, @nospecialize(coeff), dict) where {T}
     while !isempty(pending)
         n, e = pop!(pending)
         c, r, f = _radical_parts(n, e)
-        coeff *= c
+        isone(c)::Bool || (coeff = _exact_op(*, coeff, c))
         isone(r)::Bool && continue
         previous = pop!(exponents, r, nothing)
         if previous !== nothing
             delete!(radicands, previous)
-            push!(pending, (r, f + previous))
+            push!(pending, (r, _exact_op(+, f, previous)))
             continue
         end
         other = pop!(radicands, f, nothing)
@@ -198,6 +198,13 @@ function _normalize_radicals!(::Type{T}, @nospecialize(coeff), dict) where {T}
     return coeff
 end
 
+# `_accumulate!` for the factors of a product, adding exponents of numeric radicals exactly.
+function _accumulate_factor!(dict, k, v)
+    isconst(k) && haskey(dict, k) || return _accumulate!(dict, k, v)
+    dict[k] = _exact_op(+, dict[k], v)
+    return dict
+end
+
 function _mul_worker!(::Type{T}, num_coeff, den_coeff, num_dict, den_dict, term) where {T}
     @nospecialize term
     if term isa BasicSymbolic{T}
@@ -206,13 +213,13 @@ function _mul_worker!(::Type{T}, num_coeff, den_coeff, num_dict, den_dict, term)
             BSImpl.AddMul(; coeff, dict, variant) && if variant == AddMulVariant.MUL end => begin
                 num_coeff[] *= coeff
                 for (k, v) in dict
-                    _accumulate!(num_dict, k, v)
+                    _accumulate_factor!(num_dict, k, v)
                 end
             end
             BSImpl.Term(; f, args) && if f === (^) && isconst(args[2]) && (!isconst(args[1]) ||
-                    _is_radical_base(unwrap_const(args[1])) && _is_radical_exp(unwrap_const(args[2]))) end => begin
+                    _is_radical(unwrap_const(args[1]), unwrap_const(args[2]))) end => begin
                 base, exp = args
-                _accumulate!(num_dict, base, unwrap_const(exp))
+                _accumulate_factor!(num_dict, base, unwrap_const(exp))
             end
             BSImpl.Div(; num, den) => begin
                 _mul_worker!(T, num_coeff, den_coeff, num_dict, den_dict, num)
@@ -311,7 +318,7 @@ function (mwb::MulWorkerBuffer{T})(terms) where {T}
     # Numeric radicals are never zero, so they always move to the numerator.
     if _has_const_key(num_dict) || _has_const_key(den_dict)
         for (k, v) in den_dict
-            isconst(k) && _accumulate!(num_dict, k, -v)
+            isconst(k) && _accumulate_factor!(num_dict, k, -v)
         end
         filter!(kvp -> !isconst(kvp[1]), den_dict)
         num_coeff[] = _normalize_radicals!(T, num_coeff[], num_dict)

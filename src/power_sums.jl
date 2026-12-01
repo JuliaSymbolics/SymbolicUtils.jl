@@ -1,7 +1,8 @@
 _power_sum_unit(x) = x isa Integer && (x == 1 || x == -1)
+_power_sum_scalar_base(x) = symtype(x) <: Real && !is_array_shape(shape(x))
 
 function _match_power_sum(terms, bases::NTuple{N, S}, degree) where {N, S}
-    all(x -> symtype(x) <: Real && !is_array_shape(shape(x)), bases) || return nothing
+    all(_power_sum_scalar_base, bases) || return nothing
     pure_coeffs = map(x -> get(terms, x^degree, 0), bases)
     all(_power_sum_unit, pure_coeffs) || return nothing
     if iseven(degree)
@@ -38,13 +39,80 @@ function _match_power_sum(terms, bases::NTuple{N, S}, degree) where {N, S}
     return matched, base^degree
 end
 
-function _replace_power_sum(ex::BasicSymbolic{T}, terms, coeff, (matched, power)) where {T}
-    rest = copy(terms)
+function _take_power_sum!(remaining, powers, match)
+    match === nothing && return remaining
+    matched, power = match
+    isempty(powers) && (remaining = copy(remaining))
     for key in matched
-        delete!(rest, key)
+        delete!(remaining, key)
     end
-    isempty(rest) && iszero(coeff) && return power
-    return Add{T}(coeff, rest; type = symtype(ex), shape = shape(ex)) + power
+    push!(powers, power)
+    return remaining
+end
+
+function _power_sum_candidates(terms::ACDict{T}) where {T}
+    pairs = ntuple(_ -> NTuple{2, BasicSymbolic{T}}[], 4)
+    cubes = NTuple{3, BasicSymbolic{T}}[]
+    # Only mixed monomials can nominate bases. The canonical Add dictionary
+    # already combines like terms and supplies exact coefficient lookups.
+    for (monomial, coefficient) in terms
+        coefficient isa Integer && ismul(monomial) || continue
+        factors = @match monomial begin
+            BSImpl.AddMul(; dict) => dict
+        end
+        if length(factors) == 3 && (coefficient == 6 || coefficient == -6) &&
+                all(p -> p isa Integer && p == 1, values(factors))
+            push!(cubes, Tuple(keys(factors)))
+        elseif length(factors) == 2
+            p, q = values(factors)
+            p isa Integer && q isa Integer && 1 <= p <= 4 && 1 <= q <= 4 || continue
+            min(p, q) == 1 || continue
+            degree = Int(p + q)
+            (coefficient == degree || coefficient == -degree) || continue
+            push!(pairs[degree - 1], Tuple(keys(factors)))
+        end
+    end
+    return pairs, cubes
+end
+
+function _orient_power_sum_edges!(edges)
+    # Orient by degree to bound each forward neighbor set by O(√E).
+    # Break ties by vertex index so each triangle is proposed once.
+    order = Dict(x => (length(neighbors), i) for (i, (x, neighbors)) in enumerate(edges))
+    for (x, neighbors) in edges
+        filter!(y -> order[x] < order[y], neighbors)
+    end
+    return edges
+end
+
+function _has_unit_square(terms, x)
+    coeff = get(terms, x^2, 0)
+    return coeff isa Integer && coeff == 1
+end
+
+function _square_power_sum_edges(terms::ACDict{T}, pairs) where {T}
+    edges = Dict{BasicSymbolic{T}, Set{BasicSymbolic{T}}}()
+    for (x, y) in pairs
+        all(_power_sum_scalar_base, (x, y)) || continue
+        _has_unit_square(terms, x) && _has_unit_square(terms, y) || continue
+        push!(get!(Set{BasicSymbolic{T}}, edges, x), y)
+        push!(get!(Set{BasicSymbolic{T}}, edges, y), x)
+    end
+    return _orient_power_sum_edges!(edges)
+end
+
+function _match_trinomial_square(terms, edges, x, neighbors)
+    isempty(neighbors) && return nothing
+    _has_unit_square(terms, x) || return nothing
+    for y in neighbors
+        _has_unit_square(terms, y) || continue
+        for z in edges[y]
+            z in neighbors || continue
+            match = _match_power_sum(terms, (x, y, z), 2)
+            match === nothing || return match
+        end
+    end
+    return nothing
 end
 
 _factor_power_sum(ex) = nothing
@@ -56,49 +124,25 @@ function _factor_power_sum(ex::BasicSymbolic{T}) where {T <: Union{SymReal, Safe
     end
     length(terms) >= 3 && count(ispow, keys(terms)) >= 2 || return nothing
 
-    # Only mixed monomials can nominate bases. The canonical Add dictionary
-    # already combines like terms and supplies exact coefficient lookups.
-    square_edges = Dict{BasicSymbolic{T}, Set{BasicSymbolic{T}}}()
-    best_pair = nothing
-    best_degree = 0
-    for (monomial, coefficient) in terms
-        coefficient isa Integer && ismul(monomial) || continue
-        factors = @match monomial begin
-            BSImpl.AddMul(; dict) => dict
-        end
-        if length(factors) == 3 && (coefficient == 6 || coefficient == -6) &&
-                all(p -> p isa Integer && p == 1, values(factors))
-            match = _match_power_sum(terms, Tuple(keys(factors)), 3)
-            match === nothing || return _replace_power_sum(ex, terms, coeff, match)
-        elseif length(factors) == 2
-            p, q = values(factors)
-            p isa Integer && q isa Integer && 1 <= p <= 4 && 1 <= q <= 4 || continue
-            min(p, q) == 1 || continue
-            degree = Int(p + q)
-            (coefficient == degree || coefficient == -degree) || continue
-            degree == 2 || degree > best_degree || continue
-            bases = Tuple(keys(factors))
-            match = _match_power_sum(terms, bases, degree)
-            match === nothing && continue
-            if degree == 2 && length(terms) >= 6
-                x, y = bases
-                push!(get!(Set{BasicSymbolic{T}}, square_edges, x), y)
-                push!(get!(Set{BasicSymbolic{T}}, square_edges, y), x)
-            end
-            if degree > best_degree
-                best_pair = match
-                best_degree = degree
-            end
+    pairs, cubes = _power_sum_candidates(terms)
+    powers = BasicSymbolic{T}[]
+    remaining = terms
+    for bases in cubes
+        remaining = _take_power_sum!(remaining, powers, _match_power_sum(remaining, bases, 3))
+    end
+    if length(remaining) >= 6 && !isempty(pairs[1])
+        edges = _square_power_sum_edges(remaining, pairs[1])
+        for (x, neighbors) in edges
+            match = _match_trinomial_square(remaining, edges, x, neighbors)
+            remaining = _take_power_sum!(remaining, powers, match)
         end
     end
-
-    # A trinomial square has no three-factor monomial. Its complete binomial
-    # subsets form a triangle, but their signs must agree around that triangle.
-    for (x, neighbors) in square_edges, y in neighbors, z in square_edges[y]
-        z in neighbors || continue
-        match = _match_power_sum(terms, (x, y, z), 2)
-        match === nothing || return _replace_power_sum(ex, terms, coeff, match)
+    for degree in 5:-1:2, bases in pairs[degree - 1]
+        remaining = _take_power_sum!(remaining, powers, _match_power_sum(remaining, bases, degree))
     end
-    best_pair === nothing && return nothing
-    return _replace_power_sum(ex, terms, coeff, best_pair)
+    isempty(powers) && return nothing
+    if !isempty(remaining) || !iszero(coeff)
+        push!(powers, Add{T}(coeff, remaining; type = symtype(ex), shape = shape(ex)))
+    end
+    return length(powers) == 1 ? only(powers) : add_worker(T, powers)
 end

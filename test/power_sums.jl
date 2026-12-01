@@ -60,3 +60,23 @@ using SymbolicUtils: Rewriters
         @test allocated[2] <= 16 * 1024^2
     end
 end
+
+@testset "Power-sum candidates and disjoint matches" begin
+    @syms center::Int
+    leaves = [SymbolicUtils.Sym{SymReal}(Symbol(:power_sum_leaf_, i); type=Int) for i in 1:32]
+    star = center^2 + sum(y^2 + 2 * center * y for y in leaves)
+    edges = Dict(0 => Set(eachindex(leaves)))
+    for i in eachindex(leaves)
+        edges[i] = Set([0])
+    end
+    SymbolicUtils._orient_power_sum_edges!(edges)
+    @test isempty(edges[0])
+    @test all(i -> edges[i] == Set([0]), eachindex(leaves))
+    @test isequal(expand(SymbolicUtils._factor_power_sum(star)), star)
+
+    pairs = collect(zip(leaves[1:2:end], leaves[2:2:end]))
+    disjoint = sum(x^2 + 2 * x * y + y^2 for (x, y) in pairs)
+    expected = sum((x + y)^2 for (x, y) in pairs)
+    @test isequal(SymbolicUtils._factor_power_sum(disjoint), expected)
+    @test isequal(simplify(disjoint), expected)
+end

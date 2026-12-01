@@ -31,6 +31,8 @@ simplify(x; expand=false,
 
 Simplify an expression (`x`) by applying `rewriter` until there are no changes.
 Integral rational constants are normalized to integers before rewriting.
+The default rewriter factors exact signed binomial powers of degrees 2–5 and
+trinomial powers of degrees 2–3 within scalar sums.
 `expand=true` applies [`expand`](@ref) in the beginning of each fixpoint iteration.
 
 `trig_reduce` converts trigonometric powers and products to sums of linear
@@ -83,7 +85,8 @@ Pass `simplify_fractions=false` to prevent this.
 
     f = if rewriter === nothing
         if threaded
-            threaded_simplifier(thread_subtree_cutoff; trig_reduce=_trig_reduce_active)
+            threaded_simplifier(thread_subtree_cutoff; trig_reduce=_trig_reduce_active,
+                                factor_power_sums=!expand)
         elseif _trig_reduce_active
             serial_trig_reduce_simplifier
         elseif expand

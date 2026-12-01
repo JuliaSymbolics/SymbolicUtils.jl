@@ -246,7 +246,7 @@ const BOOLEAN_RULES = (
     @rule((~f)(~x::is_literal_number, ~y::is_literal_number) => (~f)(~x, ~y)),
 )
 
-const NUMBER_SIMPLIFIER = RestartedChain((
+const NUMBER_RULES = (
     If(iscall, Chain(ASSORTED_RULES)),
     If(x -> !isadd(x) && is_operation(+)(x),
     Chain(CANONICALIZE_PLUS)),
@@ -257,7 +257,10 @@ const NUMBER_SIMPLIFIER = RestartedChain((
     If(x -> !ispow(x) && is_operation(^)(x),
     Chain(CANONICALIZE_POW)),
     If(is_operation(^), Chain(POW_RULES)),
-))
+)
+
+const NUMBER_SIMPLIFIER = RestartedChain(NUMBER_RULES)
+const POWER_SUM_NUMBER_SIMPLIFIER = RestartedChain((_factor_power_sum, NUMBER_RULES...))
 
 const TRIG_EXP_SIMPLIFIER = Chain(TRIG_EXP_RULES)
 
@@ -703,13 +706,15 @@ end
 const BOOLEAN_SIMPLIFIER = Chain(BOOLEAN_RULES)
 
 
-function get_default_simplifier(; trig_reduce=false, trig_reduce_vars=nothing, kw...)
+function get_default_simplifier(; trig_reduce=false, trig_reduce_vars=nothing,
+                                factor_power_sums=false, kw...)
+    number_simplifier = factor_power_sums ? POWER_SUM_NUMBER_SIMPLIFIER : NUMBER_SIMPLIFIER
     trig_chain = if trig_reduce && trig_reduce_vars !== nothing
-        Chain((NUMBER_SIMPLIFIER, _build_filtered_trig_reduce(trig_reduce_vars)))
+        Chain((number_simplifier, _build_filtered_trig_reduce(trig_reduce_vars)))
     elseif trig_reduce
-        Chain((NUMBER_SIMPLIFIER, TRIG_REDUCE_SIMPLIFIER))
+        Chain((number_simplifier, TRIG_REDUCE_SIMPLIFIER))
     else
-        Chain((NUMBER_SIMPLIFIER, TRIG_EXP_SIMPLIFIER))
+        Chain((number_simplifier, TRIG_EXP_SIMPLIFIER))
     end
     IfElse(has_trig_exp,
            Postwalk(IfElse(x->symtype(x) <: Number,
@@ -717,17 +722,18 @@ function get_default_simplifier(; trig_reduce=false, trig_reduce_vars=nothing, k
                            If(x->symtype(x) <: Bool, BOOLEAN_SIMPLIFIER))
                     ; kw...),
            Postwalk(Chain((If(x->symtype(x) <: Number,
-                              NUMBER_SIMPLIFIER),
+                              number_simplifier),
                            If(x->symtype(x) <: Bool,
                               BOOLEAN_SIMPLIFIER)))
                     ; kw...))
 end
 
 # reduce overhead of simplify by defining these as constant
-const serial_simplifier = If(iscall, Fixpoint(get_default_simplifier()))
+const serial_simplifier = If(iscall, Fixpoint(get_default_simplifier(factor_power_sums=true)))
 
-threaded_simplifier(cutoff; trig_reduce=false) =
+threaded_simplifier(cutoff; trig_reduce=false, factor_power_sums=false) =
     Fixpoint(get_default_simplifier(trig_reduce=trig_reduce,
+                                    factor_power_sums=factor_power_sums,
                                     threaded=true, thread_cutoff=cutoff))
 
 const serial_expand_simplifier = If(iscall,

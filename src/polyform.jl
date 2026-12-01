@@ -267,64 +267,46 @@ expand(x, _...) = x
 
 ## Rational Polynomial form with Div
 
-_is_neg_number(x) = x isa Number && x < 0
+_negatable(c::Integer) = -c > 0
+_negatable(c::Rational) = _negatable(numerator(c))
+_negatable(c) = true
+_neg_real(c) = c isa Real && c < 0 && _negatable(c)
 
-function has_neg_lead(x)
-    x = unwrap(x)
-    _is_neg_number(x) && return true
-    if ismul(x)
-        return _is_neg_number(x.coeff)
-    end
+# True when `-x` flips every coefficient of `x` to a positive value without
+# overflow. Sums with any positive or non-real coefficient are not negated.
+function _is_negated(x)
+    isconst(x) && return _neg_real(unwrap_const(x))
+    ismul(x) && return _neg_real(x.coeff)
     if isadd(x)
-        return _is_neg_number(x.coeff) ||
-               (x.coeff == 0 && all(c -> c < 0, values(x.dict)))
+        c = x.coeff
+        return (c isa Real && iszero(c) || _neg_real(c)) && all(_neg_real, values(x.dict))
     end
     return false
 end
 
-function canon_sign(expr)
-    v = unwrap(expr)
-    
-    if isdiv(v)
-        n, d = arguments(v)
-        n2, d2 = canon_sign(n), canon_sign(d)
-        # Only flip if BOTH are negative
-        if has_neg_lead(n2) && has_neg_lead(d2)
-            return canon_sign((-n2) / (-d2))
+function _unnegate_even_pows(x::BasicSymbolic{T})::BasicSymbolic{T} where {T}
+    if ispow(x)
+        base, ex = arguments(x)
+        e = unwrap_const(ex)
+        if e isa Integer && iseven(e) && isadd(base) && _is_negated(base)
+            return maketerm(typeof(x), ^, [-base, ex], metadata(x))
         end
-        return n2 / d2
+    elseif ismul(x)
+        args = arguments(x)
+        newargs = map(_unnegate_even_pows, args)
+        all(splat(===), zip(args, newargs)) && return x
+        return maketerm(typeof(x), *, newargs, metadata(x))
     end
-    
-    if ismul(v)
-        args = map(canon_sign, arguments(v))
-        nneg = count(has_neg_lead, args)
-        if nneg >= 2
-            flipped = map(a -> has_neg_lead(a) ? (-a) : a, args)
-            sign = iseven(nneg) ? 1 : -1
-            return sign * reduce(*, flipped)
-        end
-        return reduce(*, args)
+    return x
+end
+
+function _sign_normalized_div(num::BasicSymbolic, den::BasicSymbolic)
+    num = _unnegate_even_pows(num)
+    den = _unnegate_even_pows(den)
+    if _is_negated(num) && _is_negated(den)
+        num, den = -num, -den
     end
-    
-    if ispow(v)
-        base, exp = arguments(v)
-        if isconst(exp)
-            exp_val = unwrap_const(exp)
-            if has_neg_lead(base) && exp_val isa Integer
-                pos_base = (-base)
-                pos_base_canon = canon_sign(pos_base)
-                if iseven(exp_val)
-                    return pos_base_canon^exp
-                else
-                    return -(pos_base_canon^exp)
-                end
-            end
-        end
-        base2 = canon_sign(base)
-        return base2^exp
-    end
-    
-    return expr
+    return num / den
 end
 
 function simplify_div(d::T)::T where {T <: BasicSymbolic}
@@ -332,8 +314,7 @@ function simplify_div(d::T)::T where {T <: BasicSymbolic}
     d.simplified && return d
     num, den = simplify_div(d.num, d.den)
     isequal(num, d) && return d
-    result = simplify_fractions(num) / simplify_fractions(den)
-    return canon_sign(result)
+    return _sign_normalized_div(simplify_fractions(num), simplify_fractions(den))
 end
 
 function canonicalize_coeffs!(coeffs::Vector{PolyCoeffT})

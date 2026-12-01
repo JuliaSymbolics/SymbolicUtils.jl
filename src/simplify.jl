@@ -33,7 +33,8 @@ Simplify an expression (`x`) by applying `rewriter` until there are no changes.
 Integral rational constants are normalized to integers before rewriting.
 The default rewriter recognizes signed binomial powers of degrees 2–5 and
 trinomial powers of degrees 2–3 when the canonical monomials have exact integer
-coefficients and retain each real scalar base as a distinct factor.
+coefficients and retain each real scalar base as a distinct factor. The search
+for trinomial squares uses a budget proportional to the number of summands.
 `expand=true` applies [`expand`](@ref) in the beginning of each fixpoint iteration.
 
 `trig_reduce` converts trigonometric powers and products to sums of linear

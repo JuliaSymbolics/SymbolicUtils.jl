@@ -80,7 +80,7 @@ function _orient_power_sum_edges!(edges)
     # Break ties by vertex index so each triangle is proposed once.
     order = Dict(x => (length(neighbors), i) for (i, (x, neighbors)) in enumerate(edges))
     for (x, neighbors) in edges
-        filter!(y -> order[x] < order[y], neighbors)
+        filter!(edge -> order[x] < order[first(edge)], neighbors)
     end
     return edges
 end
@@ -91,28 +91,34 @@ function _has_unit_square(terms, x)
 end
 
 function _square_power_sum_edges(terms::ACDict{T}, pairs) where {T}
-    edges = Dict{BasicSymbolic{T}, Set{BasicSymbolic{T}}}()
+    edges = Dict{BasicSymbolic{T}, Dict{BasicSymbolic{T}, Int}}()
     for (x, y) in pairs
         all(_power_sum_scalar_base, (x, y)) || continue
         _has_unit_square(terms, x) && _has_unit_square(terms, y) || continue
-        push!(get!(Set{BasicSymbolic{T}}, edges, x), y)
-        push!(get!(Set{BasicSymbolic{T}}, edges, y), x)
+        mixed = get(terms, x * y, 0)
+        mixed isa Integer && (mixed == 2 || mixed == -2) || continue
+        relative_sign = Int(mixed) ÷ 2
+        get!(Dict{BasicSymbolic{T}, Int}, edges, x)[y] = relative_sign
+        get!(Dict{BasicSymbolic{T}, Int}, edges, y)[x] = relative_sign
     end
     return _orient_power_sum_edges!(edges)
 end
 
-function _match_trinomial_square(terms, edges, x, neighbors)
-    isempty(neighbors) && return nothing
-    _has_unit_square(terms, x) || return nothing
-    for y in neighbors
+function _match_trinomial_square(terms, edges, x, neighbors, probes_left)
+    isempty(neighbors) && return nothing, probes_left
+    _has_unit_square(terms, x) || return nothing, probes_left
+    for (y, xy) in neighbors
         _has_unit_square(terms, y) || continue
-        for z in edges[y]
-            z in neighbors || continue
+        for (z, yz) in edges[y]
+            iszero(probes_left) && return nothing, 0
+            probes_left -= 1
+            # Three pairwise sign products must be consistent before matching.
+            get(neighbors, z, 0) == xy * yz || continue
             match = _match_power_sum(terms, (x, y, z), 2)
-            match === nothing || return match
+            match === nothing || return match, probes_left
         end
     end
-    return nothing
+    return nothing, probes_left
 end
 
 _factor_power_sum(ex) = nothing
@@ -132,9 +138,13 @@ function _factor_power_sum(ex::BasicSymbolic{T}) where {T <: Union{SymReal, Safe
     end
     if length(remaining) >= 6 && !isempty(pairs[1])
         edges = _square_power_sum_edges(remaining, pairs[1])
+        # Limit speculative triangle work to a linear pass over the sum.
+        # Any unused terms remain available to the binomial matcher below.
+        probes_left = length(remaining)
         for (x, neighbors) in edges
-            match = _match_trinomial_square(remaining, edges, x, neighbors)
+            match, probes_left = _match_trinomial_square(remaining, edges, x, neighbors, probes_left)
             remaining = _take_power_sum!(remaining, powers, match)
+            iszero(probes_left) && break
         end
     end
     for degree in 5:-1:2, bases in pairs[degree - 1]

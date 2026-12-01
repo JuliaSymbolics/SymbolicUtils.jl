@@ -65,13 +65,13 @@ end
     @syms center::Int
     leaves = [SymbolicUtils.Sym{SymReal}(Symbol(:power_sum_leaf_, i); type=Int) for i in 1:32]
     star = center^2 + sum(y^2 + 2 * center * y for y in leaves)
-    edges = Dict(0 => Set(eachindex(leaves)))
+    edges = Dict(0 => Dict(i => 1 for i in eachindex(leaves)))
     for i in eachindex(leaves)
-        edges[i] = Set([0])
+        edges[i] = Dict(0 => 1)
     end
     SymbolicUtils._orient_power_sum_edges!(edges)
     @test isempty(edges[0])
-    @test all(i -> edges[i] == Set([0]), eachindex(leaves))
+    @test all(i -> edges[i] == Dict(0 => 1), eachindex(leaves))
     @test isequal(expand(SymbolicUtils._factor_power_sum(star)), star)
 
     pairs = collect(zip(leaves[1:2:end], leaves[2:2:end]))
@@ -79,4 +79,22 @@ end
     expected = sum((x + y)^2 for (x, y) in pairs)
     @test isequal(SymbolicUtils._factor_power_sum(disjoint), expected)
     @test isequal(simplify(disjoint), expected)
+end
+
+@testset "Dense inconsistent square signs" begin
+    symbols = [SymbolicUtils.Sym{SymReal}(Symbol(:power_sum_dense_, i); type=Int) for i in 1:32]
+    for count in (8, 16, 32)
+        xs = symbols[1:count]
+        squares = Dict(x^2 => 1 for x in xs)
+        edges = Dict(x => Dict(y => -1 for y in xs if !isequal(x, y)) for x in xs)
+        SymbolicUtils._orient_power_sum_edges!(edges)
+        anchor = first(x for x in xs if length(edges[x]) == count - 1)
+        match, budget = SymbolicUtils._match_trinomial_square(squares, edges, anchor, edges[anchor], 3)
+        @test match === nothing
+        @test iszero(budget)
+
+        near_miss = sum(keys(squares)) - sum(2 * xs[i] * xs[j] for i in 1:count for j in (i + 1):count)
+        rewritten = SymbolicUtils._factor_power_sum(near_miss)
+        @test isequal(expand(rewritten), near_miss)
+    end
 end

@@ -713,8 +713,10 @@ function get_default_simplifier(; trig_reduce=false, trig_reduce_vars=nothing,
         Chain((number_simplifier, _build_filtered_trig_reduce(trig_reduce_vars)))
     elseif trig_reduce
         Chain((number_simplifier, TRIG_REDUCE_SIMPLIFIER))
+    elseif factor_power_sums
+        Chain((NUMBER_SIMPLIFIER, TRIG_EXP_SIMPLIFIER, _factor_power_sum))
     else
-        Chain((number_simplifier, TRIG_EXP_SIMPLIFIER))
+        Chain((NUMBER_SIMPLIFIER, TRIG_EXP_SIMPLIFIER))
     end
     IfElse(has_trig_exp,
            Postwalk(IfElse(x->symtype(x) <: Number,

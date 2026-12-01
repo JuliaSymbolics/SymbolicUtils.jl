@@ -98,3 +98,10 @@ end
         @test isequal(expand(rewritten), near_miss)
     end
 end
+
+@testset "Trigonometric identities before partial powers" begin
+    @syms a::Real t::Real
+    expr = a^2 + 2 * a * sin(t) + sin(t)^2 + cos(t)^2 - 1
+    expected = a^2 + 2 * a * sin(t)
+    @test isequal(simplify(expr), expected)
+end

@@ -459,13 +459,45 @@ end
     buf = zeros(3)
     for (ex, expected) in ((prod, 32.0), (outer, 90.0)), alloc in (Returns(buf), ones)
         expr = toexpr(sum(Code.with_allocator(alloc, ex)))
-        run() = eval(quote let x = [1.0, 2.0, 3.0], y = [4.0, 5.0, 6.0]; $expr end end)
+        run() = eval(
+            quote
+                let x = [1.0, 2.0, 3.0], y = [4.0, 5.0, 6.0]
+                    $expr
+                end
+            end
+        )
         @test run() == expected
         @test run() == expected
     end
-    mx = @arrayop (i,) x[i] reduce=max
+    mx = @arrayop (i,) x[i] reduce = max
     expr = toexpr(sum(mx))
-    @test eval(quote let x = [-1.0, -2.0, -3.0]; $expr end end) == -6.0
+    @test eval(
+        quote
+            let x = [-1.0, -2.0, -3.0]
+                $expr
+            end
+        end
+    ) == -6.0
+    @syms A[1:2, 1:3]
+    rowmax = toexpr(Code.with_allocator(Returns(fill(NaN, 2)), @arrayop (i,) A[i, j] reduce = max))
+    run_rowmax() = eval(
+        quote
+            let A = [-7.0 -4.0 -9.0; -6.0 -8.0 -3.0]
+                $rowmax
+            end
+        end
+    )
+    @test run_rowmax() == [-4.0, -3.0]
+    @test run_rowmax() == [-4.0, -3.0]
+    @syms __arrayop_val
+    shifted = toexpr(@arrayop (i,) x[i] + __arrayop_val)
+    @test eval(
+        quote
+            let x = [1.0, 2.0, 3.0], __arrayop_val = 10.0
+                $shifted
+            end
+        end
+    ) == [11.0, 12.0, 13.0]
 end
 
 @testset "`with_allocator`" begin
@@ -522,11 +554,8 @@ end
                     let _out = $(ones)((3,))
                         var"%_out" = for _1 in 1:1:3
                             begin
-                                __arrayop_val = $(*)($(getindex)(x, _1), $(getindex)(y, _1))
-                                begin
-                                    _out[$(CartesianIndex)(_1)] = __arrayop_val
-                                    nothing
-                                end
+                                _out[$(CartesianIndex)(_1)] = $(*)($(getindex)(x, _1), $(getindex)(y, _1))
+                                nothing
                             end
                         end
                         _out

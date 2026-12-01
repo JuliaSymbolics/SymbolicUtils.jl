@@ -259,9 +259,7 @@ substitute any subexpression that matches a key in `dict` with
 the corresponding value. If `fold=Val(false)`,
 expressions which can be evaluated won't be evaluated.
 
-When rules do not determine a symbolic vartype and `expr` is a `BasicSymbolic`,
-the cache uses the expression's vartype. Folding functions and custom filters must
-be stateless; the order and number of subexpression visits are not guaranteed.
+Folding functions and filters must be stateless.
 
 ```julia-repl
 julia> substitute(1+sqrt(y), Dict(y => 2), fold=Val(true))

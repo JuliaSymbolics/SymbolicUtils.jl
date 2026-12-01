@@ -39,7 +39,7 @@ julia> 2x^2 - y + x^2
 -y + 3(x^2)
 
 julia> simplify(f(sin(x)^2 + cos(x)^2) + z)
-z + f(1)
+f(1) + z
 
 julia> r = @rule sinh(im * ~x) => sin(~x)
 sinh(im * ~x) => sin(~x)

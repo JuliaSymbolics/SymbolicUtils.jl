@@ -905,7 +905,7 @@ end
 
 @testset "`substitute` with untyped rules caches shared subexpressions" begin
     for T in (SymReal, SafeReal, TreeReal)
-        a, b, c = Sym{T}(:a), Sym{T}(:b), Sym{T}(:c)
+        a, b, c = Sym{T}(:a; type = Number), Sym{T}(:b; type = Number), Sym{T}(:c; type = Number)
         for fold in (Val(false), Val(true)), filterer in (
                 SymbolicUtils.default_substitute_filter,
                 ex -> SymbolicUtils.default_substitute_filter(ex))
@@ -913,8 +913,8 @@ end
             for depth in (4, 8)
                 ex, expected = a, b
                 for _ in 1:depth
-                    ex = sin(ex) * cos(ex) + c
-                    expected = sin(expected) * cos(expected) + c
+                    ex = Term{T}(sin, [ex]) * Term{T}(cos, [ex]) + c
+                    expected = Term{T}(sin, [expected]) * Term{T}(cos, [expected]) + c
                 end
                 rules = CountingSubstitutionDict(Dict{Any, Any}(a => b), Ref(0))
                 @test isequal(substitute(ex, rules; fold, filterer), expected)

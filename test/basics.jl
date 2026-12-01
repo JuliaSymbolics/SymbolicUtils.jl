@@ -905,7 +905,7 @@ end
 
 @testset "`substitute` with untyped rules caches shared subexpressions" begin
     for T in (SymReal, SafeReal, TreeReal)
-        @syms a b c vartype=T
+        a, b, c = Sym{T}(:a), Sym{T}(:b), Sym{T}(:c)
         for fold in (Val(false), Val(true)), filterer in (
                 SymbolicUtils.default_substitute_filter,
                 ex -> SymbolicUtils.default_substitute_filter(ex))

@@ -1616,6 +1616,20 @@ end
     @test isequal(last(Code.apply_optimization_rule(replaced_ir, sin(a) + 2a, OptimizationRule("Keep", any_match, keep, 1))), sin(a) + 2a)
     two_copies(ir, expr, matches) = keep(replace_sin(ir, expr, matches)..., matches)
     @test isequal(last(Code.apply_optimization_rule(ir, sin(a) + 1, OptimizationRule("TwoCopies", detect_sin, two_copies, 1))), cos(a) + 1)
+
+    prepared = IRStructure{SymReal}()
+    populate_ir!(prepared, sin(a))
+    replace_node!(prepared, sin(a), cos(a))
+    use_prepared(ir, expr, matches) = (prepared, expr)
+    @test isequal(last(Code.apply_optimization_rule(ir, sin(a), OptimizationRule("Prepared", any_match, use_prepared, 1))), sin(a))
+    function nested(ir, expr, matches)
+        new_ir, new_expr = replace_sin(ir, expr, matches)
+        Code.apply_optimization_rule(new_ir, b, OptimizationRule("Keep", any_match, keep, 1))
+        return new_ir, new_expr
+    end
+    @test isequal(last(Code.apply_optimization_rule(ir, sin(a), OptimizationRule("Nested", detect_sin, nested, 1))), cos(a))
+    discard(ir, expr, matches) = (replace_sin(ir, expr, matches); (copy(ir), expr))
+    @test isequal(last(Code.apply_optimization_rule(ir, sin(a), OptimizationRule("Discard", detect_sin, discard, 1))), sin(a))
     extend(ir, expr, matches) = (first(replace_sin(ir, expr, matches)), [expr, b])
     @test isequal(last(Code.apply_optimization_rule(ir, sin(a), OptimizationRule("Extend", detect_sin, extend, 1))), [cos(a), b])
     unchanged = [b, a]

@@ -35,7 +35,7 @@ import SymbolicUtils: @matchable, BasicSymbolic, Sym, Term, iscall, operation, a
                       symtype, vartype, add_worker, search_variables!, @union_split_smallvec,
                       ArrayMaker, TypeT, ShapeT, SymReal, SafeReal, TreeReal, _unreachable, unwrap,
                       AddMulVariant, _isone, Fill, IRStructure, populate_ir!, FnType,
-                      ifelse_branching
+                      ifelse_branching, with_replacement_scope
 using Moshi.Match: @match
 import TaskLocalValues: TaskLocalValue
 import Graphs
@@ -2201,10 +2201,11 @@ corresponding methods need to accept it.
 
 On an `IRStructure`, the detector is `detector(ir, expr)` and the transformer is
 `transformer(ir, expr, match_data) -> (new_ir, new_expr)`. Every node of the returned
-`new_expr` that the transformer replaced with [`SymbolicUtils.replace_node!`](@ref) is mapped
-to its replacement. The search goes through arrays (keeping triangular, transposed, viewed and
-sparse wrappers), tuples, named tuples, `MakeTuple`s and the arguments of terms that are not in
-`new_ir`; a symbolic function in operation position is not searched.
+`new_expr` that was replaced with [`SymbolicUtils.replace_node!`](@ref) during that
+transformer call, on the calling task, in `new_ir` or in an IR that `new_ir` was `copy`d from,
+is mapped to its replacement. The search goes through arrays (keeping triangular, transposed,
+viewed and sparse wrappers), tuples, named tuples, `MakeTuple`s and the arguments of terms that
+are not in `new_ir`; a symbolic function in operation position is not searched.
 """
 struct OptimizationRule{D, T, O}
     name::String
@@ -2323,9 +2324,10 @@ end
 
 apply_optimization_rules(ir::IRStructure, expr::Any, ::Nothing) = ir, expr
 
-function remap_root(new_ir::IRStructure, expr)
-    isempty(new_ir.replaced) && return expr
-    return remap_root(new_ir, expr, IdDict{Any, Any}())
+remap_replaced_root(new_ir::IRStructure, expr, ::Nothing) = expr
+function remap_replaced_root(new_ir::IRStructure, expr, replaced)
+    cache = IdDict{Any, Any}(old => new_ir[idx] for (old, idx) in replaced)
+    return remap_root(new_ir, expr, cache)
 end
 function remap_root(new_ir::IRStructure, expr::Union{AbstractArray, Tuple, NamedTuple}, cache)
     if expr isa AbstractArray && parent(expr) !== expr && hasfield(typeof(expr), :parent)
@@ -2357,8 +2359,6 @@ remap_root(new_ir::IRStructure, expr::MakeTuple, cache) = MakeTuple(remap_root(n
 remap_root(new_ir::IRStructure, expr, cache) = expr
 function remap_root(new_ir::IRStructure, expr::BasicSymbolic, cache)
     return get!(cache, expr) do
-        idx = get(new_ir.replaced, expr, 0)
-        iszero(idx) || return new_ir[idx]
         haskey(new_ir, expr) && return expr
         iscall(expr) || return expr
         args = arguments(expr)
@@ -2371,9 +2371,10 @@ end
 function apply_optimization_rule(ir::IRStructure, expr, rules)
     match_data = run_detector(rules, ir, expr)
     if match_data !== nothing
-        empty!(ir.replaced)
-        new_ir, new_expr = run_transformer(rules, ir, expr, match_data)
-        return new_ir, remap_root(new_ir, new_expr)
+        (new_ir, new_expr), scope = with_replacement_scope() do
+            run_transformer(rules, ir, expr, match_data)
+        end
+        return new_ir, remap_replaced_root(new_ir, new_expr, get(scope, new_ir, nothing))
     end
 
     return ir, expr

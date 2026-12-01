@@ -64,11 +64,6 @@ struct IRStructure{T}
     after the canonical form is broken.
     """
     non_canonical_idxs::BitSet
-    """
-    Map from each expression removed by [`SymbolicUtils.replace_node!`](@ref) to the index
-    it was replaced at, since the last optimization rule was applied.
-    """
-    replaced::IdDict{BasicSymbolic{T}, Int32}
 end
 
 """
@@ -80,7 +75,7 @@ function IRStructure{T}() where {T}
     ir = IRStructure{T}(
         OrderedDiGraph{Int32}(), BasicSymbolic{T}[],
         IdDict{BasicSymbolic{T}, Int32}(), Dict{BasicSymbolic{T}, Vector{Int32}}(),
-        BitVector(), Int32[], BitSet(), IdDict{BasicSymbolic{T}, Int32}()
+        BitVector(), Int32[], BitSet()
     )
     # It's pretty easy to hit this
     sizehint!(ir, 100)
@@ -201,7 +196,7 @@ function dict_copy_depth_1_no_rehash(d)
 end
 
 function Base.copy(ir::IRStructure{T}) where {T}
-    return IRStructure{T}(
+    new_ir = IRStructure{T}(
         copy(ir.dependency_graph),
         copy(ir.symbols),
         copy(ir.definition),
@@ -209,8 +204,43 @@ function Base.copy(ir::IRStructure{T}) where {T}
         copy(ir.cached_mask),
         copy(ir.cached_idxs),
         copy(ir.non_canonical_idxs),
-        copy(ir.replaced),
     )
+    copy_replacements!(new_ir, ir)
+    return new_ir
+end
+
+# One scope per enclosing optimization rule application, mapping each IR to the
+# expressions replaced in it, or in the IR it was copied from, during that application
+const ReplacementScope = IdDict{Any, IdDict{Any, Int32}}
+const REPLACEMENT_SCOPES = :SymbolicUtils_replacement_scopes
+
+function replacement_scopes()
+    return get(task_local_storage(), REPLACEMENT_SCOPES, nothing)::Union{Nothing, Vector{ReplacementScope}}
+end
+
+function with_replacement_scope(f::F) where {F}
+    scope = ReplacementScope()
+    outer = replacement_scopes()
+    scopes = outer === nothing ? [scope] : push!(copy(outer), scope)
+    return task_local_storage(f, REPLACEMENT_SCOPES, scopes), scope
+end
+
+function record_replacement!(ir, old, idx)
+    scopes = replacement_scopes()
+    scopes === nothing && return nothing
+    for scope in scopes
+        get!(() -> IdDict{Any, Int32}(), scope, ir)[old] = idx
+    end
+    return nothing
+end
+
+function copy_replacements!(new_ir, ir)
+    scopes = replacement_scopes()
+    scopes === nothing && return nothing
+    for scope in scopes
+        haskey(scope, ir) && (scope[new_ir] = copy(scope[ir]))
+    end
+    return nothing
 end
 
 """
@@ -965,7 +995,7 @@ function replace_node!(ir::IRStructure{T}, old::BasicSymbolic{T}, new::BasicSymb
     ir.symbols[idx] = new
     delete!(ir.definition, old)
     ir.definition[new] = idx
-    ir.replaced[old] = idx
+    record_replacement!(ir, old, idx)
     weakdefs = ir.weak_definitions[old]
     filter!(!isequal(idx), weakdefs)
     isempty(weakdefs) && delete!(ir.weak_definitions, old)

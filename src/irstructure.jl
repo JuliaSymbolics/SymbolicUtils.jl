@@ -56,14 +56,14 @@ struct IRStructure{T}
     """
     cached_idxs::Vector{Int32}
     """
-    Flag indicating whether the struct is in canonical form. Canonical form implies that
+    Set of indices whose expressions have been replaced via [`SymbolicUtils.replace_node!`](@ref).
+    The `IRStructure` is in canonical form when this set is empty. Canonical form implies that
     for an expression `ex` at index `idx` in `ir::IRStructure`, there exists an edge
     from `idx` to `ir[arguments(ex)[j]]` for all valid `j` and that
-    `arguments(ex)[j] === ir[ir[arguments(ex)[j]]]`. This is typically broken by
-    [`SymbolicUtils.replace_node!`](@ref). The graph invariants are still maintained
+    `arguments(ex)[j] === ir[ir[arguments(ex)[j]]]`. The graph invariants are still maintained
     after the canonical form is broken.
     """
-    is_canonical::Base.RefValue{Bool}
+    non_canonical_idxs::BitSet
 end
 
 """
@@ -75,7 +75,7 @@ function IRStructure{T}() where {T}
     ir = IRStructure{T}(
         OrderedDiGraph{Int32}(), BasicSymbolic{T}[],
         IdDict{BasicSymbolic{T}, Int32}(), Dict{BasicSymbolic{T}, Vector{Int32}}(),
-        BitVector(), Int32[], Ref{Bool}(true)
+        BitVector(), Int32[], BitSet()
     )
     # It's pretty easy to hit this
     sizehint!(ir, 100)
@@ -127,7 +127,7 @@ function Base.showerror(io::IO, err::IRStructureNotCanonicalError)
 end
 
 @noinline function require_canonical(ir::IRStructure)
-    ir.is_canonical[] && return
+    isempty(ir.non_canonical_idxs) && return
     throw(IRStructureNotCanonicalError())
 end
 
@@ -142,11 +142,10 @@ them (parents). Writes the result to and returns `reachability`.
 This function allocates its own scratch space and does not use `ir.cached_mask` or
 `ir.cached_idxs`, so it is safe to call even when those are held by an outer caller.
 """
-function get_reachability!(reachability::Vector{Int32}, ir::IRStructure, idx::Int32)
+function get_reachability!(reachability::Vector{Int32}, ir::IRStructure, idx::Int32; visited::BitVector = falses(Graphs.nv(ir.dependency_graph)))
     g = ir.dependency_graph
-    rdfs = RecursiveDFS(g; on_exit = PushToBuffer(reachability))
+    rdfs = RecursiveDFS(g; on_exit = PushToBuffer(reachability), visited)
     n = length(ir)
-    sizehint!(reachability, n)
     rdfs.visited[idx] = true
     for nbor in Graphs.outneighbors(g, idx)
         rdfs.visited[nbor] && continue
@@ -183,15 +182,28 @@ Number of nodes in `ir`.
 """
 Base.length(ir::IRStructure) = length(ir.symbols)
 
+# Copies a dictionary where the values are shallow copied
+# without having to rehash the keys
+function dict_copy_depth_1_no_rehash(d)
+    d2 = copy(d)
+    vals = d2.vals
+    for i in eachindex(vals)
+        if isassigned(vals, i)
+            @inbounds vals[i] = copy(vals[i])
+        end
+    end
+    return d2
+end
+
 function Base.copy(ir::IRStructure{T}) where {T}
     return IRStructure{T}(
         copy(ir.dependency_graph),
         copy(ir.symbols),
         copy(ir.definition),
-        Dict(k => copy(v) for (k, v) in ir.weak_definitions),
+        dict_copy_depth_1_no_rehash(ir.weak_definitions),
         copy(ir.cached_mask),
         copy(ir.cached_idxs),
-        Ref{Bool}(ir.is_canonical[]),
+        copy(ir.non_canonical_idxs),
     )
 end
 
@@ -208,6 +220,14 @@ Get the index that a symbolic expression occurs at in `ir`. Does not modify `ir`
 """
 Base.getindex(ir::IRStructure{T}, i::BasicSymbolic{T}) where {T} = ir.definition[i]
 Base.IndexStyle(::Type{T}) where {T <: IRStructure} = IndexLinear()
+
+"""
+    $TYPEDSIGNATURES
+
+Check if `x` exists in `ir`.
+"""
+Base.haskey(ir::IRStructure{T}, x::BasicSymbolic{T}) where {T} = haskey(ir.definition, x)
+
 """
     $TYPEDSIGNATURES
 
@@ -364,7 +384,7 @@ function (pc::PopulateClosure{T})() where {T}
             push!(expr_uses, op_idx)
         end
         args = parent(arguments(expr))
-        sizehint!(expr_uses, length(args))
+        sizehint!(expr_uses, length(args) + 1)
         @union_split_smallvec args for arg in args
             # Add each argument to the IR. This is effectively a postorder traversal.
             arg_idx = populate_ir!(ir, arg)
@@ -406,7 +426,7 @@ function populate_ir!(ir::IRStructure{T}, exprs::AbstractArray{BasicSymbolic{T}}
 end
 
 @noinline function _throw_expr_not_in_ir(expr)
-    throw(ArgumentError(lazy"Expression $expr was not found in the IR!"))
+    throw(ArgumentError(lazy"Expression was not found in the IR!"))
 end
 
 """
@@ -416,7 +436,7 @@ Return a new [`SymbolicUtils.IRStructure`](@ref) containing only the expressions
 along with their dependencies.
 """
 function subset_ir(ir::IRStructure{T}, expr) where {T}
-    exprs = Set{BasicSymbolic{T}}()
+    exprs = OrderedSet{BasicSymbolic{T}}()
     buffer = IRStructureSearchBuffer(ir, exprs)
     # `Returns(true)` gets all top-level expressions
     search_variables!(buffer, expr; is_atomic = Returns(true))
@@ -428,29 +448,28 @@ function subset_ir(
         exprs::Union{AbstractArray{BasicSymbolic{T}}, AbstractSet{BasicSymbolic{T}}}
     ) where {T}
     new_ir = IRStructure{T}()
-    reachables = get_cached_mask!(ir, length(ir))
-    expr_reach = get_cached_idxs!(ir)
+    visited = get_cached_mask!(ir, length(ir))
+    reachables = get_cached_idxs!(ir)
+    empty!(reachables)
     for expr in exprs
         expr_i = get(ir.definition, expr, 0)
         iszero(expr_i) && _throw_expr_not_in_ir(expr)
-        reachables[expr_i] = true
-        empty!(expr_reach)
-        get_reachability!(expr_reach, ir, expr_i)
-        reachables[expr_reach] .= true
+        visited[expr_i] && continue
+        get_reachability!(reachables, ir, expr_i; visited)
+        visited[expr_i] = true
+        push!(reachables, expr_i)
     end
 
-    n_new_verts = count(reachables)
+    n_new_verts = length(reachables)
     Graphs.add_vertices!(new_ir.dependency_graph, n_new_verts)
     sizehint!(new_ir, n_new_verts)
 
-    # Instead of calling `populate_ir!`, we can directly build the new IR.
-    # Iterate in topological order (children before parents) so that when we
-    # translate edges to new indices, the dependency is already in `new_ir.definition`.
-    topo_order = Graphs.topological_sort_by_dfs(ir.dependency_graph)
+    old2new = zeros(Int32, length(ir))
     inew = 0
-    for iold in Iterators.reverse(topo_order)
-        reachables[iold] || continue
+    # `reachables` is in topological order
+    for iold in reachables
         inew += 1
+        old2new[iold] = inew
         # Add expression to the IR
         sym = ir.symbols[iold]
         push!(new_ir.symbols, sym)
@@ -463,9 +482,7 @@ function subset_ir(
         # have already been added to `new_ir`.
         oldnbors = Graphs.outneighbors(ir.dependency_graph, iold)
         for nbor in oldnbors
-            nsym = ir.symbols[nbor]
-            nbor_idx = new_ir.definition[nsym]
-            Graphs.add_edge!(new_ir.dependency_graph, inew, nbor_idx)
+            Graphs.add_edge!(new_ir.dependency_graph, inew, old2new[nbor])
         end
     end
 
@@ -488,6 +505,12 @@ Base.in(x::BasicSymbolic{T}, s::IRStructureSearchBuffer{T}) where {T} = in(x, s.
 
 function Base.empty(s::IRStructureSearchBuffer{T, S}) where {T, S}
     return IRStructureSearchBuffer{T, S}(s.ir, empty(s.buffer), empty(s.searched))
+end
+
+function Base.empty!(s::IRStructureSearchBuffer)
+    empty!(s.buffer)
+    empty!(s.searched)
+    return s
 end
 
 function Base.push!(s::IRStructureSearchBuffer{T}, x::BasicSymbolic{T}) where {T}
@@ -539,7 +562,7 @@ function Base.setdiff!(s::IRStructureSearchBuffer{T}, ss...) where {T}
         on_exit = Base.Fix1(delete!, s.searched)
     )
     for idx in idxs
-        def in s.searched || continue
+        idx in s.searched || continue
         rdfs(idx)
     end
     return s
@@ -564,10 +587,24 @@ function Base.filter!(pred::F, s::IRStructureSearchBuffer{T}) where {F, T}
         on_exit = Base.Fix1(delete!, s.searched)
     )
     for idx in idxs
-        def in s.searched || continue
+        idx in s.searched || continue
         rdfs(idx)
     end
     return s
+end
+
+# DFS postorder from `cur` that doesn't enter nodes in `searched`
+function _unsearched_reachability!(
+        reachability::Vector{Int32}, g::OrderedDiGraph{Int32}, visited::BitVector,
+        searched::BitSet, cur::Int32
+    )
+    visited[cur] = true
+    for nbor in Graphs.outneighbors(g, cur)
+        (visited[nbor] || nbor in searched) && continue
+        _unsearched_reachability!(reachability, g, visited, searched, nbor)
+    end
+    push!(reachability, cur)
+    return reachability
 end
 
 function search_variables!(
@@ -585,14 +622,19 @@ function search_variables!(
     idx = populate_ir!(ir, expr)
     idx in buffer.searched && return
 
+    reachability = get_cached_idxs!(ir)
+    empty!(reachability)
+    # Whatever a searched node reaches was handled when it was searched
+    _unsearched_reachability!(
+        reachability, ir.dependency_graph, get_cached_mask!(ir, length(ir)), buffer.searched, idx
+    )
+    pop!(reachability)
+
     mask = get_cached_mask!(ir, length(ir))
     for arg_i in Graphs.outneighbors(ir.dependency_graph, idx)
         mask[arg_i] = true
     end
 
-    reachability = get_cached_idxs!(ir)
-    empty!(reachability)
-    get_reachability!(reachability, ir, idx)
     for cur_i in Iterators.reverse(reachability)
         mask[cur_i] || continue
         cur_i in buffer.searched && continue
@@ -636,11 +678,34 @@ Optimized version of [`SymbolicUtils.query`](@ref) that leverages the provided
 function query(predicate::F, ir::IRStructure{T}, expr::BasicSymbolic{T}; recurse::G = iscall) where {F, T, G}
     predicate(expr) && return true
     idx = ir.definition[expr]
+    return query_multiple(predicate, ir, (idx,); recurse)
+end
+
+"""
+    $TYPEDSIGNATURES
+
+Version of [`SymbolicUtils.query`](@ref) that queries the expressions at each index in
+`idxs` (a `Tuple`, `AbstractArray` or `AbstractSet` of `Integer`s) in a single traversal
+of `ir`, sharing the reachability computation between them. Equivalent to (and more
+efficient than) calling [`SymbolicUtils.query`](@ref) on each `ir[idx]` individually
+and combining the results with `|`.
+"""
+function query_multiple(
+        predicate::F, ir::IRStructure{T},
+        idxs::Union{Tuple{Vararg{Integer}}, AbstractArray{<:Integer}, AbstractSet{<:Integer}};
+        recurse::G = iscall
+    ) where {F, T, G}
+    isempty(idxs) && return false
     reachability = get_cached_idxs!(ir)
+    empty!(reachability)
+    visited = get_cached_mask!(ir, length(ir))
+    for _idx in idxs
+        idx = Int32(_idx)
+        predicate(ir.symbols[idx]) && return true
+        get_reachability!(reachability, ir, idx; visited)
+    end
     # Fast path when we know we don't have to filter out subtrees
     if recurse === iscall
-        empty!(reachability)
-        get_reachability!(reachability, ir, idx)
         for i in reachability
             predicate(ir.symbols[i]) && return true
         end
@@ -650,16 +715,16 @@ function query(predicate::F, ir::IRStructure{T}, expr::BasicSymbolic{T}; recurse
 
     # Similar to BFS in `search_variables!`
     mask = get_cached_mask!(ir, length(ir))
-    for arg_i in Graphs.outneighbors(ir.dependency_graph, idx)
-        mask[arg_i] = true
+    for idx in idxs
+        for arg_i in Graphs.outneighbors(ir.dependency_graph, idx)
+            mask[arg_i] = true
+        end
     end
 
-    empty!(reachability)
-    get_reachability!(reachability, ir, idx)
     for cur_i in Iterators.reverse(reachability)
         mask[cur_i] || continue
         cur = ir[cur_i]
-        predicate(cur) && return false
+        predicate(cur) && return true
         recurse(cur) || continue
         for arg_i in Graphs.outneighbors(ir.dependency_graph, cur_i)
             mask[arg_i] = true
@@ -682,6 +747,7 @@ struct IRSubstituter{Fold, T, D <: AbstractDict{BasicSymbolic{T}, BasicSymbolic{
     filterer::F
     cache::Dict{Int32, Int32}
     reachability::Vector{Int32}
+    dfs_visited::BitVector
 end
 
 """
@@ -692,7 +758,7 @@ Create an `IRSubstituter` using the given `ir` and `rules`.
 function IRSubstituter{Fold}(
         ir::IRStructure{T}, rules::D; filterer::F = default_substitute_filter
     ) where {Fold, T, D <: AbstractDict, F}
-    IRSubstituter{Fold, T, D, F}(ir, rules, filterer, Dict{Int32, Int32}(), Int32[])
+    IRSubstituter{Fold, T, D, F}(ir, rules, filterer, Dict{Int32, Int32}(), Int32[], falses(length(ir)))
 end
 
 get_substitution_dict(sub::IRSubstituter) = sub.rules
@@ -712,7 +778,7 @@ function substitute_ir!(sub::IRSubstituter{Fold, T}, idx::Int32) where {Fold, T}
     # work correctly.
     require_canonical(sub.ir)
 
-    (; rules, filterer, ir) = sub
+    (; rules, filterer, ir, dfs_visited) = sub
 
     # Check the cache, filter, and rules for `idx`
     cached = get(sub.cache, idx, zero(Int32))
@@ -723,10 +789,12 @@ function substitute_ir!(sub::IRSubstituter{Fold, T}, idx::Int32) where {Fold, T}
         return sub.cache[idx] = populate_ir!(ir, other)
     end
     if !filterer(idxsym)
-        return sub.cache[idx] = idx
+        # Match behavior with `DefaultSubstituter`. A filtered expression does not
+        # populate the cache.
+        return idx
     end
     if !iscall(idxsym)
-        return sub.cache[idx] = idx
+        return idx
     end
 
     # Now, it's _possible_ `idx` is changed by the substitution
@@ -740,7 +808,21 @@ function substitute_ir!(sub::IRSubstituter{Fold, T}, idx::Int32) where {Fold, T}
     empty!(queue)
     reachability = sub.reachability
     empty!(reachability)
-    get_reachability!(reachability, ir, idx)
+    # We don't use `get_reachability!` because that won't respect `filterer`
+    nbors_fn = let filterer = filterer, ir = ir
+        function __nbors_fn(graph, idx)
+            nbors = Graphs.outneighbors(graph, idx)
+            return filterer(ir[idx]) ? nbors : empty(nbors)
+        end
+    end
+    resize!(dfs_visited, length(ir))
+    fill!(dfs_visited, false)
+    rdfs = RecursiveDFS(ir.dependency_graph; neighbors_fn = nbors_fn, on_exit = PushToBuffer(reachability), visited = dfs_visited)
+    rdfs(idx)
+    # Remove `idx` from the end
+    pop!(reachability)
+
+    can_fold = false
     for i in reachability
         # Check the cache, filter, and rules for `i`
         cached = get(sub.cache, i, zero(Int32))
@@ -757,17 +839,21 @@ function substitute_ir!(sub::IRSubstituter{Fold, T}, idx::Int32) where {Fold, T}
             continue
         end
         if !filterer(sym)
-            sub.cache[i] = i
             continue
         end
         if !iscall(sym)
-            sub.cache[i] = i
             continue
         end
 
         # We will already have processed the children since we're iterating
         # reachable nodes in topological order (dependencies before dependents)
         children = Graphs.outneighbors(ir.dependency_graph, i)
+        if Fold && !(operation(sym) isa BasicSymbolic{T}) && all(isconst ∘ Base.Fix1(getindex, ir), children)
+            modified[i] = true
+            push!(queue, i)
+            can_fold = true
+            continue
+        end
         # If none of the children are modified, `i` isn't modified and we can skip it
         if !any(Base.Fix1(getindex, modified), children)
             sub.cache[i] = i
@@ -783,7 +869,7 @@ function substitute_ir!(sub::IRSubstituter{Fold, T}, idx::Int32) where {Fold, T}
     # be skipped since the children are all filtered out. As a result, this method is
     # very useful for sparse substitutions.
     children = Graphs.outneighbors(ir.dependency_graph, idx)
-    if !any(Base.Fix1(getindex, modified), children)
+    if !any(Base.Fix1(getindex, modified), children) && !(Fold && can_fold)
         return sub.cache[idx] = idx
     end
     push!(queue, idx)
@@ -799,7 +885,7 @@ function substitute_ir!(sub::IRSubstituter{Fold, T}, idx::Int32) where {Fold, T}
             can_fold = true
         end
         for j in eachindex(args)
-            new_child = args[j] = ir[sub.cache[ir[args[j]]]]
+            new_child = args[j] = ir[get(sub.cache, ir[args[j]], ir[args[j]])]
             if Fold
                 can_fold &= isconst(new_child)
             end
@@ -807,7 +893,7 @@ function substitute_ir!(sub::IRSubstituter{Fold, T}, idx::Int32) where {Fold, T}
         op = operation(i_sym)
         if op isa BasicSymbolic{T}
             op_i = ir[op]
-            op = ir[sub.cache[op_i]]
+            op = ir[get(sub.cache, op_i, op_i)]
             if isconst(op)
                 op = unwrap_const(op)
             elseif Fold
@@ -845,14 +931,34 @@ end
 Replace the expression `old` in `ir` with the expression `new`. `old` must already exist in `ir`.
 Note that this is not symbolic substitution, since any expressions that depend on `old` will not
 be updated. This will simply update the internal graph data structure such that the expression
-at `old` is now `new`, and the arguments of `new` form the out-neighbors of the vertex. This breaks
-the canonical form of `ir`.
+at `old` is now `new`, and the operation (if symbolic) and arguments of `new` form the
+out-neighbors of the vertex. This can break the canonical form of `ir`: the indices of the
+direct users of `old` are added to `ir.non_canonical_idxs`. If `new` already exists in `ir`,
+metadata unique to this call is applied to the replacement before storage; constants are first
+wrapped in an `identity` term.
 """
 function replace_node!(ir::IRStructure{T}, old::BasicSymbolic{T}, new::BasicSymbolic{T}) where {T}
-    ir.is_canonical[] = false
     idx = ir[old]
+    # Any nodes that currently depend on `old` are non-canonical
+    union!(ir.non_canonical_idxs, Graphs.inneighbors(ir.dependency_graph, idx))
+
+    # If `ir` already contains `new`, then proceeding normally would
+    # break `IRStructure` invariants. `ir.definition` already contains `new`,
+    # so after this function it would point to `old`, and the index it used
+    # to point to would also contain `new` but not be referred to in `definition`.
+    if haskey(ir, new)
+        if isconst(new)
+            # We can't `setmetadata` on `Const`
+            new = BSImpl.Term{T}(
+                identity, ArgsT{T}((new,));
+                type = symtype(new), shape = shape(new)
+            )
+        end
+        new = setmetadata(new, typeof(replace_node!), Ref(nothing))
+    end
     ir.symbols[idx] = new
     delete!(ir.definition, old)
+    ir.definition[new] = idx
     weakdefs = ir.weak_definitions[old]
     filter!(!isequal(idx), weakdefs)
     isempty(weakdefs) && delete!(ir.weak_definitions, old)
@@ -860,9 +966,10 @@ function replace_node!(ir::IRStructure{T}, old::BasicSymbolic{T}, new::BasicSymb
     buffer = get!(() -> Int32[], ir.weak_definitions, new)
     push!(buffer, idx)
 
-    iszero(Graphs.outdegree(ir.dependency_graph, idx)) && return
-
     rem_outedges!(ir.dependency_graph, idx)
+
+    iscall(new) || return
+
     op = operation(new)
     if op isa BasicSymbolic{T}
         Graphs.add_edge!(ir.dependency_graph, idx, populate_ir!(ir, op))
@@ -877,14 +984,44 @@ end
 """
     $TYPEDSIGNATURES
 
-If `ir.is_canonical[]`, return `ir[idx]`. Otherwise, find the canonical expression that `ir[idx]`
-should be, were `IRSubstituter` used instead of `replace_node!`.
+Replace all out-edges from `src` to `old_dst` in `ir` with edges from `src` to `new_dst`.
+Similar to `replace_node!`, this does not change the symbolic information stored in `ir`.
+This is a no-op of `old_dst == new_dst` or if no edge from `src` to `old_dst` exists in the
+graph. Outside of these cases, `ir` is non-canonical after this operation.
 """
-function get_canonical_expr(ir::IRStructure{T}, idx::Integer) where {T}
-    ir.is_canonical[] && return ir[idx]
+function replace_edge!(ir::IRStructure, src::Integer, old_dst::Integer, new_dst::Integer)
+    old_dst == new_dst && return
+
+    old_nbors = get_cached_idxs!(ir)
+    empty!(old_nbors)
+    append!(old_nbors, Graphs.outneighbors(ir.dependency_graph, src))
+    any(==(old_dst), old_nbors) || return
+
+    push!(ir.non_canonical_idxs, src)
+    rem_outedges!(ir.dependency_graph, src)
+    for v in old_nbors
+        Graphs.add_edge!(ir.dependency_graph, src, v == old_dst ? new_dst : v)
+    end
+
+    return nothing
+end
+
+"""
+    $TYPEDSIGNATURES
+
+If `ir.non_canonical_idxs` is empty, return `ir[idx]`. Otherwise, find the canonical expression
+that `ir[idx]` should be, were `IRSubstituter` used instead of `replace_node!`.
+"""
+function get_canonical_expr!(ir::IRStructure{T}, idx::Integer) where {T}
+    isempty(ir.non_canonical_idxs) && return ir[idx]
 
     return __get_canonical_expr(ir, idx)
 end
+
+# `get_canonical_expr` was never exported; the default `export_old = true` of `@deprecate`
+# would silently add it to the public API that the (also non-public) `get_canonical_expr!`
+# does not have.
+@deprecate get_canonical_expr(ir, idx) get_canonical_expr!(ir, idx) false
 
 """
     $TYPEDSIGNATURES
@@ -894,43 +1031,72 @@ by recursively descending through the DAG.
 """
 function __get_canonical_expr(ir::IRStructure{T}, idx::Integer) where {T}
     i_sym = ir[idx]
-    nbors = Graphs.outneighbors(ir.dependency_graph, idx)
-    # If this is a leaf, there's nothing to do
-    isempty(nbors) && return i_sym
 
-    # Track whether the expression actually needs to change
-    dirty = false
-    n_drop = 0
-    op = operation(i_sym)
-    # If the operation is symbolic, it is the first entry in `nbors`.
-    if op isa BasicSymbolic{T}
-        n_drop = 1
-        new_op = __get_canonical_expr(ir, first(nbors))
-        # If the operation is different, the tree is dirty
-        if new_op !== op
-            op = new_op
-            dirty = true
-        end
-    end
-    new_args = parent(arguments(i_sym))
-    # Avoid copying and allocating a new buffer if possible
-    args_dirty = false
-    for (i, arg_idx) in enumerate(Iterators.drop(nbors, n_drop))
-        new_expr = __get_canonical_expr(ir, arg_idx)
-        # If the argument changed, then it is dirty
-        if new_expr !== new_args[i]
-            # Allocate a new buffer if we haven't already
-            if !args_dirty
-                new_args = copy(new_args)
+    reachability = get_cached_idxs!(ir)
+    empty!(reachability)
+    get_reachability!(reachability, ir, idx; visited = get_cached_mask!(ir, length(ir)))
+    push!(reachability, idx)
+    # `reachability` is in topological order. We can iterate over it, and update
+    # any non-canonical nodes as we encounter them. Once we update a node, we mark
+    # all its `inneighbors` as non-canonical.
+    for node in reachability
+        node in ir.non_canonical_idxs || continue
+        i_sym = ir[node]
+        nbors = Graphs.outneighbors(ir.dependency_graph, node)
+        n_drop = 0
+        op = operation(i_sym)
+        # If the operation is symbolic, it is the first entry in `nbors`.
+        if op isa BasicSymbolic{T}
+            n_drop = 1
+            new_op = ir[first(nbors)]
+            # If the operation is different, the tree is dirty
+            if new_op !== op
+                op = new_op
             end
-            dirty = true
-            args_dirty = true
-            new_args[i] = new_expr
         end
+        new_args = parent(arguments(i_sym))
+        # Avoid copying and allocating a new buffer if possible
+        args_dirty = false
+        for (i, arg_idx) in enumerate(Iterators.drop(nbors, n_drop))
+            new_expr = ir[arg_idx]
+            # If the argument changed, then it is dirty
+            if new_expr !== new_args[i]
+                # Allocate a new buffer if we haven't already
+                if !args_dirty
+                    new_args = copy(new_args)
+                end
+                args_dirty = true
+                new_args[i] = new_expr
+            end
+        end
+        # Update the expression for this node
+        ir.symbols[node] = new_sym = maketerm(BasicSymbolic{T}, op, new_args, metadata(i_sym))::BasicSymbolic{T}
+        ir.definition[new_sym] = node
+        weakdefs = ir.weak_definitions[i_sym]
+        if length(weakdefs) == 1
+            delete!(ir.weak_definitions, i_sym)
+        else
+            filter!(!isequal(node), weakdefs)
+        end
+        weakdefs = get!(Vector{Int32}, ir.weak_definitions, new_sym)
+        push!(weakdefs, node)
+        rem_outedges!(ir.dependency_graph, node)
+
+        if iscall(new_sym)
+            if op isa BasicSymbolic{T}
+                Graphs.add_edge!(ir.dependency_graph, node, populate_ir!(ir, op))
+            end
+            args = parent(arguments(new_sym))
+            @union_split_smallvec args for arg in args
+                Graphs.add_edge!(ir.dependency_graph, node, populate_ir!(ir, arg))
+            end
+        end
+        # `node` is now canonical
+        delete!(ir.non_canonical_idxs, node)
+        # All its `inneighbors` are still non-canonical
+        union!(ir.non_canonical_idxs, Graphs.inneighbors(ir.dependency_graph, node))
     end
 
-    # If the expression is unchanged, no need to do anything
-    dirty || return i_sym
-    # Build the new canonical expression
-    return maketerm(BasicSymbolic{T}, op, new_args, metadata(i_sym))::BasicSymbolic{T}
+    return ir[idx]
 end
+

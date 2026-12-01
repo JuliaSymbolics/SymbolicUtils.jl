@@ -2285,27 +2285,15 @@ end
 Base.isempty(l::Code.Let) = isempty(l.pairs)
 
 """
-    canonicalize_ir!(ir) -> IRStructure
+    canonicalize_ir!(ir::IRStructure) -> IRStructure
 
-After a series of `replace_node!` calls, parent nodes still hold the
-old child symbols in their `arguments()` even though the children's
-IR-index positions hold the new symbols. `IRStructure` tracks these
-inconsistent parents in `ir.non_canonical_idxs`. Any pass that walks
-arguments and dereferences them via `ir.definition` will
-throw on the stale references.
-
-This drains `ir.non_canonical_idxs` by repeatedly calling SU's
-`get_canonical_expr`, which updates non-canonical nodes' args in place
-to match the current IR-index state. Returns when the set is empty.
-
-Idempotent on an already-canonical IR.
+Rebuild every expression of `ir` that [`SymbolicUtils.replace_node!`](@ref) left
+non-canonical, in place, so that it matches its out-edges in the dependency graph. Existing
+indices stay valid, but the expressions and edges stored at them can change.
 """
-function canonicalize_ir!(ir)
-    seen = 0
-    while !isempty(ir.non_canonical_idxs) && seen < length(ir.symbols) * 4
-        idx = Int32(first(ir.non_canonical_idxs))
-        SU.get_canonical_expr(ir, idx)
-        seen += 1
+function canonicalize_ir!(ir::IRStructure)
+    while !isempty(ir.non_canonical_idxs)
+        SymbolicUtils.get_canonical_expr!(ir, Int32(first(ir.non_canonical_idxs)))
     end
     return ir
 end

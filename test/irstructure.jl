@@ -456,6 +456,44 @@ end
     end
 end
 
+@testset "`get_canonical_expr!` keeps the other indices of the IR valid" begin
+    @testset "Replacing a non-canonical node with a leaf" begin
+        ir = IRStructure{SymReal}()
+        root = populate_ir!(ir, cos(sin(x)))
+        sin_idx = ir[sin(x)]
+        replace_node!(ir, x, y)
+        replace_node!(ir, sin(x), t)
+        @test !(sin_idx in ir.non_canonical_idxs)
+        @test isequal(SU.get_canonical_expr!(ir, root), cos(t))
+        @test isempty(ir.non_canonical_idxs)
+    end
+
+    @testset "Rebuilding an expression stored at another index" begin
+        ir = IRStructure{SymReal}()
+        root = populate_ir!(ir, sin(x))
+        replace_node!(ir, x, y)
+        other_root = populate_ir!(ir, cos(sin(y)))
+        sin_y_idx = ir[sin(y)]
+        @test isequal(SU.get_canonical_expr!(ir, root), sin(y))
+        @test ir[sin(y)] == sin_y_idx
+        @test collect(Graphs.outneighbors(ir.dependency_graph, other_root)) == [sin_y_idx]
+        @test ir[ir[root]] == root
+    end
+
+    @testset "Folding to a dependency" begin
+        for (expr, dep) in ((sin(x) + y, sin(x)), (cos(x + y), x))
+            ir = IRStructure{SymReal}()
+            root = populate_ir!(ir, expr)
+            dep_idx = ir[dep]
+            replace_node!(ir, y, SU.Const{SymReal}(0))
+            SU.get_canonical_expr!(ir, root)
+            @test ir[ir[root]] == root
+            @test ir[ir[dep_idx]] == dep_idx
+            @test dep_idx in get_reachability(ir, root)
+        end
+    end
+end
+
 @testset "`IRSubstituter`" begin
     expr = x + 2y + 3sin(z + fn(w[1] + sum(w) * tanh(w'w)))
     ir = IRStructure{SymReal}()

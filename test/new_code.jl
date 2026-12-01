@@ -1,5 +1,6 @@
 using SymbolicUtils, NaNMath
 using SymbolicUtils.Code
+import Graphs
 using Test
 using StaticArrays
 using LabelledArrays
@@ -1597,6 +1598,67 @@ end
     rule = OptimizationRule("ReplaceSinInLet", detect_let, rewrite_let, 1)
     @test rewritten(rule) === cos
     @test rewritten(Code.with_options(rule, (; f = tan))) === tan
+end
+
+@testset "`apply_optimization_rules` returns a canonical `IRStructure`" begin
+    @syms a::Real b::Real c::Real d::Real
+    zero_c = SymbolicUtils.Const{SymReal}(0)
+
+    # Each rewrite runs in its own `apply_optimization_rules` call
+    function optimize(expr, rewrites...; extra = [])
+        ir = IRStructure{SymReal}()
+        roots = [populate_ir!(ir, ex) for ex in [expr; extra]]
+        for rewrite in rewrites
+            rule = OptimizationRule(
+                "Rewrite", (ir, ex) -> true,
+                (ir, ex, _) -> (new_ir = copy(ir); rewrite(new_ir); (new_ir, ex)), 1
+            )
+            ir, _ = Code.apply_optimization_rules(ir, expr, [rule])
+            @test isempty(ir.non_canonical_idxs)
+        end
+        return ir, roots
+    end
+    function evaluate(ir, root, vals)
+        body = Code.fast_toexpr(ir[root], ir, Dict{Any, Any}())
+        binds = [:($k = $v) for (k, v) in pairs(vals)]
+        return eval(Expr(:let, Expr(:block, binds...), body))
+    end
+
+    ir, (root,) = optimize(cos(a + c), ir -> replace_node!(ir, a, b))
+    @test isequal(ir[ir[cos(a + c)]], cos(b + c))
+    @test evaluate(ir, root, (; b = 2.0, c = 3.0)) ≈ cos(5.0)
+
+    # A non-canonical node is itself replaced by a leaf
+    ir, (root,) = optimize(cos(sin(a)), ir -> (replace_node!(ir, a, b); replace_node!(ir, sin(a), d)))
+    @test evaluate(ir, root, (; d = 3.0)) ≈ cos(3.0)
+
+    # A sum folds to a leaf
+    ir, (root,) = optimize(a + c, ir -> replace_node!(ir, c, zero_c))
+    @test isempty(Graphs.outneighbors(ir.dependency_graph, root))
+    @test evaluate(ir, root, (; a = 2.0)) == 2.0
+
+    # A node folds to its argument, which a later call rewrites
+    sin_idx = Ref(0)
+    ir, (root, other) = optimize(
+        sin(a) + c,
+        ir -> (sin_idx[] = ir[sin(a)]; replace_node!(ir, c, zero_c)),
+        ir -> (@test(ir[sin(a)] == sin_idx[]); replace_node!(ir, sin(a), exp(a)));
+        extra = [cos(sin(a))]
+    )
+    @test evaluate(ir, root, (; a = 0.0)) ≈ 1.0
+    @test evaluate(ir, other, (; a = 0.0)) ≈ cos(1.0)
+
+    ir, (root,) = optimize(cos(a + c), ir -> replace_node!(ir, c, zero_c), ir -> replace_node!(ir, a, b))
+    @test evaluate(ir, root, (; b = 2.0)) ≈ cos(2.0)
+
+    # A rebuilt node equals an expression stored at another index
+    ir, (root,) = optimize(
+        sin(a),
+        ir -> (replace_node!(ir, a, b); populate_ir!(ir, cos(sin(b)))),
+        ir -> replace_node!(ir, sin(b), d)
+    )
+    @test evaluate(ir, ir[cos(sin(b))], (; b = 0.0, d = 1.0)) ≈ cos(1.0)
+    @test evaluate(ir, root, (; b = 0.0)) == 0.0
 end
 
 @testset "`ifelse` widens a float branch to the other branch's type" begin

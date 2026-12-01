@@ -968,7 +968,10 @@ function replace_node!(ir::IRStructure{T}, old::BasicSymbolic{T}, new::BasicSymb
 
     rem_outedges!(ir.dependency_graph, idx)
 
-    iscall(new) || return
+    if !iscall(new)
+        delete!(ir.non_canonical_idxs, idx)
+        return
+    end
 
     op = operation(new)
     if op isa BasicSymbolic{T}
@@ -1023,6 +1026,23 @@ end
 # does not have.
 @deprecate get_canonical_expr(ir, idx) get_canonical_expr!(ir, idx) false
 
+# The expression to store at `node` when rebuilding it gives `new_sym`, such that the
+# lookup of an expression stored at another index is not taken over.
+function _distinct_node_expr(ir::IRStructure{T}, node::Int32, new_sym::BasicSymbolic{T}) where {T}
+    other = get(ir.definition, new_sym, node)
+    (other == node || isconst(new_sym)) && return new_sym
+    # If `node` folded to one of its dependencies, it has to keep depending on it
+    if (iscall(new_sym) || !isempty(Graphs.inneighbors(ir.dependency_graph, node))) &&
+            ir[other] === new_sym && other in get_reachability!(Int32[], ir, node)
+        new_sym = BSImpl.Term{T}(
+            identity, ArgsT{T}((new_sym,));
+            type = symtype(new_sym), shape = shape(new_sym)
+        )
+        get(ir.definition, new_sym, node) == node && return new_sym
+    end
+    return setmetadata(new_sym, typeof(replace_node!), Ref(nothing))
+end
+
 """
     $TYPEDSIGNATURES
 
@@ -1070,8 +1090,10 @@ function __get_canonical_expr(ir::IRStructure{T}, idx::Integer) where {T}
             end
         end
         # Update the expression for this node
-        ir.symbols[node] = new_sym = maketerm(BasicSymbolic{T}, op, new_args, metadata(i_sym))::BasicSymbolic{T}
-        ir.definition[new_sym] = node
+        new_sym = maketerm(BasicSymbolic{T}, op, new_args, metadata(i_sym))::BasicSymbolic{T}
+        ir.symbols[node] = new_sym = _distinct_node_expr(ir, node, new_sym)
+        # A constant can occur at several indices, and its lookup stays where it is
+        get!(ir.definition, new_sym, node)
         weakdefs = ir.weak_definitions[i_sym]
         if length(weakdefs) == 1
             delete!(ir.weak_definitions, i_sym)
@@ -1083,6 +1105,7 @@ function __get_canonical_expr(ir::IRStructure{T}, idx::Integer) where {T}
         rem_outedges!(ir.dependency_graph, node)
 
         if iscall(new_sym)
+            op = operation(new_sym)
             if op isa BasicSymbolic{T}
                 Graphs.add_edge!(ir.dependency_graph, node, populate_ir!(ir, op))
             end

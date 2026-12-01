@@ -356,15 +356,3 @@ end
     @test isequal(arguments(result)[1], cos(sin(Const{SymReal}(0.0))))
     @test arguments(result)[2] === node
 end
-
-@testset "Substitution skips incompatible cache keys" begin
-    @syms x y
-    @syms t vartype=TreeReal
-    op = Term{TreeReal}(identity, [t]; type = SymbolicUtils.FnType{Tuple{Real}, Real, Nothing})
-    ex = Term{SymReal}(op, [x]; type = Real)
-    # Operation heads are visited recursively. Both expression-derived and
-    # rule-inferred caches must tolerate a head with a different vartype.
-    for rules in (Dict{Any, Any}(y => 0), Dict(y => 0))
-        @test substitute(ex, rules) === ex
-    end
-end

@@ -167,7 +167,7 @@ function (s::DefaultSubstituter{Fold})(ex::BasicSymbolic{T}) where {T, Fold}
     result === nothing || return Const{T}(result)
     iscall(ex) || return ex
     s.filter(ex) || return ex
-    if s.cache !== nothing && ex isa keytype(s.cache)
+    if s.cache !== nothing
         result = get(s.cache, ex, nothing)
         result === nothing || return result
     end
@@ -208,7 +208,7 @@ function (s::DefaultSubstituter{Fold})(ex::BasicSymbolic{T}) where {T, Fold}
     else
         ex
     end
-    if s.cache !== nothing && ex isa keytype(s.cache)
+    if s.cache !== nothing
         s.cache[ex] = result
     end
     return result

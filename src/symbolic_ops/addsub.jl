@@ -91,6 +91,9 @@ function (awb::AddWorkerBuffer{T})(terms) where {T}
     sh::ShapeT = shape(first(terms))
     type::TypeT = symtype(Const{T}(first(terms)))
     newcoeff = 0
+    # Counts result entries whose value is zero, so `filter!` below only runs
+    # when cancellation or a non-canonical input actually produced one.
+    zref = Ref(0)
     result = awb.dict
     # If every term cancels we still need to preserve the array shape (a scalar `0` cannot
     # stand in for a zero vector). Track an array-shaped key as we accumulate so the
@@ -112,8 +115,15 @@ function (awb::AddWorkerBuffer{T})(terms) where {T}
                     @match variant begin
                         AddMulVariant.ADD => begin
                             newcoeff = newcoeff .+ coeff
-                            for (k, v) in dict
-                                _accumulate!(result, k, v)
+                            if isempty(result) && dict isa ACDict{T}
+                                # No keys can collide: seed the result with a
+                                # bulk copy instead of probing every entry.
+                                _dict_copy_into!(result, dict)
+                                zref[] += count(iszero, values(dict))
+                            else
+                                for (k, v) in dict
+                                    _accumulate!(result, k, v, zref)
+                                end
                             end
                             if arr_witness === nothing && is_array_shape(sh)
                                 for k in keys(dict)
@@ -126,7 +136,7 @@ function (awb::AddWorkerBuffer{T})(terms) where {T}
                         end
                         AddMulVariant.MUL => begin
                             newterm = Mul{T}(1, dict; shape = termshape, type = termtype, metadata)
-                            _accumulate!(result, newterm, coeff)
+                            _accumulate!(result, newterm, coeff, zref)
                             if arr_witness === nothing && is_array_shape(SymbolicUtils.shape(newterm))
                                 arr_witness = newterm
                             end
@@ -140,14 +150,14 @@ function (awb::AddWorkerBuffer{T})(terms) where {T}
                     if is_array_shape(SymbolicUtils.shape(term))
                         coeff, arrterm = _split_arrterm_scalar_coeff(T, term)
                         if isconst(coeff)
-                            _accumulate!(result, arrterm, unwrap_const(coeff))
+                            _accumulate!(result, arrterm, unwrap_const(coeff), zref)
                             arr_witness === nothing && (arr_witness = arrterm)
                         else
-                            _accumulate!(result, term, 1)
+                            _accumulate!(result, term, 1, zref)
                             arr_witness === nothing && (arr_witness = term)
                         end
                     else
-                        _accumulate!(result, term, 1)
+                        _accumulate!(result, term, 1, zref)
                     end
                 end
             end
@@ -155,12 +165,12 @@ function (awb::AddWorkerBuffer{T})(terms) where {T}
             error(LazyString("Cannot operate on symbolics with different vartypes. Found `", T, "` and `", vartype(term), "`."))
         elseif term isa AbstractIrrational
             term = BSImpl.Term{T}(identity, ArgsT{T}((Const{T}(term),)); type = Real, shape = ShapeVecT())
-            _accumulate!(result, term, 1)
+            _accumulate!(result, term, 1, zref)
         else
             newcoeff = newcoeff .+ term
         end
     end
-    filter!(!(iszero ∘ last), result)
+    zref[] > 0 && filter!(!(iszero ∘ last), result)
     if isempty(result)
         if arr_witness !== nothing && !(newcoeff isa AbstractArray)
             return (newcoeff * arr_witness)::BasicSymbolic{T}

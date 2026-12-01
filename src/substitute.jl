@@ -259,9 +259,9 @@ substitute any subexpression that matches a key in `dict` with
 the corresponding value. If `fold=Val(false)`,
 expressions which can be evaluated won't be evaluated.
 
-When rules do not determine a symbolic vartype, non-folding substitution with the
-default filter derives a cache from the expression's vartype. Folding and custom
-filters retain per-path traversal in this case, since they may have side effects.
+When rules do not determine a symbolic vartype and `expr` is a `BasicSymbolic`,
+the cache uses the expression's vartype. Folding functions and custom filters must
+be stateless; the order and number of subexpression visits are not guaranteed.
 
 ```julia-repl
 julia> substitute(1+sqrt(y), Dict(y => 2), fold=Val(true))
@@ -279,8 +279,7 @@ function substitute(expr, dict; fold::Val{Fold}=Val{false}(), filterer=default_s
     # If the rules don't determine the vartype (e.g. `Dict{Any, Any}`), take it from
     # the expression so the cache is still used. Without it, shared subexpressions
     # are revisited and substitution can take exponential time.
-    # Folding and custom filters can be stateful: preserve their per-path visits.
-    if VT === Nothing && !Fold && filterer === default_substitute_filter && expr isa BasicSymbolic
+    if VT === Nothing && expr isa BasicSymbolic
         VT = vartype(expr)
     end
     if VT === Nothing

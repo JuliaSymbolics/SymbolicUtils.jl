@@ -327,32 +327,16 @@ end
     @test_throws Union{MethodError, ArgumentError} substitute.(Xarr, w => -w)
 end
 
-@testset "Untyped substitution preserves effectful visits" begin
-    calls = Ref(0)
-    tick() = (calls[] += 1)
-    node = term(tick; type = Int)
-    ex = term(tuple, node, node; type = Tuple{Int, Int})
-    for run in (evaluate, x -> substitute(x, Dict{Any, Any}(); fold = Val(true)),
-                x -> substitute(x, Dict{Any, Any}(:unused => 0); fold = Val(true)))
-        calls[] = 0
-        @test unwrap_const(run(ex)) == (1, 2)
-        @test calls[] == 2
-    end
-
+@testset "Untyped substitution with pure folding and filters" begin
     @syms x
-    inner = sin(x)
-    node = cos(inner)
+    node = sin(x)
     ex = term(tuple, node, node)
-    visits = Ref(0)
-    filterer = function (ex)
-        if ex === inner
-            visits[] += 1
-            return visits[] == 1
-        end
-        return default_substitute_filter(ex)
+    filterer = ex -> default_substitute_filter(ex)
+    for rules in (Dict{Any, Any}(x => 0.0), Pair{Any, Any}(x, 0.0), Any[x => 0.0])
+        @test unwrap_const(substitute(ex, rules; fold = Val(true), filterer)) == (0.0, 0.0)
+        @test isequal(substitute(ex, rules; filterer), substitute(ex, Dict(x => 0.0)))
     end
-    result = substitute(ex, Dict{Any, Any}(x => 0.0); filterer)
-    @test visits[] == 2
-    @test isequal(arguments(result)[1], cos(sin(Const{SymReal}(0.0))))
-    @test arguments(result)[2] === node
+    @test unwrap_const(evaluate(term(tuple, sin(Const{SymReal}(0.0)), sin(Const{SymReal}(0.0))))) == (0.0, 0.0)
+    @test isequal(substitute(ex, Dict{Any, Any}(x => 0.0);
+        fold = Val(true), filterer = ex -> SymbolicUtils.operation(ex) !== sin), ex)
 end

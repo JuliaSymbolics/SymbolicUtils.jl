@@ -904,21 +904,27 @@ function Base.get(d::CountingSubstitutionDict, key, default)
 end
 
 @testset "`substitute` with untyped rules caches shared subexpressions" begin
-    @syms a b c
-    counts = Int[]
-    for depth in (4, 8)
-        ex, expected = a, b
-        for _ in 1:depth
-            ex = sin(ex) * cos(ex) + c
-            expected = sin(expected) * cos(expected) + c
+    for T in (SymReal, SafeReal, TreeReal)
+        @syms a b c vartype=T
+        for fold in (Val(false), Val(true)), filterer in (
+                SymbolicUtils.default_substitute_filter,
+                ex -> SymbolicUtils.default_substitute_filter(ex))
+            counts = Int[]
+            for depth in (4, 8)
+                ex, expected = a, b
+                for _ in 1:depth
+                    ex = sin(ex) * cos(ex) + c
+                    expected = sin(expected) * cos(expected) + c
+                end
+                rules = CountingSubstitutionDict(Dict{Any, Any}(a => b), Ref(0))
+                @test isequal(substitute(ex, rules; fold, filterer), expected)
+                @test isequal(substitute(ex, Dict(a => b); fold, filterer), expected)
+                push!(counts, rules.lookups[])
+            end
+            # Doubling the depth must grow with the distinct nodes, not the expanded tree.
+            @test 0 < counts[1] < counts[2] <= 2 * counts[1]
         end
-        rules = CountingSubstitutionDict(Dict{Any, Any}(a => b), Ref(0))
-        @test isequal(substitute(ex, rules), expected)
-        @test isequal(substitute(ex, Dict(a => b)), expected)
-        push!(counts, rules.lookups[])
     end
-    # Doubling the depth must grow with the distinct nodes, not the expanded tree.
-    @test 0 < counts[1] < counts[2] <= 2 * counts[1]
 end
 
 @testset "query" begin

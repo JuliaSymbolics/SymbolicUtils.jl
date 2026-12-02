@@ -80,7 +80,7 @@ function Base.getindex(arr::BasicSymbolic{T}, idxs::Union{BasicSymbolic{T}, Int,
     # triggers a segfault in Julia 1.10's codegen (general_use_analysis).
     @static if VERSION >= v"1.11"
         if isarrayop(arr) && all(x -> x isa Int, idxs)
-            return _getindex(T, arr, idxs...)
+            return _getindex(T, arr, idxs...)::BasicSymbolic{T}
         end
     end
     if T === SymReal

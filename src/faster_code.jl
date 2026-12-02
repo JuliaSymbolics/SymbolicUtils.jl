@@ -691,13 +691,13 @@ is_elementwise_call(f) = f === broadcast
     $TYPEDEF
 
 The parts of an elementwise array expression (see [`fusable_parts`](@ref)): `f` is the IR
-index of the broadcast function, or `+` / `*` themselves, and `args` the IR indices of its
+index of the broadcast function, or `+` / `*` / `/` themselves, and `args` the IR indices of its
 arguments.
 
 $TYPEDFIELDS
 """
 struct FusableParts
-    f::Union{Int32, typeof(+), typeof(*)}
+    f::Union{Int32, typeof(+), typeof(*), typeof(/)}
     args::Vector{Int32}
 end
 
@@ -1390,6 +1390,10 @@ function codegen_function_no_nanmath!(@nospecialize(op), cs::CodegenState{T}, ex
 end
 
 function codegen_function!(@nospecialize(op), cs::CodegenState{T}, expr::BasicSymbolic{T}, expr_idx::Integer) where {T}
+    if op === LinearAlgebra.dot
+        result = static_dot_expr(cs, expr_idx)
+        result === nothing || return codegen!(cs, expr_idx, result)
+    end
     # A wrapper of `broadcast` (see `is_elementwise_call`) fuses like `broadcast` itself.
     if get(cs.rewrites, FUSE_BROADCASTS_KEY, false)::Bool && is_elementwise_call(op)::Bool &&
             fusable_parts(cs, expr_idx) !== nothing
@@ -1432,12 +1436,215 @@ function codegen_function!(@nospecialize(op), cs::CodegenState{T}, expr::BasicSy
     return codegen_function_no_nanmath!(op, cs, expr, expr_idx)
 end
 
+"""
+Key in `CodegenState.rewrites` that, when `false` (default `true`), turns off element-only
+codegen of indexed array expressions (see [`indexed_element_expr`](@ref)): `A[i]` then
+evaluates the whole of `A` and indexes it.
+"""
+const INDEX_ELEMENTS_KEY = :index_elements
+
+"""
+    $TYPEDSIGNATURES
+
+The [`FusableParts`](@ref) of the array expression at `idx` if each element can be computed
+alone, as eager codegen computes it: what [`fusable_parts`](@ref) accepts, regardless of
+[`FUSE_BROADCASTS_KEY`](@ref), or an array divided by a scalar. `nothing` otherwise.
+"""
+function element_parts(cs::CodegenState{T}, idx::Integer) where {T}
+    sym = cs.ir[idx]
+    return @match sym begin
+        # An `ArrayOp` whose term is a `broadcast` is generated as that `broadcast`, with the
+        # node's arguments in the graph (see `codegen_ir!`).
+        BSImpl.ArrayOp(; term) => if term isa BasicSymbolic{T} && is_elementwise_call(operation(term))::Bool
+            elementwise_call_parts(cs, idx)
+        else
+            nothing
+        end
+        BSImpl.Term(; f) && if is_elementwise_call(f)::Bool end => elementwise_call_parts(cs, idx)
+        BSImpl.AddMul(;) => elementwise_addmul_parts(cs, sym, idx)
+        BSImpl.Term(; f) && if f === (+) || f === (*) end => elementwise_addmul_parts(cs, sym, idx)
+        BSImpl.Div(;) => elementwise_div_parts(cs, sym, idx)
+        BSImpl.Term(; f) && if f === (/) end => elementwise_div_parts(cs, sym, idx)
+        _ => nothing
+    end
+end
+
+# `A / c` of an array `A` and a scalar `c` at `idx`.
+function elementwise_div_parts(cs::CodegenState{T}, sym::BasicSymbolic{T}, idx::Integer) where {T}
+    sh = shape(sym)
+    (sh isa ShapeVecT && !isempty(sh)) || return nothing
+    nbors = Graphs.outneighbors(cs.ir.dependency_graph, idx)
+    length(nbors) == 2 || return nothing
+    num, den = Int32(nbors[1]), Int32(nbors[2])
+    symtype(cs.ir[den]) <: Number && isequal(shape(cs.ir[num]), sh) || return nothing
+    return FusableParts(/, Int32[num, den])
+end
+
+"""
+    $TYPEDSIGNATURES
+
+For an `array_literal` of at most [`STATIC_ARRAY_LIMIT`](@ref) elements at `idx`, the same
+array as an `SArray` expression. `nothing` otherwise.
+"""
+function static_literal_expr(cs::CodegenState{T}, idx::Integer) where {T}
+    sym = cs.ir[idx]
+    iscall(sym) && operation(sym) === SymbolicUtils.array_literal || return nothing
+    nbors = Graphs.outneighbors(cs.ir.dependency_graph, idx)
+    isempty(nbors) && return nothing
+    sz = unwrap_const(cs.ir[first(nbors)])
+    sz isa NTuple{N, Int} where {N} || return nothing
+    n = length(nbors) - 1
+    (n == prod(sz) && 0 < n <= STATIC_ARRAY_LIMIT) || return nothing
+    result = Expr(:call, fill_sarr, Val(sz))
+    for i in 2:length(nbors)
+        push!(result.args, cs(cs.ir[nbors[i]]))
+    end
+    return result
+end
+
+# The argument at `idx` of an element-only tree: a materialized array as it is, an
+# elementwise expression as a nested lazy `broadcasted`, a small array literal as an `SArray`,
+# and anything else (scalars, variables, other arrays) as usual.
+function element_arg_expr(cs::CodegenState{T}, idx::Integer) where {T}
+    sym = cs.ir[idx]
+    is_materialized(cs, sym, idx) && return cs(sym)
+    element_parts(cs, idx) === nothing || return element_broadcast_expr(cs, idx)
+    lit = static_literal_expr(cs, idx)
+    lit === nothing || return declare!(cs, get_misc_identifier(cs), lit)
+    return cs(sym)
+end
+
+# The elementwise expression at `idx` as a lazy `Broadcast.broadcasted` tree, with the
+# function of its eager codegen (`literal_pow` for an integer power, as in eager codegen).
+function element_broadcast_expr(cs::CodegenState{T}, idx::Integer) where {T}
+    parts = element_parts(cs, idx)::FusableParts
+    if use_literal_pow(cs.rewrites) && parts.f isa Int32 && length(parts.args) == 2 && unwrap_const(cs.ir[parts.f]) === (^)
+        p = literal_pow_exponent(unwrap_const(cs.ir[parts.args[2]]))
+        if p !== nothing
+            return Expr(:call, Base.Broadcast.broadcasted, Base.literal_pow, ^, element_arg_expr(cs, parts.args[1]), p)
+        end
+    end
+    f = parts.f isa Int32 ? cs(cs.ir[parts.f]) : parts.f
+    ex = Expr(:call, Base.Broadcast.broadcasted, f)
+    for a in parts.args
+        push!(ex.args, element_arg_expr(cs, a))
+    end
+    return ex
+end
+
+"""
+    element_at(bc::Broadcasted, I...)
+
+The element of the lazy broadcast `bc` at the indices `I`, computed alone: the same value as
+`materialize(bc)[I...]`, bit for bit, without materializing `bc`.
+"""
+@inline element_at(bc::Base.Broadcast.Broadcasted, I::Vararg{Integer}) = Base.Broadcast.instantiate(bc)[CartesianIndex(I)]
+
+# Small operands used only by a scalar result can stay on the stack. Products use
+# ordinary Julia arithmetic and may differ from eager array products in the last bit.
+function static_operand_expr(cs::CodegenState{T}, idx::Integer) where {T}
+    sym = cs.ir[idx]
+    sh = shape(sym)
+    sh isa ShapeVecT || return nothing
+    sz = Tuple(length(ax) for ax in sh)
+    (1 <= length(sz) <= 2 && 0 < prod(sz) <= STATIC_ARRAY_LIMIT) || return nothing
+    all(ax -> first(ax) == 1, sh) || return nothing
+    if is_materialized(cs, sym, idx) || !iscall(sym)
+        return Expr(:call, SArray{Tuple{sz...}}, cs(sym)), sz
+    end
+    if length(sz) == 1 && element_parts(cs, idx) !== nothing
+        return Expr(:call, broadcast_sarray, element_broadcast_expr(cs, idx), Val(sz[1])), sz
+    end
+    lit = static_literal_expr(cs, idx)
+    lit === nothing && (lit = static_matvec_expr(cs, idx))
+    return lit === nothing ? nothing : (lit, sz)
+end
+
+@inline function broadcast_sarray(bc::Base.Broadcast.Broadcasted, ::Val{N}) where {N}
+    bci = Base.Broadcast.instantiate(bc)
+    axes(bci) == (Base.OneTo(N),) || throw(DimensionMismatch(LazyString("broadcast of axes ", axes(bci), ", expected length ", N)))
+    return SArray{Tuple{N}}(ntuple(i -> @inbounds(bci[i]), Val(N)))
+end
+
+function static_dot_expr(cs::CodegenState{T}, idx::Integer) where {T}
+    get(cs.rewrites, INDEX_ELEMENTS_KEY, true)::Bool || return nothing
+    nbors = Graphs.outneighbors(cs.ir.dependency_graph, idx)
+    length(nbors) == 2 || return nothing
+    # `dot` of arrays that already exist does not allocate; keep its eager result.
+    any(i -> iscall(cs.ir[i]) && !is_materialized(cs, cs.ir[i], i), nbors) || return nothing
+    x = static_operand_expr(cs, nbors[1])
+    x === nothing && return nothing
+    y = nbors[2] == nbors[1] ? x : static_operand_expr(cs, nbors[2])
+    y === nothing && return nothing
+    (length(x[2]) == 1 && x[2] == y[2]) || return nothing
+    xs = declare!(cs, get_misc_identifier(cs), x[1])
+    ys = nbors[2] == nbors[1] ? xs : declare!(cs, get_misc_identifier(cs), y[1])
+    return Expr(:call, LinearAlgebra.dot, xs, ys)
+end
+
+function static_matvec_expr(cs::CodegenState{T}, idx::Integer) where {T}
+    sym = cs.ir[idx]
+    @match sym begin
+        BSImpl.Term(; f) && if f === (*) end => nothing
+        BSImpl.AddMul(; variant) && if variant === AddMulVariant.MUL end => nothing
+        _ => return nothing
+    end
+    args = addmul_arg_idxs(cs, sym, idx)
+    length(args) == 2 || return nothing
+    A = static_operand_expr(cs, args[1])
+    A === nothing && return nothing
+    x = static_operand_expr(cs, args[2])
+    x === nothing && return nothing
+    (length(A[2]) == 2 && length(x[2]) == 1 && A[2][2] == x[2][1]) || return nothing
+    As = declare!(cs, get_misc_identifier(cs), A[1])
+    xs = declare!(cs, get_misc_identifier(cs), x[1])
+    return Expr(:call, *, As, xs)
+end
+
+"""
+    $TYPEDSIGNATURES
+
+For `A[I...]` with arguments at `args_idxs`, one integer index per dimension and `A` not yet
+materialized, the expression of that element alone, or `nothing` to index `A` as usual. An
+elementwise `A` (see [`element_parts`](@ref)) gives the eager result exactly; a small
+`array_literal` or matrix-vector product is built as an `SArray`, and a product may differ
+from the eager one in the last bit. Disabled by setting [`INDEX_ELEMENTS_KEY`](@ref) to `false`.
+"""
+function indexed_element_expr(cs::CodegenState{T}, args_idxs) where {T}
+    get(cs.rewrites, INDEX_ELEMENTS_KEY, true)::Bool || return nothing
+    length(args_idxs) >= 2 || return nothing
+    arr_idx = first(args_idxs)
+    arr = cs.ir[arr_idx]
+    iscall(arr) || return nothing
+    is_materialized(cs, arr, arr_idx) && return nothing
+    sh = shape(arr)
+    (sh isa ShapeVecT && length(sh) == length(args_idxs) - 1) || return nothing
+    for i in 2:length(args_idxs)
+        symtype(cs.ir[args_idxs[i]]) <: Integer || return nothing
+    end
+    if element_parts(cs, arr_idx) !== nothing
+        bc = element_broadcast_expr(cs, arr_idx)
+        result = Expr(:call, element_at, bc)
+    else
+        arr_ex = static_literal_expr(cs, arr_idx)
+        arr_ex === nothing && (arr_ex = static_matvec_expr(cs, arr_idx))
+        arr_ex === nothing && return nothing
+        result = Expr(:ref, declare!(cs, get_misc_identifier(cs), arr_ex))
+    end
+    for i in 2:length(args_idxs)
+        push!(result.args, cs(cs.ir[args_idxs[i]]))
+    end
+    return result
+end
+
 function codegen_function!(::typeof(getindex), cs::CodegenState{T}, expr::BasicSymbolic{T}, expr_idx::Integer) where {T}
     args_idxs = Graphs.outneighbors(cs.ir.dependency_graph, expr_idx)
     if isequal(cs.ir[first(args_idxs)], SymbolicUtils.idxs_for_arrayop(T))
         offset = unwrap_const(cs.ir[args_idxs[2]])::Int
         return codegen_arrayop_indexer(offset)
     end
+    element = indexed_element_expr(cs, args_idxs)
+    element === nothing || return codegen!(cs, expr_idx, element)
     result = Expr(:ref)
     for idx in args_idxs
         push!(result.args, cs(cs.ir[idx]))

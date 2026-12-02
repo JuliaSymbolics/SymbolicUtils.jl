@@ -397,4 +397,16 @@ inputs = (rand(NV), rand(Float32, NV), rand(1:5, NV), rand(ComplexF64, NV),
         @test is_chunked(toexpr(MakeArray(fill(x, 64), Vector{Float64})))
     end
 
+    @testset "element bindings stay in the caller's scope, $(cse ? "cse" : "no cse"), $n" for cse in (false, true), n in (63, 64)
+        x = Sym{SymReal}(:chunk_x; type = Real)
+        e = Sym{SymReal}(:chunk_e; type = Real)
+        st = Code.LazyState()
+        evaluations = Ref(0)
+        counted(v) = (evaluations[] += 1; v)
+        st.rewrites[e] = :(begin review_local = $counted(chunk_x + 1); review_local end)
+        body = MakeTuple([MakeArray([e; fill(x, n - 1)], Array), :review_local])
+        f = eval(toexpr(Func([x], [], cse ? Code.cse(body) : body), st))
+        @test @invokelatest(f(3.0)) == ([4.0; fill(3.0, n - 1)], 4.0)
+        @test evaluations[] == 1
+    end
 end

@@ -1526,9 +1526,11 @@ function _chunked_array_expr(T, elems, dims)
     values = only(level)
     result = zero_type !== nothing ? :($_scatter($values, $zero_value, $nonzero, $(dims...))) :
              length(dims) == 1 ? values : :($reshape($values, $(dims...)))
+    # The elements are evaluated in the caller's scope, as call arguments would be, so that
+    # bindings made by an element expression stay visible after it.
     quote
+        $(evaluate...)
         let
-            $(evaluate...)
             $eltype_var = $(Union{})
             $(folds...)
             if $eltype_var === nothing

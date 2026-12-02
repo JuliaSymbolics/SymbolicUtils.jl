@@ -1412,8 +1412,15 @@ function _use_chunked_array(a::MakeArray, T, elems)
         all(ax -> first(ax) == 1, axes(a.elems)) &&
         all(_is_numeric_element, a.elems) &&
         !any(x -> x isa Number && !(x isa _FoldableNumber), elems) &&
-        _only_own_create_array(T)
+        all(_is_plain_value, elems) && _only_own_create_array(T)
 end
+
+# Expression forms that compute a value without binding a name or splatting, so that an element
+# evaluates the same inside the `let` of the chunked code as it does as a call argument.
+const _PLAIN_VALUE_HEADS = (:call, :ref, :if, :elseif, :block, :tuple, :vect, :hcat, :vcat,
+                            :row, :comparison, :&&, :||, :curly, :., :kw, :parameters)
+_is_plain_value(x) = true
+_is_plain_value(ex::Expr) = ex.head in _PLAIN_VALUE_HEADS && all(_is_plain_value, ex.args)
 
 # Whether every `create_array` method that the single call or the chunks could reach is defined
 # here, so that a method a package defines for the target type, shape or elements is still
@@ -1526,11 +1533,9 @@ function _chunked_array_expr(T, elems, dims)
     values = only(level)
     result = zero_type !== nothing ? :($_scatter($values, $zero_value, $nonzero, $(dims...))) :
              length(dims) == 1 ? values : :($reshape($values, $(dims...)))
-    # The elements are evaluated in the caller's scope, as call arguments would be, so that
-    # bindings made by an element expression stay visible after it.
     quote
-        $(evaluate...)
         let
+            $(evaluate...)
             $eltype_var = $(Union{})
             $(folds...)
             if $eltype_var === nothing

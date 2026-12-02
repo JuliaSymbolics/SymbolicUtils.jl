@@ -409,4 +409,31 @@ inputs = (rand(NV), rand(Float32, NV), rand(1:5, NV), rand(ComplexF64, NV),
         @test @invokelatest(f(3.0)) == ([4.0; fill(3.0, n - 1)], 4.0)
         @test evaluations[] == 1
     end
+
+    @testset "a splatted element, $n" for n in (63, 64)
+        x = Sym{SymReal}(:chunk_x; type = Real)
+        e = Sym{SymReal}(:chunk_e; type = Real)
+        st = Code.LazyState()
+        st.rewrites[e] = :((chunk_x,)...)
+        f = eval(toexpr(Func([x], [], MakeArray([e; fill(x, n - 1)], Array)), st))
+        @test @invokelatest(f(3.0)) == fill(3.0, n)
+    end
+
+    @testset "an array literal inside an element" begin
+        x = Sym{SymReal}(:chunk_x; type = Real)
+        el = SymbolicUtils.term(sum, SymbolicUtils.array_literal((2,), x, sin(x)); type = Real)
+        body = MakeArray(fill(el, 64), Array)
+        @test is_chunked(toexpr(body))
+        f = eval(toexpr(Func([x], [], body)))
+        @test same(@invokelatest(f(1.5)), fill(1.5 + sin(1.5), 64))
+    end
+
+    @testset "no bindings are added at module scope" begin
+        ex = toexpr(MakeArray(fill(big"1.5", 64), Array))
+        @test is_chunked(ex)
+        m = Module()
+        before = names(m; all = true)
+        @test Core.eval(m, ex) == fill(big"1.5", 64)
+        @test names(m; all = true) == before
+    end
 end

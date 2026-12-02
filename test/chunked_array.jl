@@ -62,6 +62,20 @@ function Base.similar(::Type{<:Array{T}}, ax::Tuple{ZeroTo, Vararg{ZeroTo}}) whe
     ZeroBased(Array{T}(undef, map(r -> r.n, ax)))
 end
 
+# A package's number type with `create_array` methods for its own array targets.
+struct ReviewNumber <: Real
+    v::Float64
+end
+const REVIEW_CALLS = Ref(0)
+function Code.create_array(::Type{Vector{ReviewNumber}}, ::Nothing, ::Val{1}, ::Val{(64,)}, elems...)
+    REVIEW_CALLS[] += 1
+    return ReviewNumber[ReviewNumber(e) for e in elems]
+end
+function Code.create_array(::Type{<:Matrix{ReviewNumber}}, ::Nothing, ::Val{2}, ::Val{dims}, elems...) where {dims}
+    REVIEW_CALLS[] += 1
+    return reshape(ReviewNumber[ReviewNumber(e) for e in elems], dims)
+end
+
 function compile(body, proto = nothing)
     args = Any[DestructuredArgs(xs, :arg; create_bindings = false)]
     proto === nothing || push!(args, :proto)
@@ -366,4 +380,21 @@ inputs = (rand(NV), rand(Float32, NV), rand(1:5, NV), rand(ComplexF64, NV),
         @test !is_chunked(toexpr(MakeArray(elems, Array, Float64)))
         @test !is_chunked(toexpr(MakeArray(elems, :proto)))
     end
+
+    @testset "a package's create_array method for the target is called" begin
+        x = Sym{SymReal}(:chunk_p; type = Real)
+        REVIEW_CALLS[] = 0
+        f = eval(toexpr(Func([x], [], MakeArray(fill(x, 64), Vector{ReviewNumber}))))
+        res = @invokelatest f(3.0)
+        @test REVIEW_CALLS[] == 1
+        @test res isa Vector{ReviewNumber} && length(res) == 64 && all(r -> r.v === 3.0, res)
+
+        g = eval(toexpr(Func([x], [], MakeArray(fill(x, 8, 8), Matrix{ReviewNumber}))))
+        res = @invokelatest g(3.0)
+        @test REVIEW_CALLS[] == 2
+        @test res isa Matrix{ReviewNumber} && size(res) == (8, 8) && all(r -> r.v === 3.0, res)
+        # Other targets are still chunked.
+        @test is_chunked(toexpr(MakeArray(fill(x, 64), Vector{Float64})))
+    end
+
 end

@@ -86,7 +86,7 @@ function Base.getindex(arr::BasicSymbolic{T}, idxs::Union{BasicSymbolic{T}, Int,
     if T === SymReal
         return _getindex_1(arr, idxs...)
     elseif T === SafeReal
-        return _getindeX_2(arr, idxs...)
+        return _getindex_2(arr, idxs...)
     end
     _unreachable()
 end

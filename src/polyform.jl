@@ -82,15 +82,11 @@ _widen_coeff(x) = x
 # `:widened` uses `BigInt`-based coefficients.
 _maybe_widen(x, mode::Symbol) = mode === :widened ? _widen_coeff(x) : mode === :checked ? _checked_coeff(x) : x
 
-# Machine-integer arithmetic wraps silently, so by default exact integer
-# coefficients enter the polynomial as `Rational{Int}`, whose arithmetic is checked
-# and throws `OverflowError`. This is what triggers the retry with widened
-# coefficients, e.g. for the middle coefficient of `(x + y)^70`. A value that does
-# not fit in `Int` triggers the retry right away.
 const _FixedWidthInt = Union{Int8, Int16, Int32, Int64, Int128, UInt8, UInt16, UInt32, UInt64, UInt128}
 function _checked_coeff(x::_FixedWidthInt)
-    typemin(Int) <= x <= typemax(Int) || throw(OverflowError("coefficient $x does not fit in Int"))
-    return Rational{Int}(x)
+    T = typeof(x)
+    S = T === UInt128 ? BigInt : T <: Unsigned ? promote_type(Int, signed(widen(T))) : promote_type(Int, T)
+    return Rational{S}(x)
 end
 _checked_coeff(x::Rational{<:_FixedWidthInt}) = _checked_coeff(numerator(x)) // _checked_coeff(denominator(x))
 _checked_coeff(x::Complex{<:Union{_FixedWidthInt, Rational{<:_FixedWidthInt}}}) = complex(_checked_coeff(real(x)), _checked_coeff(imag(x)))
@@ -113,12 +109,21 @@ _narrow_coeff(x::Complex{<:Union{Integer, Rational}}, keep_big::Bool) = complex(
 _narrow_coeff(x::BigFloat, keep_big::Bool) = keep_big ? x : Float64(x)
 _narrow_coeff(x::Complex{BigFloat}, keep_big::Bool) = keep_big ? x : ComplexF64(x)
 _narrow_coeff(x, ::Bool) = x
-function _narrow_coeffs(p::DP.Polynomial, keep_big::Bool)
-    return PolynomialT(PolyCoeffT[_narrow_coeff(c, keep_big) for c in MP.coefficients(p)], MP.monomials(p))
+_narrow_coeff(x, keep_big::Bool, keep_float::Bool) = _narrow_coeff(x, keep_big)
+_narrow_coeff(x::Union{BigFloat, Complex{BigFloat}}, ::Bool, keep_float::Bool) = _narrow_coeff(x, keep_float)
+function _narrow_coeffs(p::DP.Polynomial, keep_big::Bool, keep_float::Bool = keep_big)
+    return PolynomialT(PolyCoeffT[_narrow_coeff(c, keep_big, keep_float) for c in MP.coefficients(p)], MP.monomials(p))
 end
-_narrow_coeffs(p, ::Bool) = p
+_narrow_coeffs(p, ::Bool, ::Bool = false) = p
 
-_has_big(x) = x isa Union{BigInt, BigFloat, Rational{BigInt}} || (x isa Complex && _has_big(real(x)))
+_has_user_big(x) = x isa Union{BigInt, BigFloat, Rational{BigInt}} || (x isa Complex && _has_user_big(real(x)))
+function _has_user_big(x::BasicSymbolic)
+    isconst(x) && return _has_user_big(unwrap_const(x))
+    return iscall(x) && any(_has_user_big, arguments(x))
+end
+_has_big(x) = _has_user_big(x) || (x isa Complex && _has_big(real(x)))
+_has_big(x::_FixedWidthInt) = sizeof(x) > sizeof(Int) || (x isa Unsigned && sizeof(x) == sizeof(Int))
+_has_big(x::Rational{<:_FixedWidthInt}) = _has_big(numerator(x))
 function _has_big(x::BasicSymbolic)
     isconst(x) && return _has_big(unwrap_const(x))
     return iscall(x) && any(_has_big, arguments(x))
@@ -282,7 +287,7 @@ function expand(expr::BasicSymbolic{T}, recurse = true)::BasicSymbolic{T} where 
         poly_to_bs = Dict{PolyVarT, BasicSymbolic{T}}()
         bs_to_poly = Dict{BasicSymbolic{T}, PolyVarT}()
         partial_poly = _to_poly!(poly_to_bs, bs_to_poly, expr, recurse, widen)
-        from_poly(poly_to_bs, _narrow_coeffs(partial_poly, widen !== :widened || _has_big(expr)))
+        from_poly(poly_to_bs, _narrow_coeffs(partial_poly, widen !== :widened || _has_big(expr), _has_user_big(expr)))
     end
 end
 expand(x, _...) = x
@@ -413,7 +418,12 @@ function _int_gcd_may_overflow(p1, p2)
 end
 
 function simplify_div(num::BasicSymbolic{T}, den::BasicSymbolic{T}) where {T <: SymVariant}
-    return _retry_widened(widen -> _simplify_div(num, den, widen))
+    try
+        return _simplify_div(num, den, :raw)
+    catch e
+        e isa OverflowError || rethrow()
+        return _simplify_div(num, den, :widened)
+    end
 end
 
 function _simplify_div(num::BasicSymbolic{T}, den::BasicSymbolic{T}, widen::Symbol) where {T <: SymVariant}
@@ -443,9 +453,11 @@ function _simplify_div(num::BasicSymbolic{T}, den::BasicSymbolic{T}, widen::Symb
     partial_poly1, partial_poly2 = qs
     canonicalize_coeffs!(MP.coefficients(partial_poly1))
     canonicalize_coeffs!(MP.coefficients(partial_poly2))
-    keep_big = widen !== :widened || _has_big(num) || _has_big(den)
-    partial_poly1 = _narrow_coeffs(partial_poly1, keep_big)
-    partial_poly2 = _narrow_coeffs(partial_poly2, keep_big)
+    if widen === :widened
+        keep_big = _has_big(num) || _has_big(den)
+        partial_poly1 = _narrow_coeffs(partial_poly1, keep_big)
+        partial_poly2 = _narrow_coeffs(partial_poly2, keep_big)
+    end
     return from_poly(poly_to_bs, partial_poly1), from_poly(poly_to_bs, partial_poly2)
 end
 

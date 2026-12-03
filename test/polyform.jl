@@ -366,12 +366,12 @@ end
     @test unwrap_const(substitute(expand((big(1) / 3 * a + b)^2), Dict(a => 3, b => 0))) isa BigFloat
 end
 
-@testset "expand and simplify_fractions keep exact coefficients of any width (#1195)" begin
+@testset "expand keeps exact coefficients of any width (#1195)" begin
     @syms a b
     at(e, va, vb) = unwrap_const(substitute(e, Dict(a => va, b => vb)))
     coeffs = (
         Int8(-100), UInt16(60000), Int64(10)^12, Int128(10)^19, UInt64(10)^19,
-        binomial(Int128(67), 33), Int128(1) // Int128(10)^19, Int128(10)^19 // 3,
+        Int128(binomial(big(67), 33)), Int128(1) // Int128(10)^19, Int128(10)^19 // 3,
         complex(Int128(10)^19, Int128(2)), 3 // 7 + 2im,
     )
     for c in coeffs
@@ -382,15 +382,16 @@ end
     end
     # explicit `BigInt` coefficients are not narrowed to `Int`
     @test at(expand(big(7) * a + b), 0.1f0, 0) == big(7) * BigFloat(0.1f0)
-    @test at(expand((big(10)^10 + 1) * a + 17), 10^10, 0) == big(10)^20 + big(10)^10 + 17
+    v = Int(1) << (Sys.WORD_SIZE ÷ 2)
+    @test at(expand((big(v) + 1) * a + 17), v, 0) == big(v)^2 + v + 17
     # also when `(b + 1)^70` makes `expand` retry with widened coefficients
-    @test at(expand(big(10)^10 * a + (b + 1)^70), 10^10, 0) == big(10)^20 + 1
+    @test at(expand(big(v) * a + (b + 1)^70), v, 0) == big(v)^2 + 1
     # sums built with `term` carry implicit unit coefficients
     @test at(expand(term(+, a, b)^70), big(1), big(1)) == big(2)^70
     @test at(expand(term(+, term(^, a, 2), term(^, b, 2))^70), big(1), big(1)) == big(2)^70
 end
 
-@testset "to_poly! keeps raw coefficient types; simplify_fractions keeps Int coefficients (#1195)" begin
+@testset "to_poly! keeps raw coefficient types (#1195)" begin
     @syms a b
     pt = SymbolicUtils.PolyVarT
     new_maps() = (Dict{pt, typeof(a)}(), Dict{typeof(a), pt}())
@@ -403,7 +404,19 @@ end
     @test Set(typeof.(SymbolicUtils.MP.coefficients(p))) == Set([Int, Rational{Int}])
     s = simplify_fractions((a^2 - 1) / (a - 1))
     @test isequal(s, 1 + a)
-    @test unwrap_const(s.coeff) isa Int
+    @test unwrap_const(s.coeff) isa Int64
     @test simplify_fractions((6a + 6) / (4a + 4)) isa SymbolicUtils.BasicSymbolic
-    @test unwrap_const(simplify_fractions((6a + 6) / (4a + 4))) === 3 // 2
+    @test unwrap_const(simplify_fractions((6a + 6) / (4a + 4))) === Int64(3) // Int64(2)
+end
+
+@testset "wide expansion coefficients retain precision" begin
+    @syms x y
+    at(e, v) = unwrap_const(substitute(expand(e), Dict(x => v, y => Int64(0))))
+    v = Int64(10)^10
+    for c in (Int128(v) + 1, UInt128(v) + 1, complex(Int128(v) + 1, Int128(2)), Int128(1) // Int128(v))
+        operand = c isa Rational ? Int64(1) // v : v
+        expected = big(c) * big(operand)
+        @test at(c * x + y, operand) == expected
+        @test at(c * x + (y + 1)^70, operand) == expected + 1
+    end
 end

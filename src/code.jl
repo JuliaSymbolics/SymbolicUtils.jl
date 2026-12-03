@@ -2343,5 +2343,6 @@ end
 # Helpers that the `codegen_function!` implementer contract documents and requires.
 @public declare!, enter_scope, exit_scope!, rollback!
 @public FUSE_BROADCASTS_KEY, FUSE_UNALIAS_KEY, FUSE_OUTPUT_ELTYPE_KEY, USE_LITERAL_POW_KEY
+@public SCALAR_WRITE_TABLES_KEY, EAGER_SCALAR_WRITES_KEY
 
 end

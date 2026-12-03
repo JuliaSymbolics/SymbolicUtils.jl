@@ -1373,6 +1373,8 @@ MakeArray(elems, similarto) = MakeArray(elems, similarto, nothing)
 const CHUNKED_ARRAY_MIN_ELEMS = 64
 # Number of elements, or of chunks, handled by each call that promotes, builds or joins them.
 const ARRAY_CHUNK_SIZE = 32
+# The shapes of the chunks; a chunk is empty when all the elements are skipped zeros.
+const _CHUNK_SHAPES = Union{ntuple(k -> Val{(k - 1,)}, ARRAY_CHUNK_SIZE + 1)...}
 
 function toexpr(a::MakeArray, st)
     similarto = toexpr(a.similarto, st)
@@ -1439,7 +1441,8 @@ _is_plain_value(ex::Expr) = ex.head in _PLAIN_VALUE_HEADS && all(_is_plain_value
 # method table cannot be read, so the answer is `false`.
 function _only_own_create_array(T, dims)
     call = Tuple{Type{T}, Nothing, Val{length(dims)}, Val{dims}, Vararg{Any}}
-    chunk = Tuple{Type{Array}, Type, Val{1}, Val, Vararg{Any}}
+    chunk = Tuple{Type{Array}, Type{<:_FoldableNumber}, Val{1}, _CHUNK_SHAPES,
+                  Vararg{_FoldableNumber}}
     try
         all(sig -> all(m -> m.module === @__MODULE__, methods(create_array, sig)), (call, chunk))
     catch err

@@ -87,6 +87,9 @@ const LATE_CALLS = Ref(0)
 struct CellVolume <: Real
     v::Float64
 end
+struct OtherShape
+    v::Float64
+end
 
 # Code generated while a generated function is compiled, when the method table cannot be read.
 @generated generated_fill(::Val{n}) where {n} = toexpr(MakeArray(fill(1, n), Array))
@@ -473,6 +476,19 @@ inputs = (rand(NV), rand(Float32, NV), rand(1:5, NV), rand(ComplexF64, NV),
         @test same(@invokelatest(f(inputs[1])), expected)
     end
 
+    @testset "a typed method for a shape that no chunk has keeps chunking" begin
+        @eval function Code.create_array(::Type{Array}, ::Type{OtherShape}, ::Val{1}, ::Val{(64,)}, elems::OtherShape...)
+            [10 * e.v for e in elems]
+        end
+        x = Sym{SymReal}(:chunk_p; type = Real)
+        body = MakeArray(fill(x, 64), Array)
+        @test is_chunked(toexpr(body))
+        f = eval(toexpr(Func([x], [], body)))
+        @test same(@invokelatest(f(2.0)), fill(2.0, 64))
+        others = fill(OtherShape(2.0), 64)
+        @test @invokelatest(Code.create_array(Array, OtherShape, Val(1), Val((64,)), others...)) == fill(20.0, 64)
+    end
+
     @testset "element bindings stay in the caller's scope, $(cse ? "cse" : "no cse"), $n" for cse in (false, true), n in (63, 64)
         x = Sym{SymReal}(:chunk_x; type = Real)
         e = Sym{SymReal}(:chunk_e; type = Real)
@@ -526,5 +542,14 @@ inputs = (rand(NV), rand(Float32, NV), rand(1:5, NV), rand(ComplexF64, NV),
         before = names(m; all = true)
         @test Core.eval(m, ex) == fill(big"1.5", 64)
         @test names(m; all = true) == before
+    end
+
+    @testset "a method that a chunk can reach keeps the single call" begin
+        body = MakeArray(fill(zero_lit(Float16(1)), 64), Array)
+        @test is_chunked(toexpr(body))
+        @eval function Code.create_array(::Type{Array}, ::Type{Float16}, ::Val{1}, ::Val{(32,)}, elems::Float16...)
+            Float16[10e for e in elems]
+        end
+        @test !is_chunked(toexpr(body))
     end
 end

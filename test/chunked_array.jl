@@ -86,6 +86,9 @@ struct CellVolume <: Real
     v::Float64
 end
 
+# Code generated while a generated function is compiled, when the method table cannot be read.
+@generated generated_fill(::Val{n}) where {n} = toexpr(MakeArray(fill(1, n), Array))
+
 function compile(body, proto = nothing)
     args = Any[DestructuredArgs(xs, :arg; create_bindings = false)]
     proto === nothing || push!(args, :proto)
@@ -479,6 +482,10 @@ inputs = (rand(NV), rand(Float32, NV), rand(1:5, NV), rand(ComplexF64, NV),
         res = @invokelatest f(pi)
         @test typeof(res) == Vector{Float64} && res[1] === -1.0 && res[33] === Float64(pi)
         @test same(@invokelatest(f(2.0)), [-1.0; fill(1.0, 31); 2.0; fill(1.0, 31)])
+    end
+
+    @testset "code generated inside a generated function, $n" for n in (63, 64)
+        @test same(generated_fill(Val(n)), fill(1, n))
     end
 
     @testset "a splatted element, $n" for n in (63, 64)

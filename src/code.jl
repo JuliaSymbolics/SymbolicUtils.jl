@@ -1435,11 +1435,17 @@ _is_plain_value(ex::Expr) = ex.head in _PLAIN_VALUE_HEADS && all(_is_plain_value
 
 # Whether every `create_array` method that the single call or the chunks could reach is defined
 # here, so that a method a package defines for the target type, shape or elements is still
-# called. Methods defined after code generation are not seen.
+# called. Methods defined after code generation are not seen. Inside a generated function the
+# method table cannot be read, so the answer is `false`.
 function _only_own_create_array(T, dims)
     call = Tuple{Type{T}, Nothing, Val{length(dims)}, Val{dims}, Vararg{Any}}
     chunk = Tuple{Type{Array}, Type, Val{1}, Val, Vararg{Any}}
-    all(sig -> all(m -> m.module === @__MODULE__, methods(create_array, sig)), (call, chunk))
+    try
+        all(sig -> all(m -> m.module === @__MODULE__, methods(create_array, sig)), (call, chunk))
+    catch err
+        err isa ErrorException || rethrow()
+        false
+    end
 end
 
 # Literals that are skipped when they are zero: the numbers of Base whose value is determined

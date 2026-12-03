@@ -16,9 +16,9 @@ function banded(; zero_elem = zero_lit(0))
     M = Matrix{SymbolicUtils.BasicSymbolic{SymReal}}(undef, NV, NV)
     for j in 1:NV, i in 1:NV
         M[i, j] = abs(i - j) > 1 ? zero_elem :
-                  (xs[i] + xs[mod1(i + 1, NV)])^2 - 2 * xs[j] + 3
+            (xs[i] + xs[mod1(i + 1, NV)])^2 - 2 * xs[j] + 3
     end
-    M
+    return M
 end
 
 # Numbers with nothing but a constructor and no `zero` or promotion rules.
@@ -61,7 +61,7 @@ Base.axes(a::AxesFrom{F}) where {F} = map(AxisFrom{F}, size(a.data))
 Base.getindex(a::AxesFrom{F, T, N}, i::Vararg{Int, N}) where {F, T, N} = a.data[(i .+ (1 - F))...]
 Base.setindex!(a::AxesFrom{F, T, N}, v, i::Vararg{Int, N}) where {F, T, N} = a.data[(i .+ (1 - F))...] = v
 function Base.similar(::Type{<:Array{T}}, ax::Tuple{AxisFrom{F}, Vararg{AxisFrom{F}}}) where {T, F}
-    AxesFrom{F}(Array{T}(undef, map(r -> r.n, ax)))
+    return AxesFrom{F}(Array{T}(undef, map(r -> r.n, ax)))
 end
 # For a comprehension whose element type widens.
 Base.similar(a::AxesFrom, ::Type{T}) where {T} = similar(Array{T}, axes(a))
@@ -132,8 +132,10 @@ function max_call_args(ex)
 end
 is_chunked(ex) = occursin("_promote_into", string(ex))
 
-inputs = (rand(NV), rand(Float32, NV), rand(1:5, NV), rand(ComplexF64, NV),
-          Rational{Int}[i // 3 for i in 1:NV], big.(rand(NV)))
+inputs = (
+    rand(NV), rand(Float32, NV), rand(1:5, NV), rand(ComplexF64, NV),
+    Rational{Int}[i // 3 for i in 1:NV], big.(rand(NV)),
+)
 
 @testset "chunked MakeArray" begin
     @test Code.CHUNKED_ARRAY_MIN_ELEMS <= NV^2
@@ -247,7 +249,7 @@ inputs = (rand(NV), rand(Float32, NV), rand(1:5, NV), rand(ComplexF64, NV),
     end
 
     @testset "a few literal zeros are emitted, not filled" begin
-        elems = [xs[mod1(i, NV)] + i for i in 1:NV^2]
+        elems = [xs[mod1(i, NV)] + i for i in 1:(NV^2)]
         elems[7] = zero_lit(0)
         ex = string(toexpr(MakeArray(elems, Array)))
         @test !occursin("_scatter", ex)
@@ -298,8 +300,10 @@ inputs = (rand(NV), rand(Float32, NV), rand(1:5, NV), rand(ComplexF64, NV),
     end
 
     @testset "promotion is associative over the chunked types" begin
-        ints = [Bool, Int8, Int16, Int32, Int64, Int128, UInt8, UInt16, UInt32, UInt64,
-            UInt128, BigInt]
+        ints = [
+            Bool, Int8, Int16, Int32, Int64, Int128, UInt8, UInt16, UInt32, UInt64,
+            UInt128, BigInt,
+        ]
         reals = Any[ints; Float16; Float32; Float64; BigFloat; [Rational{T} for T in ints]]
         types = Any[reals; [Complex{T} for T in reals]]
         @test Union{types...} == Code._FoldableNumber
@@ -497,12 +501,16 @@ inputs = (rand(NV), rand(Float32, NV), rand(1:5, NV), rand(ComplexF64, NV),
     end
 
     @testset "targets that a later method can only claim by type piracy" begin
-        for T in (Array, Vector, Matrix, Vector{Float64}, Matrix{Real}, Vector{<:Real},
-                  Vector{Union{Int, Float64}}, Vector{ComplexF64}, Vector{BigFloat}, Vector{DataType})
+        for T in (
+                Array, Vector, Matrix, Vector{Float64}, Matrix{Real}, Vector{<:Real},
+                Vector{Union{Int, Float64}}, Vector{ComplexF64}, Vector{BigFloat}, Vector{DataType},
+            )
             @test Code._is_builtin_type(T)
         end
-        for T in (Vector{LateNumber}, Matrix{LateNumber}, Vector{Complex{LateNumber}},
-                  Vector{Union{Float64, LateNumber}}, Vector{<:LateNumber}, Array{T} where {T <: LateNumber})
+        for T in (
+                Vector{LateNumber}, Matrix{LateNumber}, Vector{Complex{LateNumber}},
+                Vector{Union{Float64, LateNumber}}, Vector{<:LateNumber}, Array{T} where {T <: LateNumber},
+            )
             @test !Code._is_builtin_type(T)
         end
     end
@@ -524,7 +532,11 @@ inputs = (rand(NV), rand(Float32, NV), rand(1:5, NV), rand(ComplexF64, NV),
         st = Code.LazyState()
         evaluations = Ref(0)
         counted(v) = (evaluations[] += 1; v)
-        st.rewrites[e] = :(begin review_local = $counted(chunk_x + 1); review_local end)
+        st.rewrites[e] = :(
+            begin
+                review_local = $counted(chunk_x + 1); review_local
+            end
+        )
         body = MakeTuple([MakeArray([e; fill(x, n - 1)], Array), :review_local])
         f = eval(toexpr(Func([x], [], cse ? Code.cse(body) : body), st))
         @test @invokelatest(f(3.0)) == ([4.0; fill(3.0, n - 1)], 4.0)

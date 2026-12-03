@@ -1402,14 +1402,16 @@ _is_numeric_element(x) = x isa Number
 const _BitIntTypes = (Int8, Int16, Int32, Int64, Int128, UInt8, UInt16, UInt32, UInt64, UInt128)
 const _IEEEFloatTypes = (Float16, Float32, Float64)
 const _IntegerTypes = (Bool, BigInt, _BitIntTypes...)
-const _RealTypes = (_IntegerTypes..., _IEEEFloatTypes..., BigFloat,
-                    map(T -> Rational{T}, _IntegerTypes)...)
+const _RealTypes = (
+    _IntegerTypes..., _IEEEFloatTypes..., BigFloat,
+    map(T -> Rational{T}, _IntegerTypes)...,
+)
 const _FoldableNumber = Union{_RealTypes..., map(T -> Complex{T}, _RealTypes)...}
 
 # `Vector`s and `Matrix`es of numbers with an inferred element type. A literal of another
 # number type, such as `pi`, always needs the single call.
 function _use_chunked_array(a::MakeArray, T, source, elems)
-    T isa Type && T <: Array && a.output_eltype === nothing &&
+    return T isa Type && T <: Array && a.output_eltype === nothing &&
         ndims(a.elems) in (1, 2) && length(elems) >= CHUNKED_ARRAY_MIN_ELEMS &&
         all(ax -> first(ax) == 1, axes(a.elems)) &&
         all(_is_numeric_element, source) &&
@@ -1430,8 +1432,10 @@ _is_builtin_type(x) = isbits(x) && _is_builtin_type(typeof(x))
 
 # Expression forms that compute a value without binding a name or splatting, so that an element
 # evaluates the same inside the `let` of the chunked code as it does as a call argument.
-const _PLAIN_VALUE_HEADS = (:call, :ref, :if, :elseif, :block, :tuple, :vect, :hcat, :vcat,
-                            :row, :comparison, :&&, :||, :curly, :., :kw, :parameters)
+const _PLAIN_VALUE_HEADS = (
+    :call, :ref, :if, :elseif, :block, :tuple, :vect, :hcat, :vcat,
+    :row, :comparison, :&&, :||, :curly, :., :kw, :parameters,
+)
 _is_plain_value(x) = true
 _is_plain_value(ex::Expr) = ex.head in _PLAIN_VALUE_HEADS && all(_is_plain_value, ex.args)
 
@@ -1441,7 +1445,7 @@ _is_plain_value(ex::Expr) = ex.head in _PLAIN_VALUE_HEADS && all(_is_plain_value
 # cannot be read, so the answer is `false`.
 function _only_own_create_array(T, dims)
     call = Tuple{Type{T}, Nothing, Val{length(dims)}, Val{dims}, Vararg{Any}}
-    try
+    return try
         all(m -> m.module === @__MODULE__, methods(create_array, call))
     catch err
         err isa Union{ErrorException, TypeError} || rethrow()
@@ -1452,9 +1456,11 @@ end
 # Literals that are skipped when they are zero: the numbers of Base whose value is determined
 # by its type, so that `x === zero(x)` is exactly "a positive zero" (`-0.0` is kept). Other
 # number types are emitted like any other element.
-const _SkippableZero = Union{Bool, _BitIntTypes..., _IEEEFloatTypes...,
-                             map(T -> Complex{T}, (_BitIntTypes..., _IEEEFloatTypes...))...,
-                             map(T -> Rational{T}, _BitIntTypes)...}
+const _SkippableZero = Union{
+    Bool, _BitIntTypes..., _IEEEFloatTypes...,
+    map(T -> Complex{T}, (_BitIntTypes..., _IEEEFloatTypes...))...,
+    map(T -> Rational{T}, _BitIntTypes)...,
+}
 _is_zero_literal(x) = x isa _SkippableZero && x === zero(x)
 
 # An array of `dims` whose elements, except those at the sorted positions `stored` that the
@@ -1477,8 +1483,13 @@ function _filled_array(::Type{T}, value, stored, dims...) where {T}
     return arr
 end
 
-# The chunks one after the other. This and `_scatter` have reverse-mode rules (ChainRulesCore
-# extension) whose pullbacks only index, so that AD of the pullbacks works too.
+# A `Vector{T}` of `values`. It specializes on `T` and on each value, so that nothing is boxed
+# again when their types are only known at run time. This, `_concat_chunks` and `_scatter` have
+# reverse-mode rules (ChainRulesCore extension) whose pullbacks only index, so that AD of the
+# pullbacks works too.
+_typed_chunk(::Type{T}, values::Vararg{Any, N}) where {T, N} = T[values...]
+
+# The chunks one after the other.
 _concat_chunks(chunks::Vector...) = vcat(chunks...)
 
 # An array of `dims` with `values` at the sorted linear `positions` and `value` elsewhere.
@@ -1511,7 +1522,7 @@ function _chunked_array_expr(T, elems, dims)
     # only when they are at least half of the elements, so that filling is not wasted work.
     zero_types = Any[typeof(x) for x in elems if _is_zero_literal(x)]
     zero_type = isempty(zero_types) ? nothing :
-                argmax(T -> count(==(T), zero_types), unique(zero_types))
+        argmax(T -> count(==(T), zero_types), unique(zero_types))
     if zero_type !== nothing && 2 * count(==(zero_type), zero_types) < length(elems)
         zero_type = nothing
     end
@@ -1527,9 +1538,7 @@ function _chunked_array_expr(T, elems, dims)
     level = Any[]
     for group in (isempty(nonzero) ? [Int[]] : Iterators.partition(nonzero, ARRAY_CHUNK_SIZE))
         chunk = gensym(:chunk)
-        push!(build, :($chunk = $create_array($Array, $eltype_var, $(Val(1)),
-                                              $(Val((length(group),))),
-                                              $((names[i] for i in group)...))))
+        push!(build, :($chunk = $_typed_chunk($eltype_var, $((names[i] for i in group)...))))
         push!(level, chunk)
     end
     while length(level) > 1
@@ -1556,8 +1565,8 @@ function _chunked_array_expr(T, elems, dims)
     end
     values = only(level)
     result = zero_type !== nothing ? :($_scatter($values, $zero_value, $nonzero, $(dims...))) :
-             length(dims) == 1 ? values : :($reshape($values, $(dims...)))
-    quote
+        length(dims) == 1 ? values : :($reshape($values, $(dims...)))
+    return quote
         let
             $(evaluate...)
             $eltype_var = $(Union{})

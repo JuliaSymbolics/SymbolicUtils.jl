@@ -29,8 +29,6 @@ run_qa(
                 # Fused broadcast codegen builds lazy broadcasts and controls how their
                 # inputs are unaliased from the destination.
                 :broadcasted, :materialize, :preprocess, :preprocess_args, :unalias,
-                # Static broadcasts inspect the style and infer the element type.
-                :combine_eltypes, :DefaultArrayStyle,
                 # Public in Julia 1.12, but not marked public on supported Julia 1.11.
                 :filter, :map, :peel, :reverse,
             ),

@@ -20,8 +20,10 @@ has_call(ex, f) = ex isa Expr && ((Meta.isexpr(ex, :call) && ex.args[1] === f) |
     literal = SymbolicUtils.Const{SymReal}([a, a + 1, a + 2])
     allocated = (f, A, x, a) -> @allocated f(A, x, a)
     literal_index = SymbolicUtils.Term{SymReal}(getindex, [literal, SymbolicUtils.Const{SymReal}(2)]; type = Real)
-    for (expr, expected) in (((A * x)[2], (Av * xv)[2]),
-            ((x / a)[2], (xv / av)[2]), (literal_index, av + 1))
+    for (expr, expected) in (
+            ((A * x)[2], (Av * xv)[2]),
+            ((x / a)[2], (xv / av)[2]), (literal_index, av + 1),
+        )
         for enabled in (true, false)
             ex = Code.fast_toexpr(expr, Dict{Any, Any}(Code.INDEX_ELEMENTS_KEY => enabled))
             if !enabled
@@ -57,8 +59,10 @@ end
 @testset "small rank-3 literal indexing" begin
     @syms a
     literal = SymbolicUtils.Const{SymReal}(reshape([a + i for i in 0:7], 2, 2, 2))
-    expr = SymbolicUtils.Term{SymReal}(getindex,
-        [literal, SymbolicUtils.Const{SymReal}(1), SymbolicUtils.Const{SymReal}(2), SymbolicUtils.Const{SymReal}(2)]; type = Real)
+    expr = SymbolicUtils.Term{SymReal}(
+        getindex,
+        [literal, SymbolicUtils.Const{SymReal}(1), SymbolicUtils.Const{SymReal}(2), SymbolicUtils.Const{SymReal}(2)]; type = Real
+    )
     ex = Code.fast_toexpr(expr, Dict{Any, Any}())
     @test has_call(ex, Code.fill_sarr)
     f = eval(:(a -> $ex))
@@ -79,13 +83,13 @@ end
 
 @testset "fast path operand safety" begin
     @syms A[1:3, 1:3] B[1:3, 1:6] x[1:3] y[1:3] w[1:6] a
-    Av, xv, yv = reshape(collect(1.0:9.0), 3, 3), [1., 2., 3.], [4., 5., 6.]
-    for expr in ((A*x)[2], dot(x, a*y), dot(A*x, y))
+    Av, xv, yv = reshape(collect(1.0:9.0), 3, 3), [1.0, 2.0, 3.0], [4.0, 5.0, 6.0]
+    for expr in ((A * x)[2], dot(x, a * y), dot(A * x, y))
         vals = []
         for enabled in (true, false)
             ex = Code.fast_toexpr(expr, Dict{Any, Any}(x => y, Code.INDEX_ELEMENTS_KEY => enabled))
             f = eval(:((A, x, y, a) -> $ex))
-            push!(vals, Base.invokelatest(f, Av, xv, yv, 2.))
+            push!(vals, Base.invokelatest(f, Av, xv, yv, 2.0))
         end
         @test vals[1] == vals[2]
     end
@@ -98,7 +102,7 @@ end
         end
         @test vals[1] == vals[2]
     end
-    ex = Code.fast_toexpr(dot(A*x, B*w), Dict{Any, Any}())
+    ex = Code.fast_toexpr(dot(A * x, B * w), Dict{Any, Any}())
     @test !has_call(ex, Code.broadcast_sarray)
     @test !occursin("SArray", string(ex))
     @test_throws InexactError Code.SArray{Tuple{3}}((UInt(2), -1, UInt(3)))
@@ -112,17 +116,17 @@ end
 
 @testset "local rewrites and runtime operand types" begin
     @syms A[1:3, 1:3] x[1:3] y[1:3] a b c i::Integer
-    xv, yv = [0.1, 0.2, 0.3], [1., 2., 3.]
+    xv, yv = [0.1, 0.2, 0.3], [1.0, 2.0, 3.0]
     allocated = (f, args...) -> @allocated f(args...)
-    ex = Code.fast_toexpr((a*x)[i], Dict{Any, Any}(b => c))
+    ex = Code.fast_toexpr((a * x)[i], Dict{Any, Any}(b => c))
     f = eval(:((x, a, i) -> $ex))
-    @test Base.invokelatest(f, xv, 2., Int32(2)) == 0.4
-    Base.invokelatest(allocated, f, xv, 2., Int32(2))
-    @test Base.invokelatest(allocated, f, xv, 2., Int32(2)) == 0
-    fixed = eval(:((x, a) -> $(Code.fast_toexpr((a*x)[2], Dict{Any, Any}(b => c)))))
-    Base.invokelatest(allocated, fixed, xv, 2.)
-    @test Base.invokelatest(allocated, fixed, xv, 2.) == 0
-    for expr in ((A*x)[2], dot(A*x, y))
+    @test Base.invokelatest(f, xv, 2.0, Int32(2)) == 0.4
+    Base.invokelatest(allocated, f, xv, 2.0, Int32(2))
+    @test Base.invokelatest(allocated, f, xv, 2.0, Int32(2)) == 0
+    fixed = eval(:((x, a) -> $(Code.fast_toexpr((a * x)[2], Dict{Any, Any}(b => c)))))
+    Base.invokelatest(allocated, fixed, xv, 2.0)
+    @test Base.invokelatest(allocated, fixed, xv, 2.0) == 0
+    for expr in ((A * x)[2], dot(A * x, y))
         f = eval(:((A, x, y) -> $(Code.fast_toexpr(expr, Dict{Any, Any}()))))
         eager = eval(:((A, x, y) -> $(Code.fast_toexpr(expr, Dict{Any, Any}(Code.INDEX_ELEMENTS_KEY => false)))))
         for input in (Integer[UInt(2), -1, UInt(3)], [UInt(2), UInt(1), UInt(3)])
@@ -138,11 +142,13 @@ end
 
 @testset "codegen with many symbolic bindings" begin
     function binding_case(n)
-        vars = [SymbolicUtils.Sym{SymReal}(Symbol(:binding_, k); type=Real) for k in 1:n]
+        vars = [SymbolicUtils.Sym{SymReal}(Symbol(:binding_, k); type = Real) for k in 1:n]
         @syms y[1:n]
         # Index each output to exercise the fast path's rewrite checks.
-        Func([DestructuredArgs(vars, :state, create_bindings = false), y], [],
-            MakeArray([sin(v) * y[k] for (k, v) in enumerate(vars)], Array))
+        Func(
+            [DestructuredArgs(vars, :state, create_bindings = false), y], [],
+            MakeArray([sin(v) * y[k] for (k, v) in enumerate(vars)], Array)
+        )
     end
     small, large = binding_case(2000), binding_case(8000)
     generate(f) = Code.fast_toexpr(f, IRStructure{SymReal}(), Dict{Any, Any}())
@@ -150,53 +156,57 @@ end
     elapsed(f) = minimum((GC.gc(); @elapsed generate(f)) for _ in 1:3)
     # Four times as many nodes should not incur quadratic rewrite scanning.
     small_time, large_time = elapsed(small), elapsed(large)
-    @info "binding codegen seconds" N2000=small_time N8000=large_time
+    @info "binding codegen seconds" N2000 = small_time N8000 = large_time
     @test large_time < 6 * small_time
 end
 
 @testset "runtime static operand guards" begin
     using SparseArrays
     @syms A[1:3, 1:3] x[1:3] y[1:3] a
-    f = eval(:((A, x) -> $(Code.fast_toexpr((A*x)[2], Dict{Any,Any}()))))
-    for matrix in (Diagonal([1.,2.,3.]), sparse(Diagonal([1.,2.,3.])))
-        @test Base.invokelatest(f, matrix, [NaN,2.,3.]) === 4.0
+    f = eval(:((A, x) -> $(Code.fast_toexpr((A * x)[2], Dict{Any, Any}()))))
+    for matrix in (Diagonal([1.0, 2.0, 3.0]), sparse(Diagonal([1.0, 2.0, 3.0])))
+        @test Base.invokelatest(f, matrix, [NaN, 2.0, 3.0]) === 4.0
     end
-    d = eval(:((x,y,a) -> $(Code.fast_toexpr(dot(a*x,y), Dict{Any,Any}()))))
-    @test Base.invokelatest(d, sparsevec([2],[2.],3), [NaN,3.,NaN], 2.) === 12.0
-    cm = Complex{UInt}[1 0 0; 0 1 0; 0 0 1]
-    @test Base.invokelatest(f, cm, Complex{Int}[1,4+im,3]) === Complex{UInt}(4,1)
-    @test Base.invokelatest(f, Matrix{Int}(I,3,3), [1,2,3]) === 2
-    @test Code.static_matvec(Val((3,3)), Val((3,)), Matrix{Int}(I,3,3), [1,2,3]) isa Code.SArray
-    plus = eval(:((x,y) -> $(Code.fast_toexpr((x+y)[2], Dict{Any,Any}()))))
-    dotted_index = SymbolicUtils.Term{SymReal}(getindex,
-        [x .+ y, SymbolicUtils.Const{SymReal}(2)]; type=Real)
-    dotted = eval(:((x,y) -> $(Code.fast_toexpr(dotted_index, Dict{Any,Any}()))))
-    @test_throws DimensionMismatch Base.invokelatest(plus, [10], [100,200,300])
-    @test Base.invokelatest(dotted, [10], [100,200,300]) == 210
-    alloc = (f,args...) -> @allocated f(args...)
-    Base.invokelatest(alloc, plus, [1,2,3], [4,5,6])
-    @test Base.invokelatest(alloc, plus, [1,2,3], [4,5,6]) == 0
+    d = eval(:((x, y, a) -> $(Code.fast_toexpr(dot(a * x, y), Dict{Any, Any}()))))
+    @test Base.invokelatest(d, sparsevec([2], [2.0], 3), [NaN, 3.0, NaN], 2.0) === 12.0
+    cm = fill(Complex{UInt}(1), 3, 3)
+    @test Base.invokelatest(f, cm, Complex{Int}[2 - im, -1, 3 + 2im]) === Complex{UInt}(4, 1)
+    @test Base.invokelatest(f, Matrix{Int}(I, 3, 3), [1, 2, 3]) === 2
+    @test Code.static_matvec(Val((3, 3)), Val((3,)), Matrix{Int}(I, 3, 3), [1, 2, 3]) isa Code.SArray
+    plus = eval(:((x, y) -> $(Code.fast_toexpr((x + y)[2], Dict{Any, Any}()))))
+    dotted_index = SymbolicUtils.Term{SymReal}(
+        getindex,
+        [x .+ y, SymbolicUtils.Const{SymReal}(2)]; type = Real
+    )
+    dotted = eval(:((x, y) -> $(Code.fast_toexpr(dotted_index, Dict{Any, Any}()))))
+    @test_throws DimensionMismatch Base.invokelatest(plus, [10], [100, 200, 300])
+    @test Base.invokelatest(dotted, [10], [100, 200, 300]) == 210
+    alloc = (f, args...) -> @allocated f(args...)
+    Base.invokelatest(alloc, plus, [1, 2, 3], [4, 5, 6])
+    @test Base.invokelatest(alloc, plus, [1, 2, 3], [4, 5, 6]) == 0
 end
 
 @testset "nested product codegen scaling" begin
-    @syms A[1:3,1:3] x[1:3]
+    @syms A[1:3, 1:3] x[1:3]
     function nested(n)
-        product = foldl(1:n; init=x) do v, _
-            SymbolicUtils.Term{SymReal}(*, [A, v]; type=Vector{Real}, shape=SymbolicUtils.shape(x))
+        product = foldl(1:n; init = x) do v, _
+            SymbolicUtils.Term{SymReal}(*, [A, v]; type = Vector{Real}, shape = SymbolicUtils.shape(x))
         end
-        return SymbolicUtils.Term{SymReal}(getindex,
-            [product, SymbolicUtils.Const{SymReal}(2)]; type=Real)
+        return SymbolicUtils.Term{SymReal}(
+            getindex,
+            [product, SymbolicUtils.Const{SymReal}(2)]; type = Real
+        )
     end
-    generate(e) = Code.fast_toexpr(e, Dict{Any,Any}())
+    generate(e) = Code.fast_toexpr(e, Dict{Any, Any}())
     small, large = nested(100), nested(200)
     generate(small); generate(large)
     bytes(e) = minimum(@allocated(generate(e)) for _ in 1:3)
     sb, lb = bytes(small), bytes(large)
-    @info "nested codegen bytes" depth100=sb depth200=lb
+    @info "nested codegen bytes" depth100 = sb depth200 = lb
     @test lb < 3sb
-    f = eval(:((A,x) -> $(generate(large))))
-    matrix, vector = [1.0 0.001 0; 0 1 0.001; 0 0 1], [1.,2.,3.]
-    eager = foldl((v, _) -> matrix*v, 1:200; init=vector)[2]
+    f = eval(:((A, x) -> $(generate(large))))
+    matrix, vector = [1.0 0.001 0; 0 1 0.001; 0 0 1], [1.0, 2.0, 3.0]
+    eager = foldl((v, _) -> matrix * v, 1:200; init = vector)[2]
     @test Base.invokelatest(f, matrix, vector) ≈ eager
 end
 
@@ -204,13 +214,91 @@ end
     using SparseArrays
     @syms x[1:3] y[1:3] a
     L = SymbolicUtils.Const{SymReal}([a 1 1; 1 1 1; 1 1 1])
-    f = eval(:((a, x) -> $(Code.fast_toexpr((L*x)[1], Dict{Any, Any}()))))
-    @test Base.invokelatest(f, NaN, sparsevec([2], [2.], 3)) === 2.0
+    f = eval(:((a, x) -> $(Code.fast_toexpr((L * x)[1], Dict{Any, Any}()))))
+    @test Base.invokelatest(f, NaN, sparsevec([2], [2.0], 3)) === 2.0
 
-    power_dot = eval(:((x, y) -> $(Code.fast_toexpr(dot(x.^2, y), Dict{Any, Any}()))))
+    power_dot = eval(:((x, y) -> $(Code.fast_toexpr(dot(x .^ 2, y), Dict{Any, Any}()))))
     xv, yv = [0.1, 0.2, 0.3], [1.5, -2.0, 3.25]
-    @test Base.invokelatest(power_dot, xv, yv) ≈ dot(xv.^2, yv)
+    @test Base.invokelatest(power_dot, xv, yv) ≈ dot(xv .^ 2, yv)
     allocated = (f, x, y) -> @allocated f(x, y)
     Base.invokelatest(allocated, power_dot, xv, yv)
     @test Base.invokelatest(allocated, power_dot, xv, yv) == 0
+end
+
+@testset "structured element operations preserve eager dispatch" begin
+    using SparseArrays
+    @syms A[1:3, 1:3] B[1:3, 1:3] x[1:3] y[1:3] a
+    xv = sparsevec([2], [3.0], 3)
+    for (expr, expected) in (
+            ((a * x)[1], 0.0), ((a .* x)[1], -0.0),
+            ((1 ./ (a * x))[1], Inf), (dot(1 ./ (a * x), y), Inf),
+            ((x / a)[1], 0.0),
+        )
+        f = eval(:((x, y, a) -> $(Code.fast_toexpr(expr, Dict{Any, Any}()))))
+        @test Base.invokelatest(f, xv, ones(3), -2.0) === expected
+    end
+    for expr in ((a * A)[1, 2], (A + B)[1, 2])
+        f = eval(:((A, B, a) -> $(Code.fast_toexpr(expr, Dict{Any, Any}()))))
+        @test Base.invokelatest(f, Diagonal([-0.0, 2.0, 3.0]), Diagonal([-0.0, 2.0, 3.0]), -2.0) === 0.0
+    end
+    for (expr, expected) in (((A * x)[2], 2.0), (dot(A * x, y), 6.0))
+        f = eval(:((A, x, y) -> $(Code.fast_toexpr(expr, Dict{Any, Any}()))))
+        @test Base.invokelatest(f, I, [1.0, 2.0, 3.0], ones(3)) === expected
+    end
+    expr = dot(1 .* x, y)
+    f = eval(:((x, y) -> $(Code.fast_toexpr(expr, Dict{Any, Any}()))))
+    input = Real[UInt(2), -1, UInt(3)]
+    @test Base.invokelatest(f, input, ones(Int, 3)) === dot(1 .* input, ones(Int, 3)) === UInt(4)
+end
+
+@testset "static product provenance and signed zeros" begin
+    using StaticArrays
+    @syms A[1:3, 1:3] x[1:3] y[1:3]
+    index = eval(:((A, x) -> $(Code.fast_toexpr((A * x)[2], Dict{Any, Any}()))))
+    reciprocal = eval(:((A, x) -> $(Code.fast_toexpr(1 / (A * x)[2], Dict{Any, Any}()))))
+    for T in (Float64, Float32, Float16, BigFloat, ComplexF64)
+        @test isequal(Base.invokelatest(index, -ones(T, 3, 3), zeros(T, 3)), zero(T))
+    end
+    @test Base.invokelatest(reciprocal, -ones(3, 3), zeros(3)) === Inf
+    @test Base.invokelatest(index, SMatrix{3, 3}(-ones(3, 3)), SVector(0.0, 0.0, 0.0)) === -0.0
+    unsigned = SMatrix{3, 3}(UInt[1 2 3; 4 5 6; 7 8 9])
+    signed = SVector(-1, 2, -3)
+    @test_throws InexactError Base.invokelatest(index, unsigned, signed)
+    d = eval(:((A, x, y) -> $(Code.fast_toexpr(dot(A * x, y), Dict{Any, Any}()))))
+    @test_throws InexactError Base.invokelatest(d, unsigned, signed, ones(3))
+end
+
+@testset "element fallback runtime shapes and indices" begin
+    @syms A[1:3, 1:3] B[1:3, 1:3] x[1:3] y[1:3] a i::Integer
+    for (expr, av, bv, expected) in (
+            ((A + B)[1, 2], I, -ones(3, 3), -1.0),
+            ((A - B)[2, 2], I, ones(3, 3), 0.0),
+        )
+        f = eval(:((A, B) -> $(Code.fast_toexpr(expr, Dict{Any, Any}()))))
+        @test Base.invokelatest(f, av, bv) === expected
+    end
+    f = eval(:((x, a, i) -> $(Code.fast_toexpr((a * x)[i], Dict{Any, Any}()))))
+    @test Base.invokelatest(f, [1.0, 2.0, 3.0], 2.0, CartesianIndex(2)) === 4.0
+    @test_throws ArgumentError Base.invokelatest(f, [1.0, 2.0, 3.0], 2.0, 2.0)
+    d = eval(:((x, y) -> $(Code.fast_toexpr(dot(2 .* x, y), Dict{Any, Any}()))))
+    for input in (fill(2.0), reshape([1.0, 2.0, 3.0], 3, 1))
+        @test Base.invokelatest(d, input, ones(size(input))) === dot(2 .* input, ones(size(input)))
+    end
+    @syms h(::Number)::Number
+    counted = eval(:((h, x, y) -> $(Code.fast_toexpr(dot(h.(x), y), Dict{Any, Any}()))))
+    calls = Ref(0)
+    counter(v) = (calls[] += 1; v)
+    @test Base.invokelatest(counted, counter, Real[UInt(2), -1, UInt(3)], ones(Int, 3)) === UInt(4)
+    @test calls[] == 3
+end
+
+@testset "block matrix static products" begin
+    @syms A[1:3, 1:3] x[1:3] y[1:3]
+    Ab = [fill(Float64(i + j), 2, 2) for i in 1:3, j in 1:3]
+    xb = [fill(1.0, 2, 2) for _ in 1:3]
+    for expr in ((A * x)[2], dot(A * x, y))
+        f = eval(:((A, x, y) -> $(Code.fast_toexpr(expr, Dict{Any, Any}()))))
+        g = eval(:((A, x, y) -> $(Code.fast_toexpr(expr, Dict{Any, Any}(Code.INDEX_ELEMENTS_KEY => false)))))
+        @test isequal(Base.invokelatest(f, Ab, xb, xb), Base.invokelatest(g, Ab, xb, xb))
+    end
 end

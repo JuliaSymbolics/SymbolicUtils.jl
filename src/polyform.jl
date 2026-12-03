@@ -66,18 +66,31 @@ non-polynomial subexpressions become single polynomial variables.
 A [`PolyVarT`](@ref) or [`PolynomialT`](@ref) representing `expr`.
 """
 function to_poly!(poly_to_bs::AbstractDict, bs_to_poly::AbstractDict, expr, recurse::Bool = true)
-    return _to_poly!(poly_to_bs, bs_to_poly, expr, recurse, false)
+    return _to_poly!(poly_to_bs, bs_to_poly, expr, recurse, :raw)
 end
 
 # `Rational{Int}` arithmetic inside polynomial operations is checked and throws
 # `OverflowError`, e.g. when squaring a coefficient with a large denominator.
-# With `widen = true` every exact coefficient enters the polynomial as a
+# With mode `:widened` every exact coefficient enters the polynomial as a
 # `BigInt`-based number so the same computation can be retried without overflow.
 _widen_coeff(x::Integer) = big(x)
 _widen_coeff(x::Rational) = Rational{BigInt}(x)
 _widen_coeff(x::Complex{<:Union{Integer, Rational}}) = complex(_widen_coeff(real(x)), _widen_coeff(imag(x)))
 _widen_coeff(x) = x
-_maybe_widen(x, widen::Bool) = widen ? _widen_coeff(x) : x
+# Coefficient mode of `_to_poly!`: `:raw` keeps coefficients as given (what the public
+# `to_poly!` returns), `:checked` makes integer arithmetic overflow-checked, and
+# `:widened` uses `BigInt`-based coefficients.
+_maybe_widen(x, mode::Symbol) = mode === :widened ? _widen_coeff(x) : mode === :checked ? _checked_coeff(x) : x
+
+# Machine-integer arithmetic wraps silently, so by default exact integer
+# coefficients enter the polynomial as `Rational{Int}`, whose arithmetic is checked
+# and throws `OverflowError`. This is what triggers the retry with widened
+# coefficients, e.g. for the middle coefficient of `(x + y)^70`.
+_checked_coeff(x::Base.BitInteger) = Rational{Int}(x)
+_checked_coeff(x::Complex{<:Base.BitInteger}) = complex(_checked_coeff(real(x)), _checked_coeff(imag(x)))
+_checked_coeff(x::Rational{<:Base.BitInteger}) = Rational{Int}(x)
+_checked_coeff(x::Complex{<:Rational{<:Base.BitInteger}}) = complex(_checked_coeff(real(x)), _checked_coeff(imag(x)))
+_checked_coeff(x) = x
 
 # Mixing a `Float64` with a widened `Rational{BigInt}` promotes to `BigFloat`, so
 # floats are narrowed back too, unless the input itself carried `BigFloat`s.
@@ -99,15 +112,15 @@ end
 
 function _retry_widened(f)
     try
-        return f(false)
+        return f(:checked)
     catch e
         e isa OverflowError || rethrow()
-        return f(true)
+        return f(:widened)
     end
 end
 
-_to_poly!(::AbstractDict, ::AbstractDict, expr, ::Bool, widen::Bool) = MA.operate!(+, zeropoly(), _maybe_widen(expr, widen))
-function _to_poly!(poly_to_bs::AbstractDict, bs_to_poly::AbstractDict, expr::BasicSymbolic{T}, recurse::Bool, widen::Bool)::Union{PolyVarT, PolynomialT} where {T}
+_to_poly!(::AbstractDict, ::AbstractDict, expr, ::Bool, widen::Symbol) = MA.operate!(+, zeropoly(), _maybe_widen(expr, widen))
+function _to_poly!(poly_to_bs::AbstractDict, bs_to_poly::AbstractDict, expr::BasicSymbolic{T}, recurse::Bool, widen::Symbol)::Union{PolyVarT, PolynomialT} where {T}
     @match expr begin
         BSImpl.Const(; val) => _to_poly!(poly_to_bs, bs_to_poly, val, recurse, widen)
         BSImpl.Sym(;) => begin
@@ -260,7 +273,7 @@ function expand(expr::BasicSymbolic{T}, recurse = true)::BasicSymbolic{T} where 
         poly_to_bs = Dict{PolyVarT, BasicSymbolic{T}}()
         bs_to_poly = Dict{BasicSymbolic{T}, PolyVarT}()
         partial_poly = _to_poly!(poly_to_bs, bs_to_poly, expr, recurse, widen)
-        from_poly(poly_to_bs, widen ? _narrow_coeffs(partial_poly, _has_bigfloat(expr)) : partial_poly)
+        from_poly(poly_to_bs, _narrow_coeffs(partial_poly, widen !== :widened || _has_bigfloat(expr)))
     end
 end
 expand(x, _...) = x
@@ -394,7 +407,7 @@ function simplify_div(num::BasicSymbolic{T}, den::BasicSymbolic{T}) where {T <: 
     return _retry_widened(widen -> _simplify_div(num, den, widen))
 end
 
-function _simplify_div(num::BasicSymbolic{T}, den::BasicSymbolic{T}, widen::Bool) where {T <: SymVariant}
+function _simplify_div(num::BasicSymbolic{T}, den::BasicSymbolic{T}, widen::Symbol) where {T <: SymVariant}
     poly_to_bs = Dict{PolyVarT, BasicSymbolic{T}}()
     bs_to_poly = Dict{BasicSymbolic{T}, PolyVarT}()
     partial_poly1 = _to_poly!(poly_to_bs, bs_to_poly, num, false, widen)
@@ -421,7 +434,7 @@ function _simplify_div(num::BasicSymbolic{T}, den::BasicSymbolic{T}, widen::Bool
     partial_poly1, partial_poly2 = qs
     canonicalize_coeffs!(MP.coefficients(partial_poly1))
     canonicalize_coeffs!(MP.coefficients(partial_poly2))
-    if widen
+    if widen === :widened
         keep_big = _has_bigfloat(num) || _has_bigfloat(den)
         partial_poly1 = _narrow_coeffs(partial_poly1, keep_big)
         partial_poly2 = _narrow_coeffs(partial_poly2, keep_big)

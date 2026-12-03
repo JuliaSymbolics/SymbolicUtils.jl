@@ -342,3 +342,44 @@ end
             (va + vb // big(big_den)) * (va - vb)
     end
 end
+
+@testset "expand does not silently wrap Int64 coefficients (#1195)" begin
+    @syms a b c
+    iszero_expanded(e) = (r = unwrap_const(expand(e)); r isa Number && iszero(r))
+    # the exact expansion, with `BigInt` coefficients built independently of `expand`
+    binom_expansion(n) = sum(k -> binomial(big(n), k) * a^k * b^(n - k), 0:n)
+    for n in (62, 63, 64, 67, 70, 100)
+        @test iszero_expanded((a + b)^n - binom_expansion(n))
+    end
+    # products and nested powers go through the same polynomial arithmetic
+    @test iszero_expanded((a + b)^40 * (a + b)^30 - binom_expansion(70))
+    @test iszero_expanded(((a + b)^7)^10 - binom_expansion(70))
+    @test iszero_expanded(prod(fill(a + b, 70)) - binom_expansion(70))
+    # integer coefficients scaled by a large base
+    @test iszero_expanded((3a + 3b)^40 - big(3)^40 * binom_expansion(40))
+    # the coefficient sum of a trinomial power is 3^n
+    @test unwrap_const(substitute(expand((a + b + c)^50), Dict(a => big(1), b => big(1), c => big(1)))) == big(3)^50
+    # results that fit in Int64 keep their type
+    e = expand((a + b)^3)
+    @test all(t -> unwrap_const(t.coeff) isa Int, filter(SymbolicUtils.ismul, arguments(e)))
+    # BigFloat coefficients are not narrowed to Float64
+    @test unwrap_const(substitute(expand((big(1) / 3 * a + b)^2), Dict(a => 3, b => 0))) isa BigFloat
+end
+
+@testset "to_poly! keeps raw coefficient types; simplify_fractions keeps Int coefficients (#1195)" begin
+    @syms a b
+    pt = SymbolicUtils.PolyVarT
+    new_maps() = (Dict{pt, typeof(a)}(), Dict{typeof(a), pt}())
+    for e in (3a + 2b + 1, (a + b)^3, 2 * (a + 1) * (b - 1))
+        p = SymbolicUtils.to_poly!(new_maps()..., e)
+        @test eltype(SymbolicUtils.MP.coefficients(p)) === SymbolicUtils.PolyCoeffT
+        @test all(c -> c isa Int, SymbolicUtils.MP.coefficients(p))
+    end
+    p = SymbolicUtils.to_poly!(new_maps()..., (a + 1) / 2 + b)
+    @test Set(typeof.(SymbolicUtils.MP.coefficients(p))) == Set([Int, Rational{Int}])
+    s = simplify_fractions((a^2 - 1) / (a - 1))
+    @test isequal(s, 1 + a)
+    @test unwrap_const(s.coeff) isa Int
+    @test simplify_fractions((6a + 6) / (4a + 4)) isa SymbolicUtils.BasicSymbolic
+    @test unwrap_const(simplify_fractions((6a + 6) / (4a + 4))) === 3 // 2
+end

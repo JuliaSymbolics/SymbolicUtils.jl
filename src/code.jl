@@ -1373,8 +1373,6 @@ MakeArray(elems, similarto) = MakeArray(elems, similarto, nothing)
 const CHUNKED_ARRAY_MIN_ELEMS = 64
 # Number of elements, or of chunks, handled by each call that promotes, builds or joins them.
 const ARRAY_CHUNK_SIZE = 32
-# The shapes of the chunks; a chunk is empty when all the elements are skipped zeros.
-const _CHUNK_SHAPES = Union{ntuple(k -> Val{(k - 1,)}, ARRAY_CHUNK_SIZE + 1)...}
 
 function toexpr(a::MakeArray, st)
     similarto = toexpr(a.similarto, st)
@@ -1435,16 +1433,14 @@ const _PLAIN_VALUE_HEADS = (:call, :ref, :if, :elseif, :block, :tuple, :vect, :h
 _is_plain_value(x) = true
 _is_plain_value(ex::Expr) = ex.head in _PLAIN_VALUE_HEADS && all(_is_plain_value, ex.args)
 
-# Whether every `create_array` method that the single call or the chunks could reach is defined
-# here, so that a method a package defines for the target type, shape or elements is still
-# called. Methods defined after code generation are not seen. Inside a generated function the
-# method table cannot be read, so the answer is `false`.
+# Whether every `create_array` method that the single call could reach is defined here, so that
+# a method a package defines for the target type, shape or elements is still called. Methods
+# defined after code generation are not seen. Inside a generated function the method table
+# cannot be read, so the answer is `false`.
 function _only_own_create_array(T, dims)
     call = Tuple{Type{T}, Nothing, Val{length(dims)}, Val{dims}, Vararg{Any}}
-    chunk = Tuple{Type{Array}, Type{<:_FoldableNumber}, Val{1}, _CHUNK_SHAPES,
-                  Vararg{_FoldableNumber}}
     try
-        all(sig -> all(m -> m.module === @__MODULE__, methods(create_array, sig)), (call, chunk))
+        all(m -> m.module === @__MODULE__, methods(create_array, call))
     catch err
         err isa Union{ErrorException, TypeError} || rethrow()
         false

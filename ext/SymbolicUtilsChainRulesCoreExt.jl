@@ -31,6 +31,15 @@ end
 # differentiated again.
 ChainRulesCore.@non_differentiable Code._promote_into(::Any...)
 
+function rrule(::typeof(Code._typed_chunk), ::Type{T}, values::Vararg{Any, N}) where {T, N}
+  y = Code._typed_chunk(T, values...)
+  function typed_chunk_pullback(Δ)
+    dy = unthunk(Δ)
+    (NoTangent(), NoTangent(), ntuple(i -> dy[i], Val(N))...)
+  end
+  y, typed_chunk_pullback
+end
+
 function rrule(::typeof(Code._concat_chunks), chunks::Vararg{Vector, N}) where {N}
   y = Code._concat_chunks(chunks...)
   lengths = map(length, chunks)

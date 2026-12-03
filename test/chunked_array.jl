@@ -80,18 +80,11 @@ function Code.create_array(::Type{<:Matrix{ReviewNumber}}, ::Nothing, ::Val{2}, 
     return reshape(ReviewNumber[ReviewNumber(e) for e in elems], dims)
 end
 
-# A package's number types whose `create_array` methods are defined only after code generation,
-# or for another rank.
+# A package's number type whose `create_array` methods are defined only after code generation.
 struct LateNumber <: Real
     v::Float64
 end
 const LATE_CALLS = Ref(0)
-struct CellVolume <: Real
-    v::Float64
-end
-struct OtherShape
-    v::Float64
-end
 
 # Code generated while a generated function is compiled, when the method table cannot be read.
 @generated generated_fill(::Val{n}) where {n} = toexpr(MakeArray(fill(1, n), Array))
@@ -353,6 +346,11 @@ inputs = (rand(NV), rand(Float32, NV), rand(1:5, NV), rand(ComplexF64, NV),
     end
 
     @testset "rrules of the pieces" begin
+        y, back = rrule(Code._typed_chunk, Float64, 1, 2.0f0)
+        @test same(y, [1.0, 2.0])
+        @test @inferred(back([3.0, 4.0])) == (NoTangent(), NoTangent(), 3.0, 4.0)
+        @test back(ZeroTangent()) == (NoTangent(), NoTangent(), ZeroTangent(), ZeroTangent())
+
         y, back = rrule(Code._concat_chunks, [1.0, 2.0], [3.0], [4.0, 5.0])
         @test y == [1.0, 2.0, 3.0, 4.0, 5.0]
         @test @inferred(back([1.0, 2.0, 3.0, 4.0, 5.0])) == (NoTangent(), [1.0, 2.0], [3.0], [4.0, 5.0])
@@ -398,6 +396,23 @@ inputs = (rand(NV), rand(Float32, NV), rand(1:5, NV), rand(ComplexF64, NV),
         w(i, j) = i <= 8 && j <= 8 && inband(i, j) ? weights[i, j] : 0.0
         grad = [sum(w(k, j) * (j + 1) + w(j, k) * j for j in 1:8) for k in 1:NV]
         @test @invokelatest(Zygote.gradient(u -> sum(weights .* f(u)), v))[1] == grad
+    end
+
+    @testset "dense output from same-typed values in an abstract container, $n" for n in (64, 256)
+        vars = [Sym{SymReal}(Symbol(:chunk_v, i); type = Real) for i in 1:n]
+        body(similarto) = Func([DestructuredArgs(vars, :arg), :proto], [], MakeArray(vars, similarto))
+        @test is_chunked(toexpr(body(Array)))
+        f = eval(toexpr(body(Array)))
+        ref = eval(toexpr(body(:proto)))
+        v = Vector{Real}(collect(1.0:n))
+        proto = Float64[]
+        @test same(@invokelatest(f(v, proto)), collect(1.0:n))
+        @test same(@invokelatest(ref(v, proto)), collect(1.0:n))
+
+        # At most one copy of the result more than the single call, once warmed.
+        allocations(g, x, p) = (g(x, p); @allocated g(x, p))
+        @test @invokelatest(allocations(f, v, proto)) <=
+            @invokelatest(allocations(ref, v, proto)) + n * sizeof(Float64)
     end
 
     @testset "fresh array on every call" begin
@@ -477,18 +492,6 @@ inputs = (rand(NV), rand(Float32, NV), rand(1:5, NV), rand(ComplexF64, NV),
         end
     end
 
-    @testset "a create_array method for another rank keeps chunking" begin
-        @eval function Code.create_array(::Type{<:Array}, ::Nothing, ::Val{3}, ::Val{dims}, elems::CellVolume...) where {dims}
-            reshape([e.v for e in elems], dims)
-        end
-        x = Sym{SymReal}(:chunk_p; type = Real)
-        body = MakeArray(fill(x, 8, 8), Array)
-        @test is_chunked(toexpr(body))
-        f = eval(toexpr(Func([x], [], body)))
-        @test same(@invokelatest(f(2.0)), fill(2.0, 8, 8))
-        @test Code.create_array(Array, nothing, Val(3), Val((1, 1, 2)), CellVolume(1.0), CellVolume(2.0)) == reshape([1.0, 2.0], 1, 1, 2)
-    end
-
     @testset "a one-based matrix indexed by CartesianIndex" begin
         expected = [i == j ? 3i : 0 for i in 1:8, j in 1:8]
         elems = AxesFrom{1}(expected)
@@ -498,19 +501,6 @@ inputs = (rand(NV), rand(Float32, NV), rand(1:5, NV), rand(ComplexF64, NV),
         @test is_chunked(toexpr(MakeArray(elems, Array)))
         f = chunked(elems, Array)
         @test same(@invokelatest(f(inputs[1])), expected)
-    end
-
-    @testset "a typed method for a shape that no chunk has keeps chunking" begin
-        @eval function Code.create_array(::Type{Array}, ::Type{OtherShape}, ::Val{1}, ::Val{(64,)}, elems::OtherShape...)
-            [10 * e.v for e in elems]
-        end
-        x = Sym{SymReal}(:chunk_p; type = Real)
-        body = MakeArray(fill(x, 64), Array)
-        @test is_chunked(toexpr(body))
-        f = eval(toexpr(Func([x], [], body)))
-        @test same(@invokelatest(f(2.0)), fill(2.0, 64))
-        others = fill(OtherShape(2.0), 64)
-        @test @invokelatest(Code.create_array(Array, OtherShape, Val(1), Val((64,)), others...)) == fill(20.0, 64)
     end
 
     @testset "element bindings stay in the caller's scope, $(cse ? "cse" : "no cse"), $n" for cse in (false, true), n in (63, 64)
@@ -568,12 +558,13 @@ inputs = (rand(NV), rand(Float32, NV), rand(1:5, NV), rand(ComplexF64, NV),
         @test names(m; all = true) == before
     end
 
-    @testset "a method that a chunk can reach keeps the single call" begin
+    @testset "a method for an element type, which the single call does not reach" begin
         body = MakeArray(fill(zero_lit(Float16(1)), 64), Array)
-        @test is_chunked(toexpr(body))
         @eval function Code.create_array(::Type{Array}, ::Type{Float16}, ::Val{1}, ::Val{(32,)}, elems::Float16...)
             Float16[10e for e in elems]
         end
-        @test !is_chunked(toexpr(body))
+        @test is_chunked(toexpr(body))
+        f = eval(toexpr(Func([], [], body)))
+        @test same(@invokelatest(f()), fill(Float16(1), 64))
     end
 end

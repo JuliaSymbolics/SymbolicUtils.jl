@@ -937,6 +937,26 @@ function _skip_indexed_parent_scalarize(parent::BasicSymbolic{T}, parent_shape::
     return false
 end
 
+_singleton_matmul(a, b) = mapreduce(*, +, (a,), (b,))
+
+promote_symtype(::typeof(_singleton_matmul), A::TypeT, B::TypeT) = promote_symtype(*, A, B)
+promote_symtype(::typeof(_singleton_matmul), ::Type{Bool}, ::Type{Bool}) = Int
+promote_shape(::typeof(_singleton_matmul), ::ShapeT, ::ShapeT) = ShapeVecT()
+scalarization_function(::typeof(_singleton_matmul)) = (_, x, _) -> x
+
+function _singleton_matmul_entry(left::BasicSymbolic{T}, right::BasicSymbolic{T}) where {T}
+    a, b = unwrap_const(left), unwrap_const(right)
+    if a === 1.0 && symtype(right) === Float64
+        return right
+    elseif b === 1.0 && symtype(left) === Float64
+        return left
+    elseif isconst(left) && isconst(right)
+        return Const{T}(_singleton_matmul(a, b))
+    end
+    # Scalar multiplication can drop a typed unit before the result type is known.
+    return term(_singleton_matmul, left, right; vartype = T)
+end
+
 # Expand only operations whose selected entry can be computed without scalarizing a parent array.
 function _scalarize_slice_entry(x::BasicSymbolic{T}) where {T}
     isterm(x) && operation(x) === getindex || return x
@@ -978,7 +998,7 @@ function _scalarize_slice_entry(x::BasicSymbolic{T}) where {T}
     length(lsh[2]) == length(rsh[1]) == 1 || return x
     lentry = _scalarize_slice_entry(left[idxs[1], only(lsh[2])])
     rentry = _scalarize_slice_entry(right[only(rsh[1]), idxs[2]])
-    entry = lentry * rentry
+    entry = _singleton_matmul_entry(lentry, rentry)
     return has_coeff ? first(args) * entry : entry
 end
 

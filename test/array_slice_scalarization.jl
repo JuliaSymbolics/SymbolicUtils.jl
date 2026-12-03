@@ -1,9 +1,10 @@
 using SymbolicUtils, Test
-using SymbolicUtils: scalarize, shape, Sym, SymReal, ShapeVecT
+using SymbolicUtils: IRStructure, scalarize, search_variables, shape, Sym, SymReal, ShapeVecT, unwrap_const
+using SymbolicUtils.Code: Func, fast_toexpr, toexpr
 
 @testset "Scalarizing slices expands their parent array operations" begin
     for (S, P) in ((1, 1), (1, 3), (2, 1), (2, 3))
-        @syms x[1:S, 1:1] y[1:S, 1:P]
+        @syms x[1:S, 1:1]::Float64 y[1:S, 1:P]::Float64
         replicated = x * ones(1, P)
         residual = replicated[:, 1:1] - y[:, 1:1]
         result = scalarize(residual)
@@ -19,6 +20,43 @@ using SymbolicUtils: scalarize, shape, Sym, SymReal, ShapeVecT
 end
 
 @testset "Array slice indexing" begin
+    @testset "Singleton product promotion" begin
+        @syms X[1:2, 1:1] Y[1:2, 1:3]
+        @syms X32[1:2, 1:1]::Float32 Y32[1:2, 1:3]::Float32
+        x = Float32[1; 2;;]
+        y = fill(Float32(2.0^-26), 2, 3)
+        expected = [0.9999999850988388; 1.9999999850988388;;]
+        @test isequal((x * ones(1, 3))[:, 2:2] - y[:, 2:2], expected)
+        for (left, right) in ((X, Y), (X32, Y32))
+            residual = (left * ones(1, 3))[:, 2:2] - right[:, 2:2]
+            rules = Dict(left => x, right => y)
+            for mode in (Val(false), Val(true))
+                entries = scalarize(residual, mode)
+                values = map(unwrap_const, substitute.(entries, Ref(rules); fold = Val(true)))
+                @test isequal(values, expected)
+                @test eltype(values) === Float64
+            end
+            entries = scalarize(residual)
+            @test isequal(scalarize(entries), entries)
+            f = Func([left, right], [], entries[1, 1])
+            for expr in (toexpr(f), fast_toexpr(f, IRStructure{SymReal}(), Dict{Any, Any}()))
+                @test Base.invokelatest(eval(expr), x, y) === expected[1, 1]
+            end
+        end
+
+        @syms A[1:2, 1:1]::Bool B[1:1, 1:2]::Bool
+        a = reshape([true, false], 2, 1)
+        b = reshape([true, true], 1, 2)
+        expected = Int[1; 0;;]
+        @test isequal((a * b)[:, 2:2], expected)
+        for mode in (Val(false), Val(true))
+            entries = scalarize((A * B)[:, 2:2], mode)
+            values = map(unwrap_const, substitute.(entries, Ref(Dict(A => a, B => b)); fold = Val(true)))
+            @test isequal(values, expected)
+            @test eltype(values) === Int
+        end
+    end
+
     @testset "Offset axes" begin
         @syms O[0:2, -1:2]
         expected = [O[r, c] for r in 1:2, c in 1:2]
@@ -100,16 +138,20 @@ end
 
     @testset "Small replication slices" begin
         @syms L[1:3, 0:0] R[5:5, 1:4] c
-        @test isequal(
-            scalarize((c * L * R)[2:3, 3:3]),
-            [c * L[r, 0] * R[5, 3] for r in 2:3, _ in 1:1]
-        )
+        entries = scalarize((c * L * R)[2:3, 3:3])
+        @test size(entries) == (2, 1)
+        for (i, r) in enumerate(2:3)
+            @test Set(search_variables(entries[i, 1])) == Set((c, L[r, 0], R[5, 3]))
+            rules = Dict(c => 2, L[r, 0] => 3, R[5, 3] => 4)
+            @test unwrap_const(substitute(entries[i, 1], rules; fold = Val(true))) === 24
+        end
 
         function replication_allocations(n)
             A = Sym{SymReal}(gensym(:A); type = Matrix{Real}, shape = ShapeVecT((1:n, 1:n)))
             slice = (A[:, 1:1] * ones(1, n))[2:3, 3:3]
             bytes = @allocated result = scalarize(slice)
-            @test isequal(result, [A[r, 1] for r in 2:3, _ in 1:1])
+            @test size(result) == (2, 1)
+            @test Set(search_variables(result)) == Set(A[r, 1] for r in 2:3)
             return bytes
         end
         replication_allocations(8)

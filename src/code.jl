@@ -1398,7 +1398,7 @@ _chunks_arrays(st::Union{NameState, LazyState}) =
 
 function toexpr(a::MakeArray, st)
     # Not inferred from here, so that the default path does not pay for compiling the chunked one.
-    _chunks_arrays(st) && return Base.inferencebarrier(_chunked_toexpr)(a, st)::Expr
+    _chunks_arrays(st) && return Base.invokelatest(_chunked_toexpr, a, st)::Expr
     similarto = toexpr(a.similarto, st)
     T = similarto isa Type ? similarto : :(typeof($similarto))
     ndim = ndims(a.elems)

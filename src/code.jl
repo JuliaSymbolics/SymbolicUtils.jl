@@ -1499,8 +1499,9 @@ _tuple_chunk(::Type{T}, values::Vararg{Any, N}) where {T, N} = NTuple{N, T}(valu
 
 # The array of `dims` holding the elements of `chunks` in order. This, `_tuple_chunk` and
 # `_scatter_chunks` have reverse-mode rules (ChainRulesCore extension) whose pullbacks only
-# index, so that AD of the pullbacks works too.
-function _assemble_chunks(::Type{T}, dims::Dims, chunks::Vararg{Tuple, M}) where {T, M}
+# index, so that AD of the pullbacks works too. The two that fill an array are not inlined, to
+# keep the generated function quick to compile.
+@noinline function _assemble_chunks(::Type{T}, dims::Dims, chunks::Vararg{Tuple, M}) where {T, M}
     arr = Array{T}(undef, dims)
     i = 0
     for chunk in chunks, x in chunk
@@ -1511,7 +1512,7 @@ end
 
 # An array of `dims` with the elements of `chunks` at the sorted linear `positions` and `value`
 # elsewhere.
-function _scatter_chunks(
+@noinline function _scatter_chunks(
         ::Type{T}, dims::Dims, value, positions::Vector{Int}, chunks::Vararg{Tuple, M}
     ) where {T, M}
     arr = _filled_array(T, value, positions, dims...)

@@ -1,21 +1,33 @@
 using SymbolicUtils, Test
-using SymbolicUtils: IRStructure, scalarize, search_variables, shape, Sym, SymReal, ShapeVecT, unwrap_const
+using SymbolicUtils: IRStructure, iscall, isconst, operation, scalarize, search_variables, shape,
+    Sym, SymReal, ShapeVecT, unwrap_const
 using SymbolicUtils.Code: Func, fast_toexpr, toexpr
 
 @testset "Scalarizing slices expands their parent array operations" begin
+    indexed_entries(entry) = Set(search_variables(entry; is_atomic = z -> iscall(z) && operation(z) === getindex))
     for (S, P) in ((1, 1), (1, 3), (2, 1), (2, 3))
         @syms x[1:S, 1:1]::Float64 y[1:S, 1:P]::Float64
         replicated = x * ones(1, P)
         residual = replicated[:, 1:1] - y[:, 1:1]
         result = scalarize(residual)
-        @test isequal(result, [x[s, 1] - y[s, 1] for s in 1:S, _ in 1:1])
+        @test size(result) == (S, 1)
+        for s in 1:S
+            @test indexed_entries(result[s, 1]) == Set((x[s, 1], y[s, 1]))
+        end
         @test isequal(scalarize(result), result)
         @test isequal(
             scalarize(replicated[:, 1:1], Val(true)),
             [replicated[s, 1] for s in 1:S, _ in 1:1]
         )
         product = replicated[:, 1:1] .* replicated[:, P:P]
-        @test isequal(scalarize(product), [x[s, 1]^2 for s in 1:S, _ in 1:1])
+        entries = scalarize(product)
+        values = reshape(Float64.(1:S), S, 1)
+        rules = Dict(x => values)
+        @test size(entries) == (S, 1)
+        for s in 1:S
+            @test indexed_entries(entries[s, 1]) == Set((x[s, 1],))
+            @test unwrap_const(substitute(entries[s, 1], rules; fold = Val(true))) === values[s, 1]^2
+        end
     end
 end
 
@@ -23,11 +35,12 @@ end
     @testset "Singleton product promotion" begin
         @syms X[1:2, 1:1] Y[1:2, 1:3]
         @syms X32[1:2, 1:1]::Float32 Y32[1:2, 1:3]::Float32
+        @syms X64[1:2, 1:1]::Float64 Y64[1:2, 1:3]::Float64
         x = Float32[1; 2;;]
         y = fill(Float32(2.0^-26), 2, 3)
         expected = [0.9999999850988388; 1.9999999850988388;;]
         @test isequal((x * ones(1, 3))[:, 2:2] - y[:, 2:2], expected)
-        for (left, right) in ((X, Y), (X32, Y32))
+        for (left, right) in ((X, Y), (X32, Y32), (X64, Y64))
             residual = (left * ones(1, 3))[:, 2:2] - right[:, 2:2]
             rules = Dict(left => x, right => y)
             for mode in (Val(false), Val(true))
@@ -54,6 +67,45 @@ end
             values = map(unwrap_const, substitute.(entries, Ref(Dict(A => a, B => b)); fold = Val(true)))
             @test isequal(values, expected)
             @test eltype(values) === Int
+        end
+    end
+
+    @testset "Staged singleton product folding" begin
+        @syms X[1:2, 1:1]::Float32 A[1:2, 1:1]::Bool B[1:1, 1:3]::Bool
+        for (product, rules, expected) in (
+                (X * ones(1, 3), Dict(X => Float32[2; 3;;]), 2.0),
+                (A * B, Dict(A => fill(true, 2, 1), B => fill(true, 1, 3)), 1),
+            )
+            entry = scalarize(product[:, 2:2])[1, 1]
+            @test isequal(scalarize(entry), entry)
+            @test isequal(scalarize(entry, Val(true)), entry)
+            result = scalarize(substitute(entry, rules), Val(true))
+            @test isconst(result)
+            @test unwrap_const(result) === expected
+        end
+    end
+
+    @testset "Signed zero in singleton products" begin
+        @syms X[1:2, 1:1] X64[1:2, 1:1]::Float64
+        @syms R[1:1, 1:3] M[1:2, 1:1]::Bool
+        x = [-0.0; 0.0;;]
+        r = ones(1, 3)
+        mask = reshape([false, true], 2, 1)
+        for (product, inputs, args) in (
+                (X * r, [X], (x,)),
+                (X64 * r, [X64], (x,)),
+                (M * R, [M, R], (mask, fill(-2.0, 1, 3))),
+                (M * R, [M, R], (mask, fill(-2.0 - 3.0im, 1, 3))),
+            )
+            a, b = length(args) == 1 ? (only(args), r) : args
+            expected = (a * b)[1, 2]
+            entry = scalarize(product[:, 2:2])[1, 1]
+            rules = Dict(zip(inputs, args))
+            @test isequal(unwrap_const(substitute(entry, rules; fold = Val(true))), expected)
+            f = Func(inputs, [], entry)
+            for expr in (toexpr(f), fast_toexpr(f, IRStructure{SymReal}(), Dict{Any, Any}()))
+                @test isequal(Base.invokelatest(eval(expr), args...), expected)
+            end
         end
     end
 

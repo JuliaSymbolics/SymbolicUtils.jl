@@ -937,21 +937,29 @@ function _skip_indexed_parent_scalarize(parent::BasicSymbolic{T}, parent_shape::
     return false
 end
 
-_singleton_matmul(a, b) = mapreduce(*, +, (a,), (b,))
+function _singleton_matmul(a, b)
+    product = mapreduce(*, +, (a,), (b,))
+    if product isa Union{AbstractFloat, Complex{<:AbstractFloat}}
+        # Dense accumulation starts at positive zero.
+        return zero(product) + product
+    end
+    return product
+end
 
 promote_symtype(::typeof(_singleton_matmul), A::TypeT, B::TypeT) = promote_symtype(*, A, B)
 promote_symtype(::typeof(_singleton_matmul), ::Type{Bool}, ::Type{Bool}) = Int
 promote_shape(::typeof(_singleton_matmul), ::ShapeT, ::ShapeT) = ShapeVecT()
-scalarization_function(::typeof(_singleton_matmul)) = (_, x, _) -> x
+scalarization_function(::typeof(_singleton_matmul)) = _scalarize_singleton_matmul
+
+function _scalarize_singleton_matmul(f, x::BasicSymbolic{T}, ::Val) where {T}
+    left, right = arguments(x)
+    isconst(left) && isconst(right) || return x
+    return Const{T}(f(unwrap_const(left), unwrap_const(right)))
+end
 
 function _singleton_matmul_entry(left::BasicSymbolic{T}, right::BasicSymbolic{T}) where {T}
-    a, b = unwrap_const(left), unwrap_const(right)
-    if a === 1.0 && symtype(right) === Float64
-        return right
-    elseif b === 1.0 && symtype(left) === Float64
-        return left
-    elseif isconst(left) && isconst(right)
-        return Const{T}(_singleton_matmul(a, b))
+    if isconst(left) && isconst(right)
+        return Const{T}(_singleton_matmul(unwrap_const(left), unwrap_const(right)))
     end
     # Scalar multiplication can drop a typed unit before the result type is known.
     return term(_singleton_matmul, left, right; vartype = T)

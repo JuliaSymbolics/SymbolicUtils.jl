@@ -63,6 +63,8 @@ Base.setindex!(a::AxesFrom{F, T, N}, v, i::Vararg{Int, N}) where {F, T, N} = a.d
 function Base.similar(::Type{<:Array{T}}, ax::Tuple{AxisFrom{F}, Vararg{AxisFrom{F}}}) where {T, F}
     AxesFrom{F}(Array{T}(undef, map(r -> r.n, ax)))
 end
+# For a comprehension whose element type widens.
+Base.similar(a::AxesFrom, ::Type{T}) where {T} = similar(Array{T}, axes(a))
 
 # A package's number type with `create_array` methods for its own array targets.
 struct ReviewNumber <: Real
@@ -374,6 +376,28 @@ inputs = (rand(NV), rand(Float32, NV), rand(1:5, NV), rand(ComplexF64, NV),
             f = chunked(elems, Array)
             @test same(@invokelatest(f(inputs[1])), elems)
         end
+    end
+
+    @testset "abstractly typed inputs" begin
+        # Mostly zeros, because Zygote does not finish compiling 64 elements like these.
+        inband(i, j) = abs(i - j) <= 1
+        elems = [inband(i, j) ? xs[i] * xs[j] + xs[i] : zero_lit(0) for i in 1:8, j in 1:8]
+        @test is_chunked(toexpr(MakeArray(elems, Array)))
+        ref = reference(elems, Array{Any}(undef, 0, 0))
+        f = chunked(elems, Array)
+        v = Vector{Real}(collect(1.0:NV))
+        expected = [inband(i, j) ? i * j + i : 0.0 for i in 1.0:8, j in 1.0:8]
+        @test same(@invokelatest(f(v)), expected)
+        @test same(@invokelatest(ref(v)), expected)
+
+        # Warmed, the single call allocates no less, up to the copy made to join the chunks.
+        allocations(g, x) = (g(x); @allocated g(x))
+        @test @invokelatest(allocations(f, v)) <= @invokelatest(allocations(ref, v)) + sizeof(expected)
+
+        weights = reshape(1.0:64, 8, 8)
+        w(i, j) = i <= 8 && j <= 8 && inband(i, j) ? weights[i, j] : 0.0
+        grad = [sum(w(k, j) * (j + 1) + w(j, k) * j for j in 1:8) for k in 1:NV]
+        @test @invokelatest(Zygote.gradient(u -> sum(weights .* f(u)), v))[1] == grad
     end
 
     @testset "fresh array on every call" begin

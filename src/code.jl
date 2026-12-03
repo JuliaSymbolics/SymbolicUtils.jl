@@ -1492,13 +1492,16 @@ function _scatter(values::Vector{T}, value, positions::Vector{Int}, dims::Int...
     return arr
 end
 
-# `T` promoted with the types of `xs`, or `nothing` if one of them is not foldable.
-_promote_into(::Type{T}) where {T} = T
-_promote_into(::Nothing, xs...) = nothing
-@inline function _promote_into(::Type{T}, x::_FoldableNumber, xs...) where {T}
-    _promote_into(promote_type(T, typeof(x)), xs...)
+# `T` promoted with the type of `x`, or `nothing` if either is not foldable.
+_promote_step(::Type{T}, x::_FoldableNumber) where {T} = promote_type(T, typeof(x))
+_promote_step(T, x) = nothing
+
+# `_promote_step` over `xs`. Unrolled, because recursion on `xs...` splats, and so allocates,
+# at every step when the element types are not inferred.
+@generated function _promote_into(T::Union{Type, Nothing}, xs::Vararg{Any, N}) where {N}
+    steps = [:(S = _promote_step(S, xs[$i])) for i in 1:N]
+    return :(S = T; $(steps...); S)
 end
-_promote_into(::Type{T}, x, xs...) where {T} = nothing
 
 # Invariants: the element type and values are those of `create_array`. The element type is
 # folded here only over `_FoldableNumber`s, with a run of skipped zeros counted once. Any

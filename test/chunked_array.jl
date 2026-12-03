@@ -43,23 +43,25 @@ Base.promote_rule(::Type{SourceAmount}, ::Type{Int}) = FirstAmount
 Base.promote_rule(::Type{FirstAmount}, ::Type{Int}) = FinalAmount
 Base.promote_rule(::Type{FinalAmount}, ::Type{Int}) = FinalAmount
 
-# A zero-based array, so that no package is needed for offset axes.
-struct ZeroTo <: AbstractUnitRange{Int}
+# Arrays with their own axes starting at `F`, so that no package is needed for offset or
+# custom axes.
+struct AxisFrom{F} <: AbstractUnitRange{Int}
     n::Int
 end
-Base.first(::ZeroTo) = 0
-Base.last(r::ZeroTo) = r.n - 1
-Base.axes(r::ZeroTo) = (r,)
-Base.getindex(::ZeroTo, i::Int) = i
-struct ZeroBased{T, N} <: AbstractArray{T, N}
+Base.first(::AxisFrom{F}) where {F} = F
+Base.last(r::AxisFrom{F}) where {F} = F + r.n - 1
+Base.axes(r::AxisFrom) = (r,)
+Base.getindex(::AxisFrom, i::Int) = i
+struct AxesFrom{F, T, N} <: AbstractArray{T, N}
     data::Array{T, N}
 end
-Base.size(a::ZeroBased) = size(a.data)
-Base.axes(a::ZeroBased) = map(ZeroTo, size(a.data))
-Base.getindex(a::ZeroBased{T, N}, i::Vararg{Int, N}) where {T, N} = a.data[(i .+ 1)...]
-Base.setindex!(a::ZeroBased{T, N}, v, i::Vararg{Int, N}) where {T, N} = a.data[(i .+ 1)...] = v
-function Base.similar(::Type{<:Array{T}}, ax::Tuple{ZeroTo, Vararg{ZeroTo}}) where {T}
-    ZeroBased(Array{T}(undef, map(r -> r.n, ax)))
+AxesFrom{F}(data::Array{T, N}) where {F, T, N} = AxesFrom{F, T, N}(data)
+Base.size(a::AxesFrom) = size(a.data)
+Base.axes(a::AxesFrom{F}) where {F} = map(AxisFrom{F}, size(a.data))
+Base.getindex(a::AxesFrom{F, T, N}, i::Vararg{Int, N}) where {F, T, N} = a.data[(i .+ (1 - F))...]
+Base.setindex!(a::AxesFrom{F, T, N}, v, i::Vararg{Int, N}) where {F, T, N} = a.data[(i .+ (1 - F))...] = v
+function Base.similar(::Type{<:Array{T}}, ax::Tuple{AxisFrom{F}, Vararg{AxisFrom{F}}}) where {T, F}
+    AxesFrom{F}(Array{T}(undef, map(r -> r.n, ax)))
 end
 
 # A package's number type with `create_array` methods for its own array targets.
@@ -304,7 +306,7 @@ inputs = (rand(NV), rand(Float32, NV), rand(1:5, NV), rand(ComplexF64, NV),
     end
 
     @testset "offset axes of the elements, $dims" for dims in ((64,), (8, 8))
-        elems = ZeroBased([zero_lit(i % 3) for i in reshape(1:64, dims)])
+        elems = AxesFrom{0}([zero_lit(i % 3) for i in reshape(1:64, dims)])
         f = chunked(elems, Array)
         res = @invokelatest f(inputs[1])
         @test same(res, reshape([i % 3 for i in 1:64], dims))
@@ -458,6 +460,17 @@ inputs = (rand(NV), rand(Float32, NV), rand(1:5, NV), rand(ComplexF64, NV),
         f = eval(toexpr(Func([x], [], body)))
         @test same(@invokelatest(f(2.0)), fill(2.0, 8, 8))
         @test Code.create_array(Array, nothing, Val(3), Val((1, 1, 2)), CellVolume(1.0), CellVolume(2.0)) == reshape([1.0, 2.0], 1, 1, 2)
+    end
+
+    @testset "a one-based matrix indexed by CartesianIndex" begin
+        expected = [i == j ? 3i : 0 for i in 1:8, j in 1:8]
+        elems = AxesFrom{1}(expected)
+        @test IndexStyle(elems) == IndexCartesian()
+        # A comprehension over the elements keeps their axes, and `eachindex` is Cartesian.
+        @test [e for e in elems] isa AxesFrom{1}
+        @test is_chunked(toexpr(MakeArray(elems, Array)))
+        f = chunked(elems, Array)
+        @test same(@invokelatest(f(inputs[1])), expected)
     end
 
     @testset "element bindings stay in the caller's scope, $(cse ? "cse" : "no cse"), $n" for cse in (false, true), n in (63, 64)

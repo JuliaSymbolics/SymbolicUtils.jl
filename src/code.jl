@@ -1512,10 +1512,11 @@ function _chunked_array_expr(T, elems, dims)
         zero_type = nothing
     end
     is_skipped(x) = _is_zero_literal(x) && typeof(x) === zero_type
-    nonzero = [i for i in eachindex(elems) if !is_skipped(elems[i])]
+    # Positions count in iteration order: `elems` may be indexed by `CartesianIndex`.
+    nonzero = [i for (i, x) in enumerate(elems) if !is_skipped(x)]
     eltype_var = gensym(:eltype)
     names = Dict(i => gensym(:element) for i in nonzero)
-    evaluate = [:($(names[i]) = $(elems[i])) for i in nonzero]
+    evaluate = [:($(names[i]) = $x) for (i, x) in enumerate(elems) if !is_skipped(x)]
     # Chunks of the stored elements, converted to the element type, then joined in a tree of
     # bounded fan-out. Nothing is mutated after it is created, so AD sees only pure calls.
     build = Expr[]
@@ -1537,14 +1538,14 @@ function _chunked_array_expr(T, elems, dims)
     # The elements and, as one zero each, the runs of skipped zeros between them, in order.
     zero_value = zero_type === nothing ? nothing : zero(zero_type)
     items = Any[]
-    for p in eachindex(elems)
-        if is_skipped(elems[p])
+    for (p, x) in enumerate(elems)
+        if is_skipped(x)
             (isempty(items) || items[end] !== zero_value) && push!(items, zero_value)
         else
             push!(items, names[p])
         end
     end
-    operands = [is_skipped(elems[p]) ? zero_value : names[p] for p in eachindex(elems)]
+    operands = [is_skipped(x) ? zero_value : names[p] for (p, x) in enumerate(elems)]
     folds = Expr[]
     for group in Iterators.partition(items, ARRAY_CHUNK_SIZE)
         push!(folds, :($eltype_var = $_promote_into($eltype_var, $(group...))))

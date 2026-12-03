@@ -1368,16 +1368,51 @@ MakeArray
 
 MakeArray(elems, similarto) = MakeArray(elems, similarto, nothing)
 
+"""
+Key in the `rewrites` dictionary of a `NameState` or `LazyState` that, when `true`, makes
+`toexpr` build large `MakeArray`s from chunks. **Internal and experimental**: it may change or
+be removed in any release.
+
+Chunked code compiles much faster on its first call, but a warmed call can be several times
+slower and allocate more when the element types are not inferred, so it is off by default.
+Only `Vector`s and `Matrix`es of at least 64 numbers are chunked; everything else is lowered
+as without the key. `fast_toexpr` ignores it.
+
+```julia
+st = Code.LazyState()
+st.rewrites[Code.CHUNKED_ARRAY_REWRITES_KEY] = true
+ex = toexpr(Func(args, [], MakeArray(elems, Array)), st)
+```
+"""
+const CHUNKED_ARRAY_REWRITES_KEY = :__chunked_make_array
+
 # From this size, arrays are built by `_chunked_array_expr`: the compile time of one call with
 # an argument per element grows faster than linearly in the number of arguments.
 const CHUNKED_ARRAY_MIN_ELEMS = 64
-# The most elements computed at run time, that is other than number literals, in a chunked
-# array. Above it the chunked code can be much slower to compile than the single call.
-const CHUNKED_ARRAY_MAX_RUNTIME_ELEMS = 512
-# Number of elements stored by each call that fills the array.
+# Number of elements, or of chunks, handled by each call that promotes, builds or joins them.
 const ARRAY_CHUNK_SIZE = 32
 
+_chunks_arrays(st) = false
+_chunks_arrays(st::Union{NameState, LazyState}) =
+    get(st.rewrites, CHUNKED_ARRAY_REWRITES_KEY, false)::Bool
+
 function toexpr(a::MakeArray, st)
+    _chunks_arrays(st) && return _chunked_toexpr(a, st)
+    similarto = toexpr(a.similarto, st)
+    T = similarto isa Type ? similarto : :(typeof($similarto))
+    ndim = ndims(a.elems)
+    elT = a.output_eltype
+    quote
+        $create_array($T,
+                     $elT,
+                     Val{$ndim}(),
+                     Val{$(size(a.elems))}(),
+                     $([toexpr(x, st) for x in a.elems]...),)
+    end
+end
+
+# `toexpr(a::MakeArray, st)` for a state with `CHUNKED_ARRAY_REWRITES_KEY`.
+function _chunked_toexpr(a::MakeArray, st)
     similarto = toexpr(a.similarto, st)
     T = similarto isa Type ? similarto : :(typeof($similarto))
     ndim = ndims(a.elems)
@@ -1389,7 +1424,7 @@ function toexpr(a::MakeArray, st)
     if _use_chunked_array(a, T, numeric[], elems)
         return _chunked_array_expr(T, elems, size(a.elems))
     end
-    quote
+    return quote
         $create_array(
             $T,
             $elT,
@@ -1404,8 +1439,7 @@ _is_numeric_element(x::BasicSymbolic) = symtype(x) <: Number
 _is_numeric_element(x) = x isa Number
 
 # The numbers of Base, with concrete component types. `promote_type` is closed, associative and
-# idempotent over these (tested exhaustively), so the element type of the chunked code does not
-# depend on the order in which `create_array` promotes.
+# idempotent over these (tested exhaustively), so the grouping in `create_array` cannot matter.
 const _BitIntTypes = (Int8, Int16, Int32, Int64, Int128, UInt8, UInt16, UInt32, UInt64, UInt128)
 const _IEEEFloatTypes = (Float16, Float32, Float64)
 const _IntegerTypes = (Bool, BigInt, _BitIntTypes...)
@@ -1423,7 +1457,6 @@ function _use_chunked_array(a::MakeArray, T, numeric, elems)
         all(ax -> first(ax) == 1, axes(a.elems)) &&
         numeric &&
         !any(x -> x isa Number && !(x isa _FoldableNumber), elems) &&
-        count(x -> !(x isa Number), elems) <= CHUNKED_ARRAY_MAX_RUNTIME_ELEMS &&
         all(_is_plain_value, elems) && _is_builtin_type(T) &&
         _only_own_create_array(T, size(a.elems))
 end
@@ -1491,32 +1524,40 @@ function _filled_array(::Type{T}, value, stored, dims...) where {T}
     return arr
 end
 
-# The element type that the chunked code accepts for elements computed at run time.
-const _CHUNKED_RUNTIME_ELTYPE = Float64
+# A `Vector{T}` of `values`. It specializes on `T` and on each value, so that nothing is boxed
+# again when their types are only known at run time. This, `_concat_chunks` and `_scatter` have
+# reverse-mode rules (ChainRulesCore extension) whose pullbacks only index, so that AD of the
+# pullbacks works too.
+_typed_chunk(::Type{T}, values::Vararg{Any, N}) where {T, N} = T[values...]
 
-# `all(flags)`, in one call so that the generated code does not branch on every element, which
-# makes reverse mode slow to compile.
-Base.@assume_effects :foldable _all_true(flags::Vararg{Bool, N}) where {N} = all(flags)
+# The chunks one after the other.
+_concat_chunks(chunks::Vector...) = vcat(chunks...)
 
-_undef_array(::Type{T}, dims::Dims) where {T} = Array{T}(undef, dims)
-
-# Stores `values` in `arr` at `positions[offset + 1]` onwards, and returns `arr`. The values are
-# separate arguments, not tuples or vectors, so that the array is the only allocation and the
-# generated function is quick to compile, also as a `RuntimeGeneratedFunction`. The chunked code
-# stores each position once, which lets the reverse-mode rule (ChainRulesCore extension) pass the
-# cotangent of `arr` on and only index it, so AD sees no mutation.
-@generated function _store_chunk(arr::Array, positions, offset::Int, values::Vararg{Any, N}) where {N}
-    stores = [:(arr[positions[offset + $i]] = values[$i]) for i in 1:N]
-    return Expr(:block, Expr(:meta, :noinline), stores..., :(return arr))
+# An array of `dims` with `values` at the sorted linear `positions` and `value` elsewhere.
+function _scatter(values::Vector{T}, value, positions::Vector{Int}, dims::Int...) where {T}
+    arr = _filled_array(T, value, positions, dims...)
+    for i in eachindex(values, positions)
+        arr[positions[i]] = values[i]
+    end
+    return arr
 end
 
-# Invariants: the element type and values are those of `create_array`, and calls that do not
-# take the chunked path cost what the single call costs. The chunked path is taken when every
-# element computed at run time is a `_CHUNKED_RUNTIME_ELTYPE`, so that the element type is known
-# here. The checks are compiled away when the types are inferred, and neither dispatch nor
-# allocate when they are not. Every other value gets the single `create_array` call with all the
-# operands. No local functions, for closure-free compilation, and no global names, which an
-# argument of the generated function could shadow.
+# `T` promoted with the type of `x`, or `nothing` if either is not foldable.
+_promote_step(::Type{T}, x::_FoldableNumber) where {T} = promote_type(T, typeof(x))
+_promote_step(T, x) = nothing
+
+# `_promote_step` over `xs`. Unrolled, because recursion on `xs...` splats, and so allocates,
+# at every step when the element types are not inferred.
+@generated function _promote_into(T::Union{Type, Nothing}, xs::Vararg{Any, N}) where {N}
+    steps = [:(S = _promote_step(S, xs[$i])) for i in 1:N]
+    return :(S = T; $(steps...); S)
+end
+
+# Invariants: the element type and values are those of `create_array`. The element type is
+# folded here only over `_FoldableNumber`s, with a run of skipped zeros counted once. Any
+# other runtime type gets the single `create_array` call with all the operands, which is
+# compiled away when the types are known. No local functions, for closure-free compilation, and
+# no global names, which an argument of the generated function could shadow.
 function _chunked_array_expr(T, elems, dims)
     # Only the most common type of zero literal is skipped, so one fill value suffices, and
     # only when they are at least half of the elements, so that filling is not wasted work.
@@ -1527,48 +1568,58 @@ function _chunked_array_expr(T, elems, dims)
         zero_type = nothing
     end
     is_skipped(x) = _is_zero_literal(x) && typeof(x) === zero_type
-    # Number literals are used as they are; everything else is evaluated once, into a local.
-    evaluate = Expr[]
-    runtime = Symbol[]
     # Positions count in iteration order: `elems` may be indexed by `CartesianIndex`.
-    operands = Any[]
-    for x in elems
-        if !(x isa Number)
-            name = gensym(:element)
-            push!(evaluate, :($name = $x))
-            push!(runtime, name)
-            x = name
+    nonzero = [i for (i, x) in enumerate(elems) if !is_skipped(x)]
+    eltype_var = gensym(:eltype)
+    names = Dict(i => gensym(:element) for i in nonzero)
+    evaluate = [:($(names[i]) = $x) for (i, x) in enumerate(elems) if !is_skipped(x)]
+    # Chunks of the stored elements, converted to the element type, then joined in a tree of
+    # bounded fan-out. Nothing is mutated after it is created, so AD sees only pure calls.
+    build = Expr[]
+    level = Any[]
+    for group in (isempty(nonzero) ? [Int[]] : Iterators.partition(nonzero, ARRAY_CHUNK_SIZE))
+        chunk = gensym(:chunk)
+        push!(build, :($chunk = $_typed_chunk($eltype_var, $((names[i] for i in group)...))))
+        push!(level, chunk)
+    end
+    while length(level) > 1
+        level = map(collect(Iterators.partition(level, ARRAY_CHUNK_SIZE))) do group
+            joined = gensym(:chunk)
+            push!(build, :($joined = $_concat_chunks($(group...))))
+            joined
         end
-        push!(operands, x)
     end
-    literal_types = unique(Any[typeof(x) for x in elems if x isa Number])
-    isempty(runtime) || push!(literal_types, _CHUNKED_RUNTIME_ELTYPE)
-    elT = reduce(promote_type, literal_types)
-    stored = [i for (i, x) in enumerate(operands) if !is_skipped(x)]
-    values = Any[
-        x isa Symbol ? :($typeassert($x, $_CHUNKED_RUNTIME_ELTYPE)) : x for x in operands[stored]
-    ]
-    array = gensym(:array)
-    positions = zero_type === nothing ? Base.OneTo(length(operands)) : stored
-    alloc = zero_type === nothing ? :($_undef_array($elT, $dims)) :
-        :($_filled_array($elT, $(zero(zero_type)), $stored, $(dims...)))
-    build = Expr[:($array = $alloc)]
-    for (k, group) in enumerate(Iterators.partition(values, ARRAY_CHUNK_SIZE))
-        offset = (k - 1) * ARRAY_CHUNK_SIZE
-        push!(build, :($array = $_store_chunk($array, $positions, $offset, $(group...))))
+    # The elements and, as one zero each, the runs of skipped zeros between them, in order.
+    zero_value = zero_type === nothing ? nothing : zero(zero_type)
+    items = Any[]
+    for (p, x) in enumerate(elems)
+        if is_skipped(x)
+            (isempty(items) || items[end] !== zero_value) && push!(items, zero_value)
+        else
+            push!(items, names[p])
+        end
     end
-    chunked = Expr(:block, build..., array)
-    body = if isempty(runtime)
-        chunked
-    else
-        checks = [:($isa($x, $_CHUNKED_RUNTIME_ELTYPE)) for x in runtime]
-        groups = [:($_all_true($(group...))) for group in Iterators.partition(checks, ARRAY_CHUNK_SIZE)]
-        single = :($create_array($T, $nothing, $(Val(length(dims))), $(Val(dims)), $(operands...)))
-        # The first element is checked on its own, so that arrays of another type are not
-        # scanned.
-        Expr(:if, Expr(:&&, first(checks), :($_all_true($(groups...)))), chunked, single)
+    operands = [is_skipped(x) ? zero_value : names[p] for (p, x) in enumerate(elems)]
+    folds = Expr[]
+    for group in Iterators.partition(items, ARRAY_CHUNK_SIZE)
+        push!(folds, :($eltype_var = $_promote_into($eltype_var, $(group...))))
     end
-    return Expr(:let, Expr(:block), Expr(:block, evaluate..., body))
+    values = only(level)
+    result = zero_type !== nothing ? :($_scatter($values, $zero_value, $nonzero, $(dims...))) :
+        length(dims) == 1 ? values : :($reshape($values, $(dims...)))
+    return quote
+        let
+            $(evaluate...)
+            $eltype_var = $(Union{})
+            $(folds...)
+            if $(===)($eltype_var, $nothing)
+                $create_array($T, $nothing, $(Val(length(dims))), $(Val(dims)), $(operands...))
+            else
+                $(build...)
+                $result
+            end
+        end
+    end
 end
 
 ## Array

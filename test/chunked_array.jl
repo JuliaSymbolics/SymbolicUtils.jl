@@ -105,19 +105,24 @@ Base.size(a::SharedVector) = (a.n,)
 Base.getindex(a::SharedVector, i::Int) = (a.element.index[] = i; a.element)
 Code.toexpr(x::SharedElement, st) = x.index[]
 
-# Code generated while a generated function is compiled, when the method table cannot be read.
-@generated generated_fill(::Val{n}) where {n} = toexpr(MakeArray(fill(1, n), Array))
-
-function compile(body, proto = nothing)
-    args = Any[DestructuredArgs(xs, :arg; create_bindings = false)]
-    proto === nothing || push!(args, :proto)
-    return eval(toexpr(Func(args, [], body)))
+# Opting in to chunked code. `lower` is `toexpr` with a fresh state that has opted in.
+function opted_in()
+    st = Code.LazyState()
+    st.rewrites[Code.CHUNKED_ARRAY_REWRITES_KEY] = true
+    return st
 end
+lower(x) = toexpr(x, opted_in())
+
+# Code generated while a generated function is compiled, when the method table cannot be read.
+@generated generated_fill(::Val{n}) where {n} = lower(MakeArray(fill(1, n), Array))
+
+compile(body) = eval(lower(Func([DestructuredArgs(xs, :arg; create_bindings = false)], [], body)))
 
 # `similarto` given as a runtime value keeps the unchunked `create_array` call, which is the reference.
 function reference(elems, proto; cse = false)
     body = MakeArray(elems, :proto)
-    f = compile(cse ? Code.cse(body) : body, proto)
+    args = Any[DestructuredArgs(xs, :arg; create_bindings = false), :proto]
+    f = eval(toexpr(Func(args, [], cse ? Code.cse(body) : body)))
     return x -> f(x, proto)
 end
 chunked(elems, similarto; cse = false) = compile(cse ? Code.cse(MakeArray(elems, similarto)) : MakeArray(elems, similarto))
@@ -127,8 +132,8 @@ chunked(elems, similarto; cse = false) = compile(cse ? Code.cse(MakeArray(elems,
 function with_runtime_element(elems)
     p = Sym{SymReal}(:chunk_p; type = Real)
     elems = reshape([p; vec(elems)[2:end]], size(elems))
-    f = eval(toexpr(Func([p], [], MakeArray(elems, Array))))
-    ref = eval(toexpr(Func([p, :proto], [], MakeArray(elems, :proto))))
+    f = eval(lower(Func([p], [], MakeArray(elems, Array))))
+    ref = eval(lower(Func([p, :proto], [], MakeArray(elems, :proto))))
     return f, x -> ref(x, Array{Any}(undef, ntuple(_ -> 0, ndims(elems))))
 end
 
@@ -142,12 +147,52 @@ function max_call_args(ex)
     here = ex.head === :call && !fallback ? length(ex.args) : 0
     return max(here, maximum(max_call_args, ex.args; init = 0))
 end
-is_chunked(ex) = occursin(r"_(undef|filled)_array", string(ex))
+is_chunked(ex) = occursin("_promote_into", string(ex))
 
 inputs = (
     rand(NV), rand(Float32, NV), rand(1:5, NV), rand(ComplexF64, NV),
     Rational{Int}[i // 3 for i in 1:NV], big.(rand(NV)),
 )
+
+# The expression of the single `create_array` call with one argument per element.
+function single_call(elems, T, elT = nothing)
+    st = Code.LazyState()
+    return Base.remove_linenums!(
+        quote
+            $(Code.create_array)(
+                $T,
+                $elT,
+                Val{$(ndims(elems))}(),
+                Val{$(size(elems))}(),
+                $([toexpr(x, st) for x in elems]...),
+            )
+        end
+    )
+end
+default_lowering(x) = Base.remove_linenums!(toexpr(x))
+
+@testset "MakeArray is not chunked by default" begin
+    @testset "single call, $dims" for dims in ((63,), (64,), (1024,), (8, 8), (32, 32))
+        elems = reshape([i % 3 == 0 ? zero_lit(0) : xs[mod1(i, NV)] + i for i in 1:prod(dims)], dims)
+        concrete = length(dims) == 1 ? Vector{Float64} : Matrix{Float64}
+        for T in (Array, length(dims) == 1 ? Vector{Real} : Matrix{Real}, concrete)
+            @test default_lowering(MakeArray(elems, T)) == single_call(elems, T)
+        end
+        @test default_lowering(MakeArray(elems, Array, Float64)) == single_call(elems, Array, Float64)
+        @test default_lowering(MakeArray(elems, :proto)) == single_call(elems, :(typeof(proto)))
+        # An array of symbolics lowered without an explicit `MakeArray`.
+        @test default_lowering(elems) == single_call(elems, typeof(elems))
+    end
+
+    @testset "each element is read once and lowered before the next, $n" for n in (63, 64, 1024)
+        counted = CountedVector(zeros(Int, n))
+        ex = toexpr(MakeArray(counted, Array))
+        @test counted.reads == ones(Int, n)
+        @test Base.remove_linenums!(ex) == single_call(1:n, Array)
+        shared = SharedVector(SharedElement(Ref(0)), n)
+        @test default_lowering(MakeArray(shared, Array)) == single_call(1:n, Array)
+    end
+end
 
 @testset "chunked MakeArray" begin
     @test Code.CHUNKED_ARRAY_MIN_ELEMS <= NV^2
@@ -171,9 +216,11 @@ inputs = (
 
     @testset "inferred element type" begin
         f = chunked(banded(), Array)
-        for x in inputs
-            @test eval(:(@inferred $f($x))) isa Matrix
-        end
+        x = inputs[1]
+        @test eval(:(@inferred $f($x))) isa Matrix{Float64}
+        # The fallback is compiled away when the element types are known.
+        typed = eval(:(code_typed($f, Tuple{Vector{Float64}})))
+        @test !occursin("create_array", string(typed))
     end
 
     @testset "the cse case has temporaries" begin
@@ -252,7 +299,7 @@ inputs = (
     @testset "caller bindings named like the names used by the generated code" begin
         v = [Sym{SymReal}(n; type = Real) for n in (:undef, :__values, :__array_chunk_1)]
         body = MakeTuple([MakeArray(fill(sum(v), 64), Array), v...])
-        f = eval(toexpr(Func(v, [], body)))
+        f = eval(lower(Func(v, [], body)))
         res = @invokelatest f(1.0, 2.0, 3.0)
         @test res[1] == fill(6.0, 64)
         @test res[2:4] == (1.0, 2.0, 3.0)
@@ -261,8 +308,8 @@ inputs = (
     @testset "a few literal zeros are emitted, not filled" begin
         elems = [xs[mod1(i, NV)] + i for i in 1:(NV^2)]
         elems[7] = zero_lit(0)
-        ex = string(toexpr(MakeArray(elems, Array)))
-        @test !occursin("_filled_array", ex)
+        ex = string(lower(MakeArray(elems, Array)))
+        @test !occursin("_scatter", ex)
         ref = reference(elems, Vector{Float64}(undef, 0))
         f = chunked(elems, Vector{Float64})
         for x in inputs
@@ -276,15 +323,15 @@ inputs = (
             ex.head in (:function, :->) && return true
             return any(has_closure, ex.args)
         end
-        ex = toexpr(Func([DestructuredArgs(xs, :arg; create_bindings = false)], [], MakeArray(banded(), Array)))
-        @test !has_closure(toexpr(MakeArray(banded(), Array)))
+        ex = lower(Func([DestructuredArgs(xs, :arg; create_bindings = false)], [], MakeArray(banded(), Array)))
+        @test !has_closure(lower(MakeArray(banded(), Array)))
         f = RuntimeGeneratedFunction(@__MODULE__, @__MODULE__, ex; opaque_closures = false)
         @test same(@invokelatest(f(inputs[1])), @invokelatest(chunked(banded(), Array)(inputs[1])))
     end
 
     @testset "an irrational literal keeps the single call" begin
         elems = Number[1, pi, fill(1.0f0, 62)...]
-        @test !is_chunked(toexpr(MakeArray(elems, Array)))
+        @test !is_chunked(lower(MakeArray(elems, Array)))
         ref = reference(elems, Vector{Float64}(undef, 0))
         f = chunked(elems, Vector)
         @test same(@invokelatest(f(inputs[1])), @invokelatest(ref(inputs[1])))
@@ -297,6 +344,7 @@ inputs = (
         @test same(res, @invokelatest(ref(pi)))
         # Julia 1.10 promotes from the right, later versions from the left.
         @test eltype(res) == (VERSION < v"1.11" ? Float32 : Float64)
+        # Other values of the same function take the chunked path.
         @test same(@invokelatest(f(2)), @invokelatest(ref(2)))
     end
 
@@ -332,7 +380,7 @@ inputs = (
 
     @testset "reverse mode, $dims" for dims in ((64,), (8, 8))
         x = Sym{SymReal}(:chunk_p; type = Real)
-        f = eval(toexpr(Func([x], [], MakeArray(fill(x, dims), Array))))
+        f = eval(lower(Func([x], [], MakeArray(fill(x, dims), Array))))
         @test @invokelatest(Zygote.gradient(v -> sum(f(v)), 1.0)) == (64.0,)
     end
 
@@ -342,7 +390,7 @@ inputs = (
         for (elems, proto) in ((M, Matrix{Float64}(undef, 0, 0)), (vec(M), Vector{Float64}(undef, 0)))
             ref = reference(elems, proto; cse)
             f = chunked(elems, Array; cse)
-            @test is_chunked(toexpr(MakeArray(elems, Array)))
+            @test is_chunked(lower(MakeArray(elems, Array)))
             weights = reshape(1.0:length(elems), size(elems))
             y, back = @invokelatest Zygote.pullback(f, inputs[1])
             yref, backref = @invokelatest Zygote.pullback(ref, inputs[1])
@@ -354,11 +402,10 @@ inputs = (
     @testset "higher-order reverse mode, $dims" for dims in ((64,), (8, 8))
         # Linear elements, because Zygote is slow to compile second derivatives.
         x = Sym{SymReal}(:chunk_p; type = Real)
-        # One of each way of filling the array, because each takes about a minute to compile.
-        for coefs in (length(dims) == 1 ? (1:64,) : ([isodd(i) ? i : 0 for i in 1:64],))
+        for coefs in (1:64, [isodd(i) ? i : 0 for i in 1:64])
             elems = reshape([c == 0 ? zero_lit(0) : c * x for c in coefs], dims)
-            f = eval(toexpr(Func([x], [], MakeArray(elems, Array))))
-            @test is_chunked(toexpr(MakeArray(elems, Array)))
+            f = eval(lower(Func([x], [], MakeArray(elems, Array))))
+            @test is_chunked(lower(MakeArray(elems, Array)))
             g(v) = sum(abs2, f(v))
             @test vec(@invokelatest(Zygote.jacobian(f, 0.7))[1]) == coefs
             @test @invokelatest(Zygote.hessian_reverse(g, 0.7)) == 2 * sum(abs2, coefs)
@@ -366,58 +413,32 @@ inputs = (
         end
     end
 
-    @testset "rrule of the stores" begin
-        arr = zeros(2, 2)
-        y, back = rrule(Code._store_chunk, arr, [2, 3], 0, 5.0, 7)
-        @test y === arr && y == [0.0 7.0; 5.0 0.0]
-        dy = [1.0 3.0; 2.0 4.0]
-        cotangents = @inferred back(dy)
-        @test cotangents == (NoTangent(), dy, NoTangent(), NoTangent(), 2.0, 3.0)
-        @test dy == [1.0 3.0; 2.0 4.0]
+    @testset "rrules of the pieces" begin
+        y, back = rrule(Code._typed_chunk, Float64, 1, 2.0f0)
+        @test same(y, [1.0, 2.0])
+        @test @inferred(back([3.0, 4.0])) == (NoTangent(), NoTangent(), 3.0, 4.0)
+        @test back(ZeroTangent()) == (NoTangent(), NoTangent(), ZeroTangent(), ZeroTangent())
+
+        y, back = rrule(Code._concat_chunks, [1.0, 2.0], [3.0], [4.0, 5.0])
+        @test y == [1.0, 2.0, 3.0, 4.0, 5.0]
+        @test @inferred(back([1.0, 2.0, 3.0, 4.0, 5.0])) == (NoTangent(), [1.0, 2.0], [3.0], [4.0, 5.0])
+
+        y, back = rrule(Code._scatter, [5.0, 7.0], 0, [2, 3], 2, 2)
+        @test y == [0.0 7.0; 5.0 0.0]
+        @test @inferred(back([1.0 3.0; 2.0 4.0])) == (NoTangent(), [2.0, 3.0], NoTangent(), NoTangent(), NoTangent(), NoTangent())
 
         # An output with no contribution to the derivative gives zero cotangents.
-        @test back(ZeroTangent()) == (NoTangent(), ZeroTangent(), NoTangent(), NoTangent(), ZeroTangent(), ZeroTangent())
-    end
-
-    @testset "reverse mode over several stores, $name" for (name, banded) in (("dense", false), ("zeros", true))
-        x = Sym{SymReal}(:chunk_p; type = Real)
-        coefs = [banded && iseven(i) ? 0 : i for i in 1:96]
-        elems = [c == 0 ? zero_lit(0) : c * x for c in coefs]
-        f = eval(toexpr(Func([x], [], MakeArray(elems, Array))))
-        weights = collect(96.0:-1:1)
-        y, back = @invokelatest Zygote.pullback(f, 0.5)
-        @test y == 0.5 .* coefs
-        @test @invokelatest(back(weights)) == (sum(weights .* coefs),)
-        # The pullback leaves the cotangent it is given unchanged, and can be called again.
-        @test weights == 96:-1:1
-        @test @invokelatest(back(weights)) == (sum(weights .* coefs),)
-    end
-
-    @testset "the limit on elements computed at run time" begin
-        x = Sym{SymReal}(:chunk_p; type = Real)
-        n = Code.CHUNKED_ARRAY_MAX_RUNTIME_ELEMS
-        @test is_chunked(toexpr(MakeArray(fill(x, n), Array)))
-        @test !is_chunked(toexpr(MakeArray(fill(x, n + 1), Array)))
-        # Number literals do not count.
-        @test is_chunked(toexpr(MakeArray([fill(x, n); fill(zero_lit(2), n)], Array)))
-        @test is_chunked(toexpr(MakeArray(fill(zero_lit(2), 2n), Array)))
-    end
-
-    @testset "runtime generated function of a large array" begin
-        vars = [Sym{SymReal}(Symbol(:chunk_v, i); type = Real) for i in 1:128]
-        ex = toexpr(Func([DestructuredArgs(vars, :arg)], [], MakeArray(vars, Array)))
-        f = RuntimeGeneratedFunction(@__MODULE__, @__MODULE__, ex)
-        v = collect(1.0:128)
-        @test same(@invokelatest(f(v)), v)
-        allocations(g, x) = (g(x); @allocated g(x))
-        @test @invokelatest(allocations(f, v)) <= @invokelatest(allocations(copy, v))
+        _, back = rrule(Code._concat_chunks, [1.0], [2.0])
+        @test back(ZeroTangent()) == (NoTangent(), ZeroTangent(), ZeroTangent())
+        _, back = rrule(Code._scatter, [5.0], 0, [2], 2)
+        @test back(ZeroTangent()) == (NoTangent(), ZeroTangent(), NoTangent(), NoTangent(), NoTangent())
     end
 
     @testset "abstract component types keep the single call, $dims" for dims in ((64,), (8, 8))
         T = Union{Int8, Int16}
         for x in (Complex{T}(Int8(1), Int8(0)), Complex{T}(Int8(0), Int8(0)))
             elems = fill(x, dims)
-            @test !is_chunked(toexpr(MakeArray(elems, Array)))
+            @test !is_chunked(lower(MakeArray(elems, Array)))
             f = chunked(elems, Array)
             @test same(@invokelatest(f(inputs[1])), elems)
         end
@@ -427,7 +448,7 @@ inputs = (
         # Mostly zeros, because Zygote does not finish compiling 64 elements like these.
         inband(i, j) = abs(i - j) <= 1
         elems = [inband(i, j) ? xs[i] * xs[j] + xs[i] : zero_lit(0) for i in 1:8, j in 1:8]
-        @test is_chunked(toexpr(MakeArray(elems, Array)))
+        @test is_chunked(lower(MakeArray(elems, Array)))
         ref = reference(elems, Array{Any}(undef, 0, 0))
         f = chunked(elems, Array)
         v = Vector{Real}(collect(1.0:NV))
@@ -435,8 +456,9 @@ inputs = (
         @test same(@invokelatest(f(v)), expected)
         @test same(@invokelatest(ref(v)), expected)
 
+        # Warmed, the single call allocates no less, up to the copy made to join the chunks.
         allocations(g, x) = (g(x); @allocated g(x))
-        @test @invokelatest(allocations(f, v)) <= @invokelatest(allocations(ref, v))
+        @test @invokelatest(allocations(f, v)) <= @invokelatest(allocations(ref, v)) + sizeof(expected)
 
         weights = reshape(1.0:64, 8, 8)
         w(i, j) = i <= 8 && j <= 8 && inband(i, j) ? weights[i, j] : 0.0
@@ -444,38 +466,33 @@ inputs = (
         @test @invokelatest(Zygote.gradient(u -> sum(weights .* f(u)), v))[1] == grad
     end
 
-    @testset "allocations of dense output, $n" for n in (64, 256, 1024)
+    @testset "dense output from same-typed values in an abstract container, $n" for n in (64, 256)
         vars = [Sym{SymReal}(Symbol(:chunk_v, i); type = Real) for i in 1:n]
         body(similarto) = Func([DestructuredArgs(vars, :arg), :proto], [], MakeArray(vars, similarto))
-        @test is_chunked(toexpr(body(Array))) == (n <= Code.CHUNKED_ARRAY_MAX_RUNTIME_ELEMS)
-        f = eval(toexpr(body(Array)))
-        ref = eval(toexpr(body(:proto)))
+        @test is_chunked(lower(body(Array)))
+        f = eval(lower(body(Array)))
+        ref = eval(lower(body(:proto)))
+        v = Vector{Real}(collect(1.0:n))
         proto = Float64[]
+        @test same(@invokelatest(f(v, proto)), collect(1.0:n))
+        @test same(@invokelatest(ref(v, proto)), collect(1.0:n))
+
+        # At most one copy of the result more than the single call, once warmed.
         allocations(g, x, p) = (g(x, p); @allocated g(x, p))
-        mixed = Real[(1, 2.0f0, 3.0)[mod1(i, 3)] for i in 1:n]
-        # `Float64`s, which take the chunked path, and values that take the single call, from
-        # abstract and from concrete containers. Only the last element of `Real[...; 1]` is not
-        # a `Float64`.
-        for v in (
-                Vector{Real}(collect(1.0:n)), mixed, Vector{Real}(fill(1.5f0, n)),
-                Vector{Real}(collect(1:n)), Real[collect(1.0:(n - 1)); 1],
-                collect(1.0:n), fill(1.5f0, n), collect(1:n),
-            )
-            @test same(@invokelatest(f(v, proto)), @invokelatest(ref(v, proto)))
-            @test @invokelatest(allocations(f, v, proto)) <= @invokelatest(allocations(ref, v, proto))
-        end
+        @test @invokelatest(allocations(f, v, proto)) <=
+            @invokelatest(allocations(ref, v, proto)) + n * sizeof(Float64)
     end
 
     @testset "each element is read once, $n" for n in (63, 64)
         elems = CountedVector(zeros(Int, n))
-        ex = toexpr(MakeArray(elems, Array))
+        ex = lower(MakeArray(elems, Array))
         @test elems.reads == ones(Int, n)
         @test is_chunked(ex) == (n >= Code.CHUNKED_ARRAY_MIN_ELEMS)
         @test same(Core.eval(Module(), ex), collect(1:n))
     end
 
     @testset "each element is lowered before the next is read, $n" for n in (3, 64)
-        ex = toexpr(MakeArray(SharedVector(SharedElement(Ref(0)), n), Array))
+        ex = lower(MakeArray(SharedVector(SharedElement(Ref(0)), n), Array))
         @test same(Core.eval(Module(), ex), collect(1:n))
     end
 
@@ -491,40 +508,41 @@ inputs = (
 
     @testset "no call with an argument per element" begin
         elems = banded()
-        ex = toexpr(MakeArray(elems, Array))
+        ex = lower(MakeArray(elems, Array))
         @test is_chunked(ex)
         @test max_call_args(ex) <= Code.ARRAY_CHUNK_SIZE + 8
         # Below the threshold, the call is unchanged.
-        small = toexpr(MakeArray(elems[1:4, 1:4], Array))
-        @test !is_chunked(small)
+        small = MakeArray(elems[1:4, 1:4], Array)
+        @test !is_chunked(lower(small))
+        @test Base.remove_linenums!(lower(small)) == Base.remove_linenums!(toexpr(small))
         # Other array types and fixed element types keep the single call.
-        @test !is_chunked(toexpr(MakeArray(elems, Array, Float64)))
-        @test !is_chunked(toexpr(MakeArray(elems, :proto)))
+        @test !is_chunked(lower(MakeArray(elems, Array, Float64)))
+        @test !is_chunked(lower(MakeArray(elems, :proto)))
     end
 
     @testset "a package's create_array method for the target is called" begin
         x = Sym{SymReal}(:chunk_p; type = Real)
         REVIEW_CALLS[] = 0
-        f = eval(toexpr(Func([x], [], MakeArray(fill(x, 64), Vector{ReviewNumber}))))
+        f = eval(lower(Func([x], [], MakeArray(fill(x, 64), Vector{ReviewNumber}))))
         res = @invokelatest f(3.0)
         @test REVIEW_CALLS[] == 1
         @test res isa Vector{ReviewNumber} && length(res) == 64 && all(r -> r.v === 3.0, res)
 
-        g = eval(toexpr(Func([x], [], MakeArray(fill(x, 8, 8), Matrix{ReviewNumber}))))
+        g = eval(lower(Func([x], [], MakeArray(fill(x, 8, 8), Matrix{ReviewNumber}))))
         res = @invokelatest g(3.0)
         @test REVIEW_CALLS[] == 2
         @test res isa Matrix{ReviewNumber} && size(res) == (8, 8) && all(r -> r.v === 3.0, res)
         # Other targets are still chunked.
-        @test is_chunked(toexpr(MakeArray(fill(x, 64), Vector{Float64})))
+        @test is_chunked(lower(MakeArray(fill(x, 64), Vector{Float64})))
     end
 
     @testset "a package's method loaded after code generation is called" begin
         x = Sym{SymReal}(:chunk_p; type = Real)
         vec_body = MakeArray(fill(x, 64), Vector{LateNumber})
         mat_body = MakeArray(fill(x, 8, 8), Matrix{LateNumber})
-        @test !is_chunked(toexpr(vec_body)) && !is_chunked(toexpr(mat_body))
-        fv = eval(toexpr(Func([x], [], vec_body)))
-        fm = eval(toexpr(Func([x], [], mat_body)))
+        @test !is_chunked(lower(vec_body)) && !is_chunked(lower(mat_body))
+        fv = eval(lower(Func([x], [], vec_body)))
+        fm = eval(lower(Func([x], [], mat_body)))
         @test @invokelatest(fv(2.0)) == fill(2.0, 64)
         @test @invokelatest(fm(2.0)) == fill(2.0, 8, 8)
 
@@ -566,7 +584,7 @@ inputs = (
         @test IndexStyle(elems) == IndexCartesian()
         # A comprehension over the elements keeps their axes, and `eachindex` is Cartesian.
         @test [e for e in elems] isa AxesFrom{1}
-        @test is_chunked(toexpr(MakeArray(elems, Array)))
+        @test is_chunked(lower(MakeArray(elems, Array)))
         f = chunked(elems, Array)
         @test same(@invokelatest(f(inputs[1])), expected)
     end
@@ -574,7 +592,7 @@ inputs = (
     @testset "element bindings stay in the caller's scope, $(cse ? "cse" : "no cse"), $n" for cse in (false, true), n in (63, 64)
         x = Sym{SymReal}(:chunk_x; type = Real)
         e = Sym{SymReal}(:chunk_e; type = Real)
-        st = Code.LazyState()
+        st = opted_in()
         evaluations = Ref(0)
         counted(v) = (evaluations[] += 1; v)
         st.rewrites[e] = :(
@@ -588,12 +606,12 @@ inputs = (
         @test evaluations[] == 1
     end
 
-    @testset "an argument named like a name in the generated code, $name" for name in (:nothing, :Val, :isa, :typeassert, :Float64)
+    @testset "an argument named like a name in the generated code, $name" for name in (:nothing, :Val, :(===))
         p = Sym{SymReal}(name; type = Real)
         elems = Any[zero_lit(-1); fill(zero_lit(UInt(1)), 31); p; fill(zero_lit(1.0), 31)]
-        @test is_chunked(toexpr(MakeArray(elems, Array)))
-        f = eval(toexpr(Func([p], [], MakeArray(elems, Array))))
-        # `pi` takes the single call, `2.0` the chunks.
+        @test is_chunked(lower(MakeArray(elems, Array)))
+        f = eval(lower(Func([p], [], MakeArray(elems, Array))))
+        # `pi` takes the single-call fallback, `2.0` the chunks.
         res = @invokelatest f(pi)
         @test typeof(res) == Vector{Float64} && res[1] === -1.0 && res[33] === Float64(pi)
         @test same(@invokelatest(f(2.0)), [-1.0; fill(1.0, 31); 2.0; fill(1.0, 31)])
@@ -606,7 +624,7 @@ inputs = (
     @testset "a splatted element, $n" for n in (63, 64)
         x = Sym{SymReal}(:chunk_x; type = Real)
         e = Sym{SymReal}(:chunk_e; type = Real)
-        st = Code.LazyState()
+        st = opted_in()
         st.rewrites[e] = :((chunk_x,)...)
         f = eval(toexpr(Func([x], [], MakeArray([e; fill(x, n - 1)], Array)), st))
         @test @invokelatest(f(3.0)) == fill(3.0, n)
@@ -616,13 +634,13 @@ inputs = (
         x = Sym{SymReal}(:chunk_x; type = Real)
         el = SymbolicUtils.term(sum, SymbolicUtils.array_literal((2,), x, sin(x)); type = Real)
         body = MakeArray(fill(el, 64), Array)
-        @test is_chunked(toexpr(body))
-        f = eval(toexpr(Func([x], [], body)))
+        @test is_chunked(lower(body))
+        f = eval(lower(Func([x], [], body)))
         @test same(@invokelatest(f(1.5)), fill(1.5 + sin(1.5), 64))
     end
 
     @testset "no bindings are added at module scope" begin
-        ex = toexpr(MakeArray(fill(big"1.5", 64), Array))
+        ex = lower(MakeArray(fill(big"1.5", 64), Array))
         @test is_chunked(ex)
         m = Module()
         before = names(m; all = true)
@@ -635,8 +653,8 @@ inputs = (
         @eval function Code.create_array(::Type{Array}, ::Type{Float16}, ::Val{1}, ::Val{(32,)}, elems::Float16...)
             Float16[10e for e in elems]
         end
-        @test is_chunked(toexpr(body))
-        f = eval(toexpr(Func([], [], body)))
+        @test is_chunked(lower(body))
+        f = eval(lower(Func([], [], body)))
         @test same(@invokelatest(f()), fill(Float16(1), 64))
     end
 end

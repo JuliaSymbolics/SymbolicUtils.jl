@@ -27,24 +27,42 @@ function rrule(::typeof(Code.create_array), A::Type{<:AbstractArray}, T, u::Val{
   y, create_array_pullback
 end
 
-# The pieces of chunked `MakeArray` code.
-ChainRulesCore.@non_differentiable Code._all_true(::Any...)
-ChainRulesCore.@non_differentiable Code._undef_array(::Any...)
-ChainRulesCore.@non_differentiable Code._filled_array(::Any...)
-
-# Each position is stored once, so the cotangent of `arr` is passed on unchanged: the stores
-# that built `arr` read it at other positions only. The pullback only indexes, so it can be
+# The pieces of chunked `MakeArray` code. The pullbacks only index, so they can be
 # differentiated again.
-function rrule(
-        ::typeof(Code._store_chunk), arr::Array, positions, offset::Int, values::Vararg{Any, N}
-    ) where {N}
-    y = Code._store_chunk(arr, positions, offset, values...)
-    function store_chunk_pullback(Δ)
+ChainRulesCore.@non_differentiable Code._promote_into(::Any...)
+
+function rrule(::typeof(Code._typed_chunk), ::Type{T}, values::Vararg{Any, N}) where {T, N}
+    y = Code._typed_chunk(T, values...)
+    function typed_chunk_pullback(Δ)
         dy = unthunk(Δ)
-        dvalues = ntuple(i -> dy isa AbstractZero ? dy : dy[positions[offset + i]], Val(N))
-        return (NoTangent(), dy, NoTangent(), NoTangent(), dvalues...)
+        return (NoTangent(), NoTangent(), ntuple(i -> dy[i], Val(N))...)
     end
-    return y, store_chunk_pullback
+    return y, typed_chunk_pullback
+end
+
+function rrule(::typeof(Code._concat_chunks), chunks::Vararg{Vector, N}) where {N}
+    y = Code._concat_chunks(chunks...)
+    lengths = map(length, chunks)
+    stops = cumsum(collect(lengths))
+    function concat_chunks_pullback(Δ)
+        dy = unthunk(Δ)
+        dy isa AbstractZero && return (NoTangent(), ntuple(_ -> dy, Val(N))...)
+        return (NoTangent(), ntuple(i -> dy[(stops[i] - lengths[i] + 1):stops[i]], Val(N))...)
+    end
+    return y, concat_chunks_pullback
+end
+
+function rrule(
+        ::typeof(Code._scatter), values::Vector, value, positions::Vector{Int},
+        dims::Vararg{Int, D}
+    ) where {D}
+    y = Code._scatter(values, value, positions, dims...)
+    function scatter_pullback(Δ)
+        dy = unthunk(Δ)
+        dvalues = dy isa AbstractZero ? dy : dy[positions]
+        return (NoTangent(), dvalues, NoTangent(), NoTangent(), ntuple(_ -> NoTangent(), Val(D))...)
+    end
+    return y, scatter_pullback
 end
 
 function rrule(::typeof(SymbolicUtils.array_literal), sz::NTuple{D, Int}, elems::Vararg{Any, N}) where {D, N}

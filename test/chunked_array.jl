@@ -76,11 +76,15 @@ function Code.create_array(::Type{<:Matrix{ReviewNumber}}, ::Nothing, ::Val{2}, 
     return reshape(ReviewNumber[ReviewNumber(e) for e in elems], dims)
 end
 
-# A package's number type whose `create_array` methods are defined only after code generation.
+# A package's number types whose `create_array` methods are defined only after code generation,
+# or for another rank.
 struct LateNumber <: Real
     v::Float64
 end
 const LATE_CALLS = Ref(0)
+struct CellVolume <: Real
+    v::Float64
+end
 
 function compile(body, proto = nothing)
     args = Any[DestructuredArgs(xs, :arg; create_bindings = false)]
@@ -439,6 +443,18 @@ inputs = (rand(NV), rand(Float32, NV), rand(1:5, NV), rand(ComplexF64, NV),
                   Vector{Union{Float64, LateNumber}}, Vector{<:LateNumber}, Array{T} where {T <: LateNumber})
             @test !Code._is_builtin_type(T)
         end
+    end
+
+    @testset "a create_array method for another rank keeps chunking" begin
+        @eval function Code.create_array(::Type{<:Array}, ::Nothing, ::Val{3}, ::Val{dims}, elems::CellVolume...) where {dims}
+            reshape([e.v for e in elems], dims)
+        end
+        x = Sym{SymReal}(:chunk_p; type = Real)
+        body = MakeArray(fill(x, 8, 8), Array)
+        @test is_chunked(toexpr(body))
+        f = eval(toexpr(Func([x], [], body)))
+        @test same(@invokelatest(f(2.0)), fill(2.0, 8, 8))
+        @test Code.create_array(Array, nothing, Val(3), Val((1, 1, 2)), CellVolume(1.0), CellVolume(2.0)) == reshape([1.0, 2.0], 1, 1, 2)
     end
 
     @testset "element bindings stay in the caller's scope, $(cse ? "cse" : "no cse"), $n" for cse in (false, true), n in (63, 64)

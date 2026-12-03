@@ -1413,7 +1413,7 @@ function _use_chunked_array(a::MakeArray, T, elems)
         all(_is_numeric_element, a.elems) &&
         !any(x -> x isa Number && !(x isa _FoldableNumber), elems) &&
         all(_is_plain_value, elems) && _is_builtin_type(T) &&
-        _only_own_create_array(T)
+        _only_own_create_array(T, size(a.elems))
 end
 
 # Whether `T` and every type in its parameters are defined in Base or Core. Only a package that
@@ -1436,9 +1436,10 @@ _is_plain_value(ex::Expr) = ex.head in _PLAIN_VALUE_HEADS && all(_is_plain_value
 # Whether every `create_array` method that the single call or the chunks could reach is defined
 # here, so that a method a package defines for the target type, shape or elements is still
 # called. Methods defined after code generation are not seen.
-function _only_own_create_array(T)
-    sig = Tuple{Union{Type{T}, Type{Array}}, Any, Val, Val, Vararg{Any}}
-    all(m -> m.module === @__MODULE__, methods(create_array, sig))
+function _only_own_create_array(T, dims)
+    call = Tuple{Type{T}, Nothing, Val{length(dims)}, Val{dims}, Vararg{Any}}
+    chunk = Tuple{Type{Array}, Type, Val{1}, Val, Vararg{Any}}
+    all(sig -> all(m -> m.module === @__MODULE__, methods(create_array, sig)), (call, chunk))
 end
 
 # Literals that are skipped when they are zero: the numbers of Base whose value is determined

@@ -366,6 +366,30 @@ end
     @test unwrap_const(substitute(expand((big(1) / 3 * a + b)^2), Dict(a => 3, b => 0))) isa BigFloat
 end
 
+@testset "expand and simplify_fractions keep exact coefficients of any width (#1195)" begin
+    @syms a b
+    at(e, va, vb) = unwrap_const(substitute(e, Dict(a => va, b => vb)))
+    coeffs = (
+        Int8(-100), UInt16(60000), Int64(10)^12, Int128(10)^19, UInt64(10)^19,
+        binomial(Int128(67), 33), Int128(1) // Int128(10)^19, Int128(10)^19 // 3,
+        complex(Int128(10)^19, Int128(2)), 3 // 7 + 2im,
+    )
+    for c in coeffs
+        @test at(expand(c * a + b), 1, 0) == c
+        @test at(expand((c * a + b)^2), 1, 1) == (big(c) + 1)^2
+        # `simplify_fractions` takes the gcd of complex polynomials in floating point
+        c isa Complex || @test unwrap_const(simplify_fractions((c * a + c) / (a + 1))) == c
+    end
+    # explicit `BigInt` coefficients are not narrowed to `Int`
+    @test at(expand(big(7) * a + b), 0.1f0, 0) == big(7) * BigFloat(0.1f0)
+    @test at(expand((big(10)^10 + 1) * a + 17), 10^10, 0) == big(10)^20 + big(10)^10 + 17
+    # also when `(b + 1)^70` makes `expand` retry with widened coefficients
+    @test at(expand(big(10)^10 * a + (b + 1)^70), 10^10, 0) == big(10)^20 + 1
+    # sums built with `term` carry implicit unit coefficients
+    @test at(expand(term(+, a, b)^70), big(1), big(1)) == big(2)^70
+    @test at(expand(term(+, term(^, a, 2), term(^, b, 2))^70), big(1), big(1)) == big(2)^70
+end
+
 @testset "to_poly! keeps raw coefficient types; simplify_fractions keeps Int coefficients (#1195)" begin
     @syms a b
     pt = SymbolicUtils.PolyVarT

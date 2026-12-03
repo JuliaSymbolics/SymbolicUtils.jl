@@ -1507,11 +1507,11 @@ end
 # and anything else (scalars, variables, other arrays) as usual.
 function element_arg_expr(cs::CodegenState{T}, idx::Integer) where {T}
     sym = cs.ir[idx]
-    is_materialized(cs, sym, idx) && return cs(sym)
+    (is_materialized(cs, sym, idx) || has_symbolic_rewrite(cs, sym)) && return cs(sym)
     parts = element_parts(cs, idx)
     parts === nothing || return element_broadcast_expr(cs, idx, parts)
     lit = static_literal_expr(cs, idx)
-    lit === nothing || return declare!(cs, get_misc_identifier(cs), lit)
+    lit === nothing || return lit
     return cs(sym)
 end
 
@@ -1532,16 +1532,55 @@ function element_broadcast_expr(cs::CodegenState{T}, idx::Integer, parts::Fusabl
     return ex
 end
 
+@inline element_at(a, I::Vararg{Integer}) = a[I...]
+
 """
     element_at(bc::Broadcasted, I...)
 
 The element of the lazy broadcast `bc` at the indices `I`, computed alone: the same value as
 `materialize(bc)[I...]`, bit for bit, without materializing `bc`.
 """
-@inline element_at(bc::Base.Broadcast.Broadcasted, I::Vararg{Integer}) = Base.Broadcast.instantiate(bc)[CartesianIndex(I)]
+@inline element_at(bc::Base.Broadcast.Broadcasted, I::Vararg{Integer}) = Base.Broadcast.instantiate(bc)[CartesianIndex(map(Base.to_index, I))]
 
 # Small operands used only by a scalar result can stay on the stack. Products use
-# ordinary Julia arithmetic and may differ from eager array products in the last bit.
+# ordinary Julia arithmetic. Reduction order differs from eager (possibly BLAS)
+# array arithmetic for any float type; results agree to rounding on the scale of
+# the summands, and cancellation can make the relative difference of the result large.
+# Validate the entire operand tree before asking codegen to emit any dependencies.
+function accepts_static_operand(cs, idx)
+    sym = cs.ir[idx]
+    has_symbolic_rewrite(cs, sym) && return false
+    sh = shape(sym)
+    sh isa ShapeVecT || return false
+    (1 <= length(sh) <= 2 && 0 < prod(length, sh) <= STATIC_ARRAY_LIMIT &&
+        all(ax -> first(ax) == 1, sh)) || return false
+    (is_materialized(cs, sym, idx) || !iscall(sym)) && return true
+    length(sh) == 1 && element_parts(cs, idx) !== nothing && return true
+    if operation(sym) === SymbolicUtils.array_literal
+        ns = Graphs.outneighbors(cs.ir.dependency_graph, idx)
+        isempty(ns) && return false
+        sz = unwrap_const(cs.ir[first(ns)])
+        return sz isa Tuple && all(x -> x isa Int, sz) &&
+            0 < length(ns) - 1 <= STATIC_ARRAY_LIMIT && length(ns) - 1 == prod(sz)
+    end
+    return accepts_static_matvec(cs, idx)
+end
+
+function accepts_static_matvec(cs, idx)
+    sym = cs.ir[idx]
+    has_symbolic_rewrite(cs, sym) && return false
+    @match sym begin
+        BSImpl.Term(; f) && if f === (*) end => nothing
+        _ => return false
+    end
+    args = addmul_arg_idxs(cs, sym, idx)
+    length(args) == 2 || return false
+    Ash, xsh = shape(cs.ir[args[1]]), shape(cs.ir[args[2]])
+    (Ash isa ShapeVecT && xsh isa ShapeVecT && length(Ash) == 2 &&
+        length(xsh) == 1 && length(Ash[2]) == length(xsh[1])) || return false
+    return all(i -> accepts_static_operand(cs, i), args)
+end
+
 function static_operand_expr(cs::CodegenState{T}, idx::Integer) where {T}
     sym = cs.ir[idx]
     sh = shape(sym)
@@ -1564,8 +1603,23 @@ end
 @inline function broadcast_sarray(bc::Base.Broadcast.Broadcasted, ::Val{N}) where {N}
     bci = Base.Broadcast.instantiate(bc)
     axes(bci) == (Base.OneTo(N),) || throw(DimensionMismatch(LazyString("broadcast of axes ", axes(bci), ", expected length ", N)))
-    return SArray{Tuple{N}}(ntuple(i -> @inbounds(bci[i]), Val(N)))
+    # Match broadcast materialization's element type, rather than promoting values
+    # (which can convert a negative signed integer to UInt and throw).
+    T = Base.Broadcast.combine_eltypes(bci.f, bci.args)
+    if !isconcretetype(T)
+        return Base.materialize(bci)
+    end
+    return SArray{Tuple{N}, T}(ntuple(i -> @inbounds(bci[i]), Val(N)))
 end
+
+@inline broadcast_sarray(a::AbstractArray, ::Val{N}) where {N} = SArray{Tuple{N}, eltype(a)}(a)
+
+# Graph-based fast paths cannot inspect replacement symbolic trees. Let ordinary
+# codegen follow those rewrites, including replacements of nested operands.
+has_symbolic_rewrite(cs::CodegenState{T}, sym) where {T} =
+    get(cs.rewrites, sym, nothing) isa BasicSymbolic{T}
+
+fast_elements_enabled(cs) = get(cs.rewrites, INDEX_ELEMENTS_KEY, true)::Bool
 
 function dot_operand_expr(cs::CodegenState{T}, i::Integer) where {T}
     sym = cs.ir[i]
@@ -1578,7 +1632,7 @@ function dot_operand_expr(cs::CodegenState{T}, i::Integer) where {T}
 end
 
 function static_dot_expr(cs::CodegenState{T}, idx::Integer) where {T}
-    get(cs.rewrites, INDEX_ELEMENTS_KEY, true)::Bool || return nothing
+    fast_elements_enabled(cs) || return nothing
     nbors = Graphs.outneighbors(cs.ir.dependency_graph, idx)
     length(nbors) == 2 || return nothing
     # `dot` of arrays that already exist does not allocate; keep its eager result.
@@ -1586,6 +1640,13 @@ function static_dot_expr(cs::CodegenState{T}, idx::Integer) where {T}
     shapes = map(i -> shape(cs.ir[i]), nbors)
     if all(sh -> sh isa ShapeVecT && !isempty(sh), shapes)
         (all(sh -> length(sh) == 1, shapes) && length(shapes[1][1]) == length(shapes[2][1])) || return nothing
+    end
+    for i in nbors
+        sym = cs.ir[i]
+        has_symbolic_rewrite(cs, sym) && return nothing
+        (is_materialized(cs, sym, i) || !iscall(sym)) && continue
+        sh = shape(sym)
+        (sh isa ShapeVecT && length(sh) == 1 && accepts_static_operand(cs, i)) || return nothing
     end
     x = dot_operand_expr(cs, nbors[1])
     x === nothing && return nothing
@@ -1596,7 +1657,14 @@ function static_dot_expr(cs::CodegenState{T}, idx::Integer) where {T}
     return Expr(:call, LinearAlgebra.dot, xs, ys)
 end
 
+@inline function static_matvec(A::AbstractMatrix{TA}, x::AbstractVector{Tx}) where {TA, Tx}
+    ok = isconcretetype(TA) && isconcretetype(Tx) &&
+        !(TA <: Integer && Tx <: Integer && TA !== Tx)
+    return ok ? A * x : Array(A) * Array(x)
+end
+
 function static_matvec_expr(cs::CodegenState{T}, idx::Integer) where {T}
+    accepts_static_matvec(cs, idx) || return nothing
     sym = cs.ir[idx]
     @match sym begin
         BSImpl.Term(; f) && if f === (*) end => nothing
@@ -1611,9 +1679,7 @@ function static_matvec_expr(cs::CodegenState{T}, idx::Integer) where {T}
     Asz = A[2]::Union{Tuple{Int}, NTuple{2, Int}}
     xsz = x[2]::Union{Tuple{Int}, NTuple{2, Int}}
     (length(Asz) == 2 && length(xsz) == 1 && Asz[2] == xsz[1]) || return nothing
-    As = declare!(cs, get_misc_identifier(cs), A[1])
-    xs = declare!(cs, get_misc_identifier(cs), x[1])
-    return Expr(:call, *, As, xs)
+    return Expr(:call, static_matvec, A[1], x[1])
 end
 
 """
@@ -1622,14 +1688,17 @@ end
 For `A[I...]` with arguments at `args_idxs`, one integer index per dimension and `A` not yet
 materialized, the expression of that element alone, or `nothing` to index `A` as usual. An
 elementwise `A` (see [`element_parts`](@ref)) gives the eager result exactly; a small
-`array_literal` or matrix-vector product is built as an `SArray`, and a product may differ
-from the eager one in the last bit. Disabled by setting [`INDEX_ELEMENTS_KEY`](@ref) to `false`.
+`array_literal` or matrix-vector product can use an `SArray`. Reduction order differs
+from eager (possibly BLAS) array arithmetic for any float type; results agree to rounding
+on the scale of the summands, and cancellation can make the relative difference of the
+result large. Disabled by setting [`INDEX_ELEMENTS_KEY`](@ref) to `false`.
 """
 function indexed_element_expr(cs::CodegenState{T}, args_idxs) where {T}
-    get(cs.rewrites, INDEX_ELEMENTS_KEY, true)::Bool || return nothing
+    fast_elements_enabled(cs) || return nothing
     length(args_idxs) >= 2 || return nothing
     arr_idx = first(args_idxs)
     arr = cs.ir[arr_idx]
+    has_symbolic_rewrite(cs, arr) && return nothing
     iscall(arr) || return nothing
     is_materialized(cs, arr, arr_idx) && return nothing
     sh = shape(arr)

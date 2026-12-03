@@ -76,3 +76,79 @@ end
     yv, Bv, wv, av = [0.1, 0.2, 0.3], reshape(collect(1.0:18.0), 3, 6), collect(0.1:0.1:0.6), 0.7
     @test Base.invokelatest(f, yv, Bv, wv, av) ≈ dot(av * yv, Bv * wv)
 end
+
+@testset "fast path operand safety" begin
+    @syms A[1:3, 1:3] B[1:3, 1:6] x[1:3] y[1:3] w[1:6] a
+    Av, xv, yv = reshape(collect(1.0:9.0), 3, 3), [1., 2., 3.], [4., 5., 6.]
+    for expr in ((A*x)[2], dot(x, a*y), dot(A*x, y))
+        vals = []
+        for enabled in (true, false)
+            ex = Code.fast_toexpr(expr, Dict{Any, Any}(x => y, Code.INDEX_ELEMENTS_KEY => enabled))
+            f = eval(:((A, x, y, a) -> $ex))
+            push!(vals, Base.invokelatest(f, Av, xv, yv, 2.))
+        end
+        @test vals[1] == vals[2]
+    end
+    for input in (1:3, Real[UInt(2), -1, UInt(3)]), expr in ((2 .* x)[2], dot(2 .* x, y))
+        vals = []
+        for enabled in (true, false)
+            ex = Code.fast_toexpr(expr, Dict{Any, Any}(Code.INDEX_ELEMENTS_KEY => enabled))
+            f = eval(:((x, y) -> $ex))
+            push!(vals, Base.invokelatest(f, input, yv))
+        end
+        @test vals[1] == vals[2]
+    end
+    ex = Code.fast_toexpr(dot(A*x, B*w), Dict{Any, Any}())
+    @test !has_call(ex, Code.broadcast_sarray)
+    @test !occursin("SArray", string(ex))
+    @test_throws InexactError Code.SArray{Tuple{3}}((UInt(2), -1, UInt(3)))
+    bc = Base.Broadcast.broadcasted(identity, Real[UInt(2), -1, UInt(3)])
+    @test collect(Code.broadcast_sarray(bc, Val(3))) == collect(Base.materialize(bc))
+    @test eltype(Code.broadcast_sarray(bc, Val(3))) == eltype(Base.materialize(bc))
+    bool_index = SymbolicUtils.Term{SymReal}(getindex, [2 .* x, SymbolicUtils.Const{SymReal}(true)]; type = Real)
+    bool_f = eval(:(x -> $(Code.fast_toexpr(bool_index, Dict{Any, Any}()))))
+    @test_throws ArgumentError Base.invokelatest(bool_f, xv)
+end
+
+@testset "local rewrites and runtime operand types" begin
+    @syms A[1:3, 1:3] x[1:3] y[1:3] a b c i::Integer
+    xv, yv = [0.1, 0.2, 0.3], [1., 2., 3.]
+    allocated = (f, args...) -> @allocated f(args...)
+    ex = Code.fast_toexpr((a*x)[i], Dict{Any, Any}(b => c))
+    f = eval(:((x, a, i) -> $ex))
+    @test Base.invokelatest(f, xv, 2., Int32(2)) == 0.4
+    Base.invokelatest(allocated, f, xv, 2., Int32(2))
+    @test Base.invokelatest(allocated, f, xv, 2., Int32(2)) == 0
+    fixed = eval(:((x, a) -> $(Code.fast_toexpr((a*x)[2], Dict{Any, Any}(b => c)))))
+    Base.invokelatest(allocated, fixed, xv, 2.)
+    @test Base.invokelatest(allocated, fixed, xv, 2.) == 0
+    for expr in ((A*x)[2], dot(A*x, y))
+        f = eval(:((A, x, y) -> $(Code.fast_toexpr(expr, Dict{Any, Any}()))))
+        eager = eval(:((A, x, y) -> $(Code.fast_toexpr(expr, Dict{Any, Any}(Code.INDEX_ELEMENTS_KEY => false)))))
+        for input in (Integer[UInt(2), -1, UInt(3)], [UInt(2), UInt(1), UInt(3)])
+            @test Base.invokelatest(f, Matrix{Int}(I, 3, 3), input, yv) ==
+                Base.invokelatest(eager, Matrix{Int}(I, 3, 3), input, yv)
+        end
+        for matrix in (Matrix{Float64}(I, 3, 3), Matrix{Int}(I, 3, 3))
+            Base.invokelatest(allocated, f, matrix, xv, yv)
+            @test Base.invokelatest(allocated, f, matrix, xv, yv) == 0
+        end
+    end
+end
+
+@testset "codegen with many symbolic bindings" begin
+    function binding_case(n)
+        vars = [SymbolicUtils.Sym{SymReal}(Symbol(:binding_, k); type=Real) for k in 1:n]
+        @syms y[1:n]
+        # Index each output to exercise the fast path's rewrite checks.
+        Func([DestructuredArgs(vars, :state, create_bindings = false), y], [],
+            MakeArray([sin(v) * y[k] for (k, v) in enumerate(vars)], Array))
+    end
+    small, large = binding_case(2000), binding_case(8000)
+    generate(f) = Code.fast_toexpr(f, IRStructure{SymReal}(), Dict{Any, Any}())
+    generate(small); generate(large)
+    elapsed(f) = minimum((GC.gc(); @elapsed generate(f)) for _ in 1:3)
+    # Four times as many nodes should not incur quadratic rewrite scanning.
+    small_time, large_time = elapsed(small), elapsed(large)
+    @test large_time < 6 * small_time
+end

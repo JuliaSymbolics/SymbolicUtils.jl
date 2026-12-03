@@ -1730,6 +1730,10 @@ end
 Key in `CodegenState.rewrites` that controls whether numeric constants among the
 single-element regions of an `ArrayMaker` are written from tables instead of like the
 other values (default `true`). See `emit_scalar_writes!`.
+
+The constants are written before the other values. Distinct indices of the output must
+refer to distinct storage locations: if indices share storage, as in a view with a repeated
+index, which value is left there is unspecified.
 """
 const SCALAR_WRITE_TABLES_KEY = :scalar_write_tables
 

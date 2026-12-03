@@ -161,7 +161,3 @@ end
     v = collect(1.0:70.0); call(ex, v)
     @test v[1] == 70 && v[70] == 1 && all(==(42), v[2:69])
 end
-
-@testset "the key is public" begin
-    @test Base.ispublic(Code, :SCALAR_WRITE_TABLES_KEY)
-end

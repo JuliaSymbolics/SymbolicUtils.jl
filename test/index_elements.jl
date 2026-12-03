@@ -304,26 +304,30 @@ end
 end
 
 @testset "shared element subexpressions" begin
-    @syms x[1:3]
+    @syms x[1:3] y[1:3]
     function shared(d)
         z = x
         for _ in 1:d
-            z = sin.(z) .+ cos.(z)
+            # Undotted addition keeps indexing on the element codegen path.
+            z = sin.(z) + cos.(z)
         end
-        return z[2]
+        return z
     end
     ast_size(ex) = ex isa Expr ? 1 + sum(ast_size, ex.args; init = 0) : 1
-    sizes = Int[]
-    for d in (4, 8)
-        expr = shared(d)
-        ex = Code.fast_toexpr(expr, Dict{Any, Any}())
-        push!(sizes, ast_size(ex))
-        f = eval(:(x -> $ex))
-        eager = eval(:(x -> $(Code.fast_toexpr(expr, Dict{Any, Any}(Code.INDEX_ELEMENTS_KEY => false)))))
-        @test Base.invokelatest(f, [0.1, 0.2, 0.3]) ≈ Base.invokelatest(eager, [0.1, 0.2, 0.3])
+    for root in (z -> z[2], z -> dot(z, y))
+        sizes = Int[]
+        for d in (4, 8)
+            expr = root(shared(d))
+            ex = Code.fast_toexpr(expr, Dict{Any, Any}())
+            @test has_call(ex, Code.element_at) || has_call(ex, Code.broadcast_sarray)
+            push!(sizes, ast_size(ex))
+            f = eval(:((x, y) -> $ex))
+            eager = eval(:((x, y) -> $(Code.fast_toexpr(expr, Dict{Any, Any}(Code.INDEX_ELEMENTS_KEY => false)))))
+            @test Base.invokelatest(f, [0.1, 0.2, 0.3], ones(3)) ≈ Base.invokelatest(eager, [0.1, 0.2, 0.3], ones(3))
+        end
+        @info "shared element AST sizes" depth4 = sizes[1] depth8 = sizes[2]
+        @test sizes[2] < 3sizes[1]
     end
-    @info "shared element AST sizes" depth4 = sizes[1] depth8 = sizes[2]
-    @test sizes[2] < 3sizes[1]
 end
 
 # Models a number whose zero needs information stored in the value.
@@ -367,4 +371,28 @@ end
         @info "dense scalar allocation" expression = expr bytes
         @test bytes == 0
     end
+    expr = dot(A * (x + y), x + y)
+    f = eval(:((A, x, y) -> $(Code.fast_toexpr(expr, Dict{Any, Any}()))))
+    eager = eval(:((A, x, y) -> $(Code.fast_toexpr(expr, Dict{Any, Any}(Code.INDEX_ELEMENTS_KEY => false)))))
+    @test Base.invokelatest(f, Av, xv, yv) ≈ Base.invokelatest(eager, Av, xv, yv)
+    Base.invokelatest(allocated, f, Av, xv, yv)
+    bytes = Base.invokelatest(allocated, f, Av, xv, yv)
+    @info "shared matvec operand allocation" bytes
+    # Runtime shape fallback gives static_matvec a Union result, so this may allocate.
+    @test bytes <= 64
+end
+
+@testset "shared small literal allocation" begin
+    @syms x[1:3] a
+    L = SymbolicUtils.Const{SymReal}([a, a + 1, a + 2])
+    expr = (L .* L + x)[2]
+    f = eval(:((x, a) -> $(Code.fast_toexpr(expr, Dict{Any, Any}()))))
+    eager = eval(:((x, a) -> $(Code.fast_toexpr(expr, Dict{Any, Any}(Code.INDEX_ELEMENTS_KEY => false)))))
+    xv, av = [0.1, 0.2, 0.3], 0.7
+    @test Base.invokelatest(f, xv, av) ≈ Base.invokelatest(eager, xv, av)
+    allocated = (f, args...) -> @allocated f(args...)
+    Base.invokelatest(allocated, f, xv, av)
+    bytes = Base.invokelatest(allocated, f, xv, av)
+    @info "shared small literal allocation" bytes
+    @test bytes == 0
 end

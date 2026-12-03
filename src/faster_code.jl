@@ -1522,9 +1522,12 @@ end
 # and anything else (scalars, variables, other arrays) as usual.
 function element_arg_expr(cs::CodegenState{T}, idx::Integer, uses) where {T}
     sym = cs.ir[idx]
-    (get(uses, idx, 0) > 1 || is_materialized(cs, sym, idx) || has_symbolic_rewrite(cs, sym)) && return cs(sym)
+    (is_materialized(cs, sym, idx) || has_symbolic_rewrite(cs, sym)) && return cs(sym)
     parts = element_parts(cs, idx)
-    parts === nothing || return element_broadcast_expr(cs, idx, parts, uses)
+    if parts !== nothing
+        get(uses, idx, 0) > 1 && return cs(sym)
+        return element_broadcast_expr(cs, idx, parts, uses)
+    end
     lit = static_literal_expr(cs, idx)
     lit === nothing || return lit
     return cs(sym)

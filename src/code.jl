@@ -1393,12 +1393,15 @@ const CHUNKED_ARRAY_MIN_ELEMS = 64
 const ARRAY_CHUNK_SIZE = 32
 
 _chunks_arrays(st) = false
-_chunks_arrays(st::Union{NameState, LazyState}) =
-    get(st.rewrites, CHUNKED_ARRAY_REWRITES_KEY, false)::Bool
+_chunks_arrays(st::NameState) = get(st.rewrites, CHUNKED_ARRAY_REWRITES_KEY, false)::Bool
+# An uninitialized `LazyState` has no keys, and is left uninitialized.
+function _chunks_arrays(st::LazyState)
+    state = getfield(st, :ref)[]
+    return state !== nothing && _chunks_arrays(state::NameState)
+end
 
 function toexpr(a::MakeArray, st)
-    # Not inferred from here, so that the default path does not pay for compiling the chunked one.
-    _chunks_arrays(st) && return Base.invokelatest(_chunked_toexpr, a, st)::Expr
+    _chunks_arrays(st) && return _chunked_toexpr(a, st)
     similarto = toexpr(a.similarto, st)
     T = similarto isa Type ? similarto : :(typeof($similarto))
     ndim = ndims(a.elems)
@@ -1423,7 +1426,10 @@ function _chunked_toexpr(a::MakeArray, st)
     numeric = Ref(true)
     elems = [(numeric[] &= _is_numeric_element(x); toexpr(x, st)) for x in a.elems]
     if _use_chunked_array(a, T, numeric[], elems)
-        return _chunked_array_expr(T, elems, size(a.elems))
+        # Called through an `Any`, so that compiling the default path does not infer the chunk
+        # building. Unlike `invokelatest`, this stays in the caller's world.
+        build = Ref{Any}(_chunked_array_expr)[]
+        return build(T, elems, size(a.elems))::Expr
     end
     return quote
         $create_array(

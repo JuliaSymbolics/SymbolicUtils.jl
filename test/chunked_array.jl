@@ -171,6 +171,16 @@ function single_call(elems, T, elT = nothing)
 end
 default_lowering(x) = Base.remove_linenums!(toexpr(x))
 
+# A number whose `toexpr` method is redefined while a caller of `toexpr` is running.
+struct WorldProbe <: Real end
+Code.toexpr(::WorldProbe, st) = 1
+
+function lower_after_redefinition(n, st)
+    own = toexpr(WorldProbe(), st)
+    @eval Code.toexpr(::WorldProbe, st) = $(own + 1)
+    return own, toexpr(MakeArray(fill(WorldProbe(), n), Array), st)
+end
+
 @testset "MakeArray is not chunked by default" begin
     @testset "single call, $dims" for dims in ((63,), (64,), (1024,), (8, 8), (32, 32))
         elems = reshape([i % 3 == 0 ? zero_lit(0) : xs[mod1(i, NV)] + i for i in 1:prod(dims)], dims)
@@ -191,6 +201,22 @@ default_lowering(x) = Base.remove_linenums!(toexpr(x))
         @test Base.remove_linenums!(ex) == single_call(1:n, Array)
         shared = SharedVector(SharedElement(Ref(0)), n)
         @test default_lowering(MakeArray(shared, Array)) == single_call(1:n, Array)
+    end
+end
+
+@testset "the default path leaves a LazyState uninitialized" begin
+    for n in (1, 64)
+        st = Code.LazyState()
+        toexpr(MakeArray(fill(1, n), Array), st)
+        @test getfield(st, :ref)[] === nothing
+    end
+end
+
+# Elements are lowered by the methods the caller of `toexpr` sees, opted in or not.
+@testset "opting in keeps the caller's world, $n" for n in (1, 64)
+    for st in (Code.LazyState(), opted_in())
+        own, ex = lower_after_redefinition(n, st)
+        @test Core.eval(Module(), ex) == fill(own, n)
     end
 end
 

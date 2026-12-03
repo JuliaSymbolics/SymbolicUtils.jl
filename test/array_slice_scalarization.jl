@@ -76,6 +76,48 @@ end
         @test isequal(scalarize((L / s)[1:2, 2:2], Val(true)), [(L / s)[r, 2] for r in 1:2, _ in 1:1])
     end
 
+    @testset "Compound matrix slices" begin
+        @syms A[1:2, 1:2] B[1:2, 1:2]
+        a = [2.0 3.0; 5.0 7.0]
+        b = [4.0 1.0; 2.0 3.0]
+        rules = Dict(A => a, B => b)
+        @test isequal(scalarize((A * B)[1:2, 2:2]), [(A * B)[r, 2] for r in 1:2, _ in 1:1])
+        @test isequal(scalarize((A * B)[1, 2]), A[1, 1] * B[1, 2] + A[1, 2] * B[2, 2])
+        for operation in (
+                (x, y) -> x / y + x, (x, y) -> transpose(x / y),
+                (x, y) -> (x / y) * x, (x, y) -> x^(-2), (x, y) -> y^0.5,
+            )
+            for mode in (Val(false), Val(true))
+                @testset "$operation, $mode" begin
+                    entries = scalarize(operation(A, B)[1:2, 2:2], mode)
+                    @test size(entries) == (2, 1)
+                    values = substitute.(entries, Ref(rules); fold = Val(true))
+                    @test map(SymbolicUtils.unwrap_const, values) ≈ operation(a, b)[1:2, 2:2]
+                end
+            end
+        end
+    end
+
+    @testset "Small replication slices" begin
+        @syms L[1:3, 0:0] R[5:5, 1:4] c
+        @test isequal(
+            scalarize((c * L * R)[2:3, 3:3]),
+            [c * L[r, 0] * R[5, 3] for r in 2:3, _ in 1:1]
+        )
+
+        function replication_allocations(n)
+            A = Sym{SymReal}(gensym(:A); type = Matrix{Real}, shape = ShapeVecT((1:n, 1:n)))
+            slice = (A[:, 1:1] * ones(1, n))[2:3, 3:3]
+            bytes = @allocated result = scalarize(slice)
+            @test isequal(result, [A[r, 1] for r in 2:3, _ in 1:1])
+            return bytes
+        end
+        replication_allocations(8)
+        small = replication_allocations(96)
+        large = replication_allocations(192)
+        @test large < 2 * small
+    end
+
     @testset "Allocation growth" begin
         function slice_allocations(n, make_parent)
             @syms A[1:n, 1:n]

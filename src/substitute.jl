@@ -937,10 +937,55 @@ function _skip_indexed_parent_scalarize(parent::BasicSymbolic{T}, parent_shape::
     return false
 end
 
+# Expand only operations whose selected entry can be computed without scalarizing a parent array.
+function _scalarize_slice_entry(x::BasicSymbolic{T}) where {T}
+    isterm(x) && operation(x) === getindex || return x
+    parent, selectors = Iterators.peel(arguments(x))
+    iscall(parent) || return x
+    f = operation(parent)
+    f === (+) || f === (/) || f === (*) || return x
+    sh = shape(parent)
+    sh isa ShapeVecT && all(i -> unwrap_const(i) isa Int, selectors) || return x
+    idxs = map(unwrap_const, Tuple(selectors))
+    length(idxs) == length(sh) || return x
+    args = arguments(parent)
+
+    if f === (+)
+        all(args) do arg
+            ax = shape(arg)
+            ax isa ShapeVecT && length(ax) == length(sh)
+        end || return x
+        return mapreduce(+, args) do arg
+            ax = shape(arg)
+            indices = ntuple(d -> idxs[d] - first(sh[d]) + first(ax[d]), length(sh))
+            _scalarize_slice_entry(arg[indices...])
+        end
+    elseif f === (/)
+        num, den = args
+        is_array_shape(shape(den)) && return x
+        return _scalarize_slice_entry(num[idxs...]) / den
+    end
+
+    has_coeff = !is_array_shape(shape(first(args)))
+    nmat = length(args) - has_coeff
+    if has_coeff && nmat == 1
+        return first(args) * _scalarize_slice_entry(last(args)[idxs...])
+    end
+    nmat == 2 && length(idxs) == 2 || return x
+    left, right = args[end - 1], args[end]
+    lsh, rsh = shape(left), shape(right)
+    lsh isa ShapeVecT && rsh isa ShapeVecT && length(lsh) == length(rsh) == 2 || return x
+    length(lsh[2]) == length(rsh[1]) == 1 || return x
+    lentry = _scalarize_slice_entry(left[idxs[1], only(lsh[2])])
+    rentry = _scalarize_slice_entry(right[only(rsh[1]), idxs[2]])
+    entry = lentry * rentry
+    return has_coeff ? first(args) * entry : entry
+end
+
 function _getindex_scal(::typeof(getindex), x::BasicSymbolic{T}, ::Val{toplevel}) where {T, toplevel}
     sh = shape(x)
     if length(sh) > 0
-        return [toplevel ? x[idx] : scalarize(x[idx]) for idx in eachindex(x)]
+        return [toplevel ? x[idx] : _scalarize_slice_entry(x[idx]) for idx in eachindex(x)]
     end
 
     args = MData.variant_getfield(x, BSImpl.Term, :args)

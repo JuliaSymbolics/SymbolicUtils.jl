@@ -93,6 +93,18 @@ end
 Base.size(a::CountedVector) = size(a.reads)
 Base.getindex(a::CountedVector, i::Int) = (a.reads[i] += 1; i)
 
+# A lazy vector that returns the same object from every read, holding the index last read.
+struct SharedElement
+    index::Base.RefValue{Int}
+end
+struct SharedVector <: AbstractVector{SharedElement}
+    element::SharedElement
+    n::Int
+end
+Base.size(a::SharedVector) = (a.n,)
+Base.getindex(a::SharedVector, i::Int) = (a.element.index[] = i; a.element)
+Code.toexpr(x::SharedElement, st) = x.index[]
+
 # Code generated while a generated function is compiled, when the method table cannot be read.
 @generated generated_fill(::Val{n}) where {n} = toexpr(MakeArray(fill(1, n), Array))
 
@@ -431,6 +443,11 @@ inputs = (
         ex = toexpr(MakeArray(elems, Array))
         @test elems.reads == ones(Int, n)
         @test is_chunked(ex) == (n >= Code.CHUNKED_ARRAY_MIN_ELEMS)
+        @test same(Core.eval(Module(), ex), collect(1:n))
+    end
+
+    @testset "each element is lowered before the next is read, $n" for n in (3, 64)
+        ex = toexpr(MakeArray(SharedVector(SharedElement(Ref(0)), n), Array))
         @test same(Core.eval(Module(), ex), collect(1:n))
     end
 

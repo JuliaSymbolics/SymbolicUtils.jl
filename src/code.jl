@@ -1379,10 +1379,11 @@ function toexpr(a::MakeArray, st)
     T = similarto isa Type ? similarto : :(typeof($similarto))
     ndim = ndims(a.elems)
     elT = a.output_eltype
-    # `a.elems` may compute its elements on access, so each is read only once.
-    source = [x for x in a.elems]
-    elems = [toexpr(x, st) for x in source]
-    if _use_chunked_array(a, T, source, elems)
+    # `a.elems` may compute its elements on access, and may reuse one object for all of them, so
+    # each is read once and is done with before the next is read.
+    numeric = Ref(true)
+    elems = [(numeric[] &= _is_numeric_element(x); toexpr(x, st)) for x in a.elems]
+    if _use_chunked_array(a, T, numeric[], elems)
         return _chunked_array_expr(T, elems, size(a.elems))
     end
     quote
@@ -1410,11 +1411,11 @@ const _FoldableNumber = Union{_RealTypes..., map(T -> Complex{T}, _RealTypes)...
 
 # `Vector`s and `Matrix`es of numbers with an inferred element type. A literal of another
 # number type, such as `pi`, always needs the single call.
-function _use_chunked_array(a::MakeArray, T, source, elems)
+function _use_chunked_array(a::MakeArray, T, numeric, elems)
     return T isa Type && T <: Array && a.output_eltype === nothing &&
         ndims(a.elems) in (1, 2) && length(elems) >= CHUNKED_ARRAY_MIN_ELEMS &&
         all(ax -> first(ax) == 1, axes(a.elems)) &&
-        all(_is_numeric_element, source) &&
+        numeric &&
         !any(x -> x isa Number && !(x isa _FoldableNumber), elems) &&
         all(_is_plain_value, elems) && _is_builtin_type(T) &&
         _only_own_create_array(T, size(a.elems))

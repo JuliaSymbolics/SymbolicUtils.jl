@@ -150,5 +150,67 @@ end
     elapsed(f) = minimum((GC.gc(); @elapsed generate(f)) for _ in 1:3)
     # Four times as many nodes should not incur quadratic rewrite scanning.
     small_time, large_time = elapsed(small), elapsed(large)
+    @info "binding codegen seconds" N2000=small_time N8000=large_time
     @test large_time < 6 * small_time
+end
+
+@testset "runtime static operand guards" begin
+    using SparseArrays
+    @syms A[1:3, 1:3] x[1:3] y[1:3] a
+    f = eval(:((A, x) -> $(Code.fast_toexpr((A*x)[2], Dict{Any,Any}()))))
+    for matrix in (Diagonal([1.,2.,3.]), sparse(Diagonal([1.,2.,3.])))
+        @test Base.invokelatest(f, matrix, [NaN,2.,3.]) === 4.0
+    end
+    d = eval(:((x,y,a) -> $(Code.fast_toexpr(dot(a*x,y), Dict{Any,Any}()))))
+    @test Base.invokelatest(d, sparsevec([2],[2.],3), [NaN,3.,NaN], 2.) === 12.0
+    cm = Complex{UInt}[1 0 0; 0 1 0; 0 0 1]
+    @test Base.invokelatest(f, cm, Complex{Int}[1,4+im,3]) === Complex{UInt}(4,1)
+    @test Base.invokelatest(f, Matrix{Int}(I,3,3), [1,2,3]) === 2
+    @test Code.static_matvec(Val((3,3)), Val((3,)), Matrix{Int}(I,3,3), [1,2,3]) isa Code.SArray
+    plus = eval(:((x,y) -> $(Code.fast_toexpr((x+y)[2], Dict{Any,Any}()))))
+    dotted_index = SymbolicUtils.Term{SymReal}(getindex,
+        [x .+ y, SymbolicUtils.Const{SymReal}(2)]; type=Real)
+    dotted = eval(:((x,y) -> $(Code.fast_toexpr(dotted_index, Dict{Any,Any}()))))
+    @test_throws DimensionMismatch Base.invokelatest(plus, [10], [100,200,300])
+    @test Base.invokelatest(dotted, [10], [100,200,300]) == 210
+    alloc = (f,args...) -> @allocated f(args...)
+    Base.invokelatest(alloc, plus, [1,2,3], [4,5,6])
+    @test Base.invokelatest(alloc, plus, [1,2,3], [4,5,6]) == 0
+end
+
+@testset "nested product codegen scaling" begin
+    @syms A[1:3,1:3] x[1:3]
+    function nested(n)
+        product = foldl(1:n; init=x) do v, _
+            SymbolicUtils.Term{SymReal}(*, [A, v]; type=Vector{Real}, shape=SymbolicUtils.shape(x))
+        end
+        return SymbolicUtils.Term{SymReal}(getindex,
+            [product, SymbolicUtils.Const{SymReal}(2)]; type=Real)
+    end
+    generate(e) = Code.fast_toexpr(e, Dict{Any,Any}())
+    small, large = nested(100), nested(200)
+    generate(small); generate(large)
+    bytes(e) = minimum(@allocated(generate(e)) for _ in 1:3)
+    sb, lb = bytes(small), bytes(large)
+    @info "nested codegen bytes" depth100=sb depth200=lb
+    @test lb < 3sb
+    f = eval(:((A,x) -> $(generate(large))))
+    matrix, vector = [1.0 0.001 0; 0 1 0.001; 0 0 1], [1.,2.,3.]
+    eager = foldl((v, _) -> matrix*v, 1:200; init=vector)[2]
+    @test Base.invokelatest(f, matrix, vector) ≈ eager
+end
+
+@testset "static literals with sparse operands and literal powers" begin
+    using SparseArrays
+    @syms x[1:3] y[1:3] a
+    L = SymbolicUtils.Const{SymReal}([a 1 1; 1 1 1; 1 1 1])
+    f = eval(:((a, x) -> $(Code.fast_toexpr((L*x)[1], Dict{Any, Any}()))))
+    @test Base.invokelatest(f, NaN, sparsevec([2], [2.], 3)) === 2.0
+
+    power_dot = eval(:((x, y) -> $(Code.fast_toexpr(dot(x.^2, y), Dict{Any, Any}()))))
+    xv, yv = [0.1, 0.2, 0.3], [1.5, -2.0, 3.25]
+    @test Base.invokelatest(power_dot, xv, yv) ≈ dot(xv.^2, yv)
+    allocated = (f, x, y) -> @allocated f(x, y)
+    Base.invokelatest(allocated, power_dot, xv, yv)
+    @test Base.invokelatest(allocated, power_dot, xv, yv) == 0
 end

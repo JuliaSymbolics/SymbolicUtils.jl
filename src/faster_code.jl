@@ -1525,11 +1525,24 @@ function element_broadcast_expr(cs::CodegenState{T}, idx::Integer, parts::Fusabl
         end
     end
     f = parts.f isa Int32 ? cs(cs.ir[parts.f]) : parts.f
+    sym = cs.ir[idx]
+    if f === (+) && operation(sym) === (+)
+        return Expr(:call, element_add, (element_arg_expr(cs, a) for a in parts.args)...)
+    end
     ex = Expr(:call, Base.Broadcast.broadcasted, f)
     for a in parts.args
         push!(ex.args, element_arg_expr(cs, a))
     end
     return ex
+end
+
+# Undotted addition requires equal axes even when broadcast could expand them.
+@inline function element_add(args...)
+    axs = map(a -> a isa Base.Broadcast.Broadcasted ? axes(Base.Broadcast.instantiate(a)) : axes(a), args)
+    if all(==(first(axs)), axs)
+        return Base.Broadcast.broadcasted(+, args...)
+    end
+    return +(map(Base.materialize, args)...)
 end
 
 @inline element_at(a, I::Vararg{Integer}) = a[I...]
@@ -1590,19 +1603,32 @@ function static_operand_expr(cs::CodegenState{T}, idx::Integer) where {T}
     sz = sz::Union{Tuple{Int}, NTuple{2, Int}}
     all(ax -> first(ax) == 1, sh) || return nothing
     if is_materialized(cs, sym, idx) || !iscall(sym)
-        return Expr(:call, SArray{Tuple{sz...}}, cs(sym)), sz
+        return cs(sym), sz
     end
     parts = element_parts(cs, idx)
     if length(sz) == 1 && parts !== nothing
         return Expr(:call, broadcast_sarray, element_broadcast_expr(cs, idx, parts), Val(sz[1])), sz
     end
-    lit = @something(static_literal_expr(cs, idx), static_matvec_expr(cs, idx), Some(nothing))
+    lit = @something(static_literal_expr(cs, idx), _static_matvec_expr(cs, idx), Some(nothing))
     return lit === nothing ? nothing : (lit, sz)
 end
+
+@inline static_array_operand(::Val{SZ}, a) where {SZ} = a
+@inline static_array_operand(::Val{SZ}, a::StridedArray) where {SZ} = SArray{Tuple{SZ...}}(a)
+
+@inline dense_broadcast_arg(a) = a isa Union{Number, Base.RefValue, StridedArray, SArray}
+@inline dense_broadcast_arg(bc::Base.Broadcast.Broadcasted) = all(dense_broadcast_arg, bc.args)
+
+@inline default_broadcast_style(::Base.Broadcast.Broadcasted) = false
+@inline default_broadcast_style(::Base.Broadcast.Broadcasted{<:Base.Broadcast.DefaultArrayStyle}) = true
 
 @inline function broadcast_sarray(bc::Base.Broadcast.Broadcasted, ::Val{N}) where {N}
     bci = Base.Broadcast.instantiate(bc)
     axes(bci) == (Base.OneTo(N),) || throw(DimensionMismatch(LazyString("broadcast of axes ", axes(bci), ", expected length ", N)))
+    if !default_broadcast_style(bci) ||
+            !all(dense_broadcast_arg, bci.args)
+        return Base.materialize(bci)
+    end
     # Match broadcast materialization's element type, rather than promoting values
     # (which can convert a negative signed integer to UInt and throw).
     T = Base.Broadcast.combine_eltypes(bci.f, bci.args)
@@ -1612,7 +1638,7 @@ end
     return SArray{Tuple{N}, T}(ntuple(i -> @inbounds(bci[i]), Val(N)))
 end
 
-@inline broadcast_sarray(a::AbstractArray, ::Val{N}) where {N} = SArray{Tuple{N}, eltype(a)}(a)
+@inline broadcast_sarray(a::AbstractArray, ::Val{N}) where {N} = static_array_operand(Val((N,)), a)
 
 # Graph-based fast paths cannot inspect replacement symbolic trees. Let ordinary
 # codegen follow those rewrites, including replacements of nested operands.
@@ -1657,14 +1683,29 @@ function static_dot_expr(cs::CodegenState{T}, idx::Integer) where {T}
     return Expr(:call, LinearAlgebra.dot, xs, ys)
 end
 
-@inline function static_matvec(A::AbstractMatrix{TA}, x::AbstractVector{Tx}) where {TA, Tx}
+@inline function static_matvec(::Val{AS}, ::Val{XS}, A::AbstractMatrix{TA}, x::AbstractVector{Tx}) where {AS, XS, TA, Tx}
+    dense = (A isa StridedArray || A isa SArray) && (x isa StridedArray || x isa SArray)
+    floating(T) = T <: Union{AbstractFloat, Complex{<:AbstractFloat}}
+    # Integer matrices with floating vectors also promote safely; preserve their
+    # allocation-free path while mixed signed/unsigned complex arithmetic stays eager.
     ok = isconcretetype(TA) && isconcretetype(Tx) &&
-        !(TA <: Integer && Tx <: Integer && TA !== Tx)
-    return ok ? A * x : Array(A) * Array(x)
+        (TA === Tx || (floating(TA) && floating(Tx)) ||
+         (TA <: Integer && floating(Tx)))
+    dense || return eager_matvec_operand(A) * eager_matvec_operand(x)
+    return ok ? SArray{Tuple{AS...}}(A) * SArray{Tuple{XS...}}(x) : Array(A) * Array(x)
 end
+
+# Eager codegen materializes literals as `Array`s; match its dispatch with structured operands.
+@inline eager_matvec_operand(a) = a
+@inline eager_matvec_operand(a::SArray) = Array(a)
 
 function static_matvec_expr(cs::CodegenState{T}, idx::Integer) where {T}
     accepts_static_matvec(cs, idx) || return nothing
+    return _static_matvec_expr(cs, idx)
+end
+
+# The root has already validated this entire operand tree.
+function _static_matvec_expr(cs::CodegenState{T}, idx::Integer) where {T}
     sym = cs.ir[idx]
     @match sym begin
         BSImpl.Term(; f) && if f === (*) end => nothing
@@ -1679,7 +1720,7 @@ function static_matvec_expr(cs::CodegenState{T}, idx::Integer) where {T}
     Asz = A[2]::Union{Tuple{Int}, NTuple{2, Int}}
     xsz = x[2]::Union{Tuple{Int}, NTuple{2, Int}}
     (length(Asz) == 2 && length(xsz) == 1 && Asz[2] == xsz[1]) || return nothing
-    return Expr(:call, static_matvec, A[1], x[1])
+    return Expr(:call, static_matvec, Val(Asz), Val(xsz), A[1], x[1])
 end
 
 """

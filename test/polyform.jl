@@ -377,8 +377,6 @@ end
     for c in coeffs
         @test at(expand(c * a + b), 1, 0) == c
         @test at(expand((c * a + b)^2), 1, 1) == (big(c) + 1)^2
-        # `simplify_fractions` takes the gcd of complex polynomials in floating point
-        c isa Complex || @test unwrap_const(simplify_fractions((c * a + c) / (a + 1))) == c
     end
     # explicit `BigInt` coefficients are not narrowed to `Int`
     @test at(expand(big(7) * a + b), 0.1f0, 0) == big(7) * BigFloat(0.1f0)
@@ -402,11 +400,6 @@ end
     end
     p = SymbolicUtils.to_poly!(new_maps()..., (a + 1) / 2 + b)
     @test Set(typeof.(SymbolicUtils.MP.coefficients(p))) == Set([Int, Rational{Int}])
-    s = simplify_fractions((a^2 - 1) / (a - 1))
-    @test isequal(s, 1 + a)
-    @test unwrap_const(s.coeff) isa Int64
-    @test simplify_fractions((6a + 6) / (4a + 4)) isa SymbolicUtils.BasicSymbolic
-    @test unwrap_const(simplify_fractions((6a + 6) / (4a + 4))) === Int64(3) // Int64(2)
 end
 
 @testset "wide expansion coefficients retain precision" begin

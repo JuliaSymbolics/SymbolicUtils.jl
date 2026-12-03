@@ -116,6 +116,12 @@ function _narrow_coeffs(p::DP.Polynomial, keep_big::Bool, keep_float::Bool = kee
 end
 _narrow_coeffs(p, ::Bool, ::Bool = false) = p
 
+_has_bigfloat(x) = x isa Union{BigFloat, Complex{BigFloat}}
+function _has_bigfloat(x::BasicSymbolic)
+    isconst(x) && return _has_bigfloat(unwrap_const(x))
+    return iscall(x) && any(_has_bigfloat, arguments(x))
+end
+
 _has_user_big(x) = x isa Union{BigInt, BigFloat, Rational{BigInt}} || (x isa Complex && _has_user_big(real(x)))
 function _has_user_big(x::BasicSymbolic)
     isconst(x) && return _has_user_big(unwrap_const(x))
@@ -454,9 +460,9 @@ function _simplify_div(num::BasicSymbolic{T}, den::BasicSymbolic{T}, widen::Symb
     canonicalize_coeffs!(MP.coefficients(partial_poly1))
     canonicalize_coeffs!(MP.coefficients(partial_poly2))
     if widen === :widened
-        keep_big = _has_big(num) || _has_big(den)
-        partial_poly1 = _narrow_coeffs(partial_poly1, keep_big)
-        partial_poly2 = _narrow_coeffs(partial_poly2, keep_big)
+        keep_float = _has_bigfloat(num) || _has_bigfloat(den)
+        partial_poly1 = _narrow_coeffs(partial_poly1, false, keep_float)
+        partial_poly2 = _narrow_coeffs(partial_poly2, false, keep_float)
     end
     return from_poly(poly_to_bs, partial_poly1), from_poly(poly_to_bs, partial_poly2)
 end

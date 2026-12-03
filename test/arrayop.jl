@@ -502,3 +502,10 @@ end
     expected = reshape([sum(abs2(M[i, j] * adjoint(x[j])) for i in 1:3) for j in 1:2], 1, 2)
     @test isequal(reduced, expected)
 end
+
+@testset "indexing a `SafeReal` array" begin
+    @syms x[1:3] vartype = SafeReal
+    @test x[2] isa BasicSymbolic{SafeReal}
+    @test symtype(x[2]) === Number
+    @test isequal(x[1:2][2], x[2])
+end

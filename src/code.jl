@@ -1443,7 +1443,7 @@ function _only_own_create_array(T, dims)
     try
         all(sig -> all(m -> m.module === @__MODULE__, methods(create_array, sig)), (call, chunk))
     catch err
-        err isa ErrorException || rethrow()
+        err isa Union{ErrorException, TypeError} || rethrow()
         false
     end
 end

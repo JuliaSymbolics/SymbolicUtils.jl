@@ -29,40 +29,50 @@ end
 
 # The pieces of chunked `MakeArray` code. The pullbacks only index, so they can be
 # differentiated again.
-ChainRulesCore.@non_differentiable Code._promote_into(::Any...)
+ChainRulesCore.@non_differentiable Code._all_true(::Any...)
 
-function rrule(::typeof(Code._typed_chunk), ::Type{T}, values::Vararg{Any, N}) where {T, N}
-    y = Code._typed_chunk(T, values...)
-    function typed_chunk_pullback(Δ)
+function rrule(::typeof(Code._tuple_chunk), ::Type{T}, values::Vararg{Any, N}) where {T, N}
+    y = Code._tuple_chunk(T, values...)
+    function tuple_chunk_pullback(Δ)
         dy = unthunk(Δ)
-        return (NoTangent(), NoTangent(), ntuple(i -> dy[i], Val(N))...)
+        dvalues = ntuple(i -> dy isa AbstractZero ? dy : dy[i], Val(N))
+        return (NoTangent(), NoTangent(), dvalues...)
     end
-    return y, typed_chunk_pullback
+    return y, tuple_chunk_pullback
 end
 
-function rrule(::typeof(Code._concat_chunks), chunks::Vararg{Vector, N}) where {N}
-    y = Code._concat_chunks(chunks...)
-    lengths = map(length, chunks)
+# The cotangent of each chunk, taken from the elements of `dy` at `positions`.
+function _chunk_cotangents(dy, positions, lengths::NTuple{M, Int}) where {M}
+    dy isa AbstractZero && return ntuple(_ -> dy, Val(M))
     stops = cumsum(collect(lengths))
-    function concat_chunks_pullback(Δ)
-        dy = unthunk(Δ)
-        dy isa AbstractZero && return (NoTangent(), ntuple(_ -> dy, Val(N))...)
-        return (NoTangent(), ntuple(i -> dy[(stops[i] - lengths[i] + 1):stops[i]], Val(N))...)
-    end
-    return y, concat_chunks_pullback
+    return ntuple(
+        k -> ntuple(j -> dy[positions[stops[k] - lengths[k] + j]], lengths[k]), Val(M)
+    )
 end
 
 function rrule(
-        ::typeof(Code._scatter), values::Vector, value, positions::Vector{Int},
-        dims::Vararg{Int, D}
-    ) where {D}
-    y = Code._scatter(values, value, positions, dims...)
-    function scatter_pullback(Δ)
-        dy = unthunk(Δ)
-        dvalues = dy isa AbstractZero ? dy : dy[positions]
-        return (NoTangent(), dvalues, NoTangent(), NoTangent(), ntuple(_ -> NoTangent(), Val(D))...)
+        ::typeof(Code._assemble_chunks), ::Type{T}, dims::Dims, chunks::Vararg{Tuple, M}
+    ) where {T, M}
+    y = Code._assemble_chunks(T, dims, chunks...)
+    lengths = map(length, chunks)
+    function assemble_chunks_pullback(Δ)
+        dchunks = _chunk_cotangents(unthunk(Δ), LinearIndices(dims), lengths)
+        return (NoTangent(), NoTangent(), NoTangent(), dchunks...)
     end
-    return y, scatter_pullback
+    return y, assemble_chunks_pullback
+end
+
+function rrule(
+        ::typeof(Code._scatter_chunks), ::Type{T}, dims::Dims, value, positions::Vector{Int},
+        chunks::Vararg{Tuple, M}
+    ) where {T, M}
+    y = Code._scatter_chunks(T, dims, value, positions, chunks...)
+    lengths = map(length, chunks)
+    function scatter_chunks_pullback(Δ)
+        dchunks = _chunk_cotangents(unthunk(Δ), positions, lengths)
+        return (NoTangent(), NoTangent(), NoTangent(), NoTangent(), NoTangent(), dchunks...)
+    end
+    return y, scatter_chunks_pullback
 end
 
 function rrule(::typeof(SymbolicUtils.array_literal), sz::NTuple{D, Int}, elems::Vararg{Any, N}) where {D, N}

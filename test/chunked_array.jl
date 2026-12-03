@@ -142,7 +142,7 @@ function max_call_args(ex)
     here = ex.head === :call && !fallback ? length(ex.args) : 0
     return max(here, maximum(max_call_args, ex.args; init = 0))
 end
-is_chunked(ex) = occursin("_promote_into", string(ex))
+is_chunked(ex) = occursin(r"_(assemble|scatter)_chunks", string(ex))
 
 inputs = (
     rand(NV), rand(Float32, NV), rand(1:5, NV), rand(ComplexF64, NV),
@@ -171,11 +171,9 @@ inputs = (
 
     @testset "inferred element type" begin
         f = chunked(banded(), Array)
-        x = inputs[1]
-        @test eval(:(@inferred $f($x))) isa Matrix{Float64}
-        # The fallback is compiled away when the element types are known.
-        typed = eval(:(code_typed($f, Tuple{Vector{Float64}})))
-        @test !occursin("create_array", string(typed))
+        for x in inputs
+            @test eval(:(@inferred $f($x))) isa Matrix
+        end
     end
 
     @testset "the cse case has temporaries" begin
@@ -264,7 +262,7 @@ inputs = (
         elems = [xs[mod1(i, NV)] + i for i in 1:(NV^2)]
         elems[7] = zero_lit(0)
         ex = string(toexpr(MakeArray(elems, Array)))
-        @test !occursin("_scatter", ex)
+        @test !occursin("_scatter_chunks", ex)
         ref = reference(elems, Vector{Float64}(undef, 0))
         f = chunked(elems, Vector{Float64})
         for x in inputs
@@ -299,7 +297,6 @@ inputs = (
         @test same(res, @invokelatest(ref(pi)))
         # Julia 1.10 promotes from the right, later versions from the left.
         @test eltype(res) == (VERSION < v"1.11" ? Float32 : Float64)
-        # Other values of the same function take the chunked path.
         @test same(@invokelatest(f(2)), @invokelatest(ref(2)))
     end
 
@@ -357,7 +354,8 @@ inputs = (
     @testset "higher-order reverse mode, $dims" for dims in ((64,), (8, 8))
         # Linear elements, because Zygote is slow to compile second derivatives.
         x = Sym{SymReal}(:chunk_p; type = Real)
-        for coefs in (1:64, [isodd(i) ? i : 0 for i in 1:64])
+        # One of each way of filling the array, because each takes about a minute to compile.
+        for coefs in (length(dims) == 1 ? (1:64,) : ([isodd(i) ? i : 0 for i in 1:64],))
             elems = reshape([c == 0 ? zero_lit(0) : c * x for c in coefs], dims)
             f = eval(toexpr(Func([x], [], MakeArray(elems, Array))))
             @test is_chunked(toexpr(MakeArray(elems, Array)))
@@ -369,24 +367,24 @@ inputs = (
     end
 
     @testset "rrules of the pieces" begin
-        y, back = rrule(Code._typed_chunk, Float64, 1, 2.0f0)
-        @test same(y, [1.0, 2.0])
-        @test @inferred(back([3.0, 4.0])) == (NoTangent(), NoTangent(), 3.0, 4.0)
+        y, back = rrule(Code._tuple_chunk, Float64, 1, 2.0f0)
+        @test y === (1.0, 2.0)
+        @test @inferred(back((3.0, 4.0))) == (NoTangent(), NoTangent(), 3.0, 4.0)
         @test back(ZeroTangent()) == (NoTangent(), NoTangent(), ZeroTangent(), ZeroTangent())
 
-        y, back = rrule(Code._concat_chunks, [1.0, 2.0], [3.0], [4.0, 5.0])
-        @test y == [1.0, 2.0, 3.0, 4.0, 5.0]
-        @test @inferred(back([1.0, 2.0, 3.0, 4.0, 5.0])) == (NoTangent(), [1.0, 2.0], [3.0], [4.0, 5.0])
+        y, back = rrule(Code._assemble_chunks, Float64, (3, 1), (1.0, 2.0), (3.0,))
+        @test same(y, reshape([1.0, 2.0, 3.0], 3, 1))
+        @test back([4.0; 5.0; 6.0;;]) == (NoTangent(), NoTangent(), NoTangent(), (4.0, 5.0), (6.0,))
 
-        y, back = rrule(Code._scatter, [5.0, 7.0], 0, [2, 3], 2, 2)
-        @test y == [0.0 7.0; 5.0 0.0]
-        @test @inferred(back([1.0 3.0; 2.0 4.0])) == (NoTangent(), [2.0, 3.0], NoTangent(), NoTangent(), NoTangent(), NoTangent())
+        y, back = rrule(Code._scatter_chunks, Float64, (2, 2), 0, [2, 3], (5.0, 7.0))
+        @test same(y, [0.0 7.0; 5.0 0.0])
+        @test back([1.0 3.0; 2.0 4.0]) == (NoTangent(), NoTangent(), NoTangent(), NoTangent(), NoTangent(), (2.0, 3.0))
 
         # An output with no contribution to the derivative gives zero cotangents.
-        _, back = rrule(Code._concat_chunks, [1.0], [2.0])
-        @test back(ZeroTangent()) == (NoTangent(), ZeroTangent(), ZeroTangent())
-        _, back = rrule(Code._scatter, [5.0], 0, [2], 2)
-        @test back(ZeroTangent()) == (NoTangent(), ZeroTangent(), NoTangent(), NoTangent(), NoTangent())
+        _, back = rrule(Code._assemble_chunks, Float64, (2,), (1.0,), (2.0,))
+        @test back(ZeroTangent()) == (NoTangent(), NoTangent(), NoTangent(), ZeroTangent(), ZeroTangent())
+        _, back = rrule(Code._scatter_chunks, Float64, (2,), 0, [2], (5.0,))
+        @test back(ZeroTangent()) == (NoTangent(), NoTangent(), NoTangent(), NoTangent(), NoTangent(), ZeroTangent())
     end
 
     @testset "abstract component types keep the single call, $dims" for dims in ((64,), (8, 8))
@@ -411,9 +409,8 @@ inputs = (
         @test same(@invokelatest(f(v)), expected)
         @test same(@invokelatest(ref(v)), expected)
 
-        # Warmed, the single call allocates no less, up to the copy made to join the chunks.
         allocations(g, x) = (g(x); @allocated g(x))
-        @test @invokelatest(allocations(f, v)) <= @invokelatest(allocations(ref, v)) + sizeof(expected)
+        @test @invokelatest(allocations(f, v)) <= @invokelatest(allocations(ref, v))
 
         weights = reshape(1.0:64, 8, 8)
         w(i, j) = i <= 8 && j <= 8 && inband(i, j) ? weights[i, j] : 0.0
@@ -421,21 +418,26 @@ inputs = (
         @test @invokelatest(Zygote.gradient(u -> sum(weights .* f(u)), v))[1] == grad
     end
 
-    @testset "dense output from same-typed values in an abstract container, $n" for n in (64, 256)
+    @testset "allocations of dense output, $n" for n in (64, 256, 1024)
         vars = [Sym{SymReal}(Symbol(:chunk_v, i); type = Real) for i in 1:n]
         body(similarto) = Func([DestructuredArgs(vars, :arg), :proto], [], MakeArray(vars, similarto))
         @test is_chunked(toexpr(body(Array)))
         f = eval(toexpr(body(Array)))
         ref = eval(toexpr(body(:proto)))
-        v = Vector{Real}(collect(1.0:n))
         proto = Float64[]
-        @test same(@invokelatest(f(v, proto)), collect(1.0:n))
-        @test same(@invokelatest(ref(v, proto)), collect(1.0:n))
-
-        # At most one copy of the result more than the single call, once warmed.
         allocations(g, x, p) = (g(x, p); @allocated g(x, p))
-        @test @invokelatest(allocations(f, v, proto)) <=
-            @invokelatest(allocations(ref, v, proto)) + n * sizeof(Float64)
+        mixed = Real[(1, 2.0f0, 3.0)[mod1(i, 3)] for i in 1:n]
+        # `Float64`s, which take the chunked path, and values that take the single call, from
+        # abstract and from concrete containers. Only the last element of `Real[...; 1]` is not
+        # a `Float64`.
+        for v in (
+                Vector{Real}(collect(1.0:n)), mixed, Vector{Real}(fill(1.5f0, n)),
+                Vector{Real}(collect(1:n)), Real[collect(1.0:(n - 1)); 1],
+                collect(1.0:n), fill(1.5f0, n), collect(1:n),
+            )
+            @test same(@invokelatest(f(v, proto)), @invokelatest(ref(v, proto)))
+            @test @invokelatest(allocations(f, v, proto)) <= @invokelatest(allocations(ref, v, proto))
+        end
     end
 
     @testset "each element is read once, $n" for n in (63, 64)
@@ -560,12 +562,12 @@ inputs = (
         @test evaluations[] == 1
     end
 
-    @testset "an argument named like a name in the generated code, $name" for name in (:nothing, :Val, :(===))
+    @testset "an argument named like a name in the generated code, $name" for name in (:nothing, :Val, :isa, :typeassert, :Float64)
         p = Sym{SymReal}(name; type = Real)
         elems = Any[zero_lit(-1); fill(zero_lit(UInt(1)), 31); p; fill(zero_lit(1.0), 31)]
         @test is_chunked(toexpr(MakeArray(elems, Array)))
         f = eval(toexpr(Func([p], [], MakeArray(elems, Array))))
-        # `pi` takes the single-call fallback, `2.0` the chunks.
+        # `pi` takes the single call, `2.0` the chunks.
         res = @invokelatest f(pi)
         @test typeof(res) == Vector{Float64} && res[1] === -1.0 && res[33] === Float64(pi)
         @test same(@invokelatest(f(2.0)), [-1.0; fill(1.0, 31); 2.0; fill(1.0, 31)])

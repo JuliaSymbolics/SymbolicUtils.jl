@@ -86,6 +86,13 @@ struct LateNumber <: Real
 end
 const LATE_CALLS = Ref(0)
 
+# A lazy vector that counts the reads of each element.
+struct CountedVector <: AbstractVector{Int}
+    reads::Vector{Int}
+end
+Base.size(a::CountedVector) = size(a.reads)
+Base.getindex(a::CountedVector, i::Int) = (a.reads[i] += 1; i)
+
 # Code generated while a generated function is compiled, when the method table cannot be read.
 @generated generated_fill(::Val{n}) where {n} = toexpr(MakeArray(fill(1, n), Array))
 
@@ -413,6 +420,14 @@ inputs = (rand(NV), rand(Float32, NV), rand(1:5, NV), rand(ComplexF64, NV),
         allocations(g, x, p) = (g(x, p); @allocated g(x, p))
         @test @invokelatest(allocations(f, v, proto)) <=
             @invokelatest(allocations(ref, v, proto)) + n * sizeof(Float64)
+    end
+
+    @testset "each element is read once, $n" for n in (63, 64)
+        elems = CountedVector(zeros(Int, n))
+        ex = toexpr(MakeArray(elems, Array))
+        @test elems.reads == ones(Int, n)
+        @test is_chunked(ex) == (n >= Code.CHUNKED_ARRAY_MIN_ELEMS)
+        @test same(Core.eval(Module(), ex), collect(1:n))
     end
 
     @testset "fresh array on every call" begin

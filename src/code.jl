@@ -1423,7 +1423,7 @@ _is_builtin_type(T::DataType) =
 _is_builtin_type(T::Union) = _is_builtin_type(T.a) && _is_builtin_type(T.b)
 _is_builtin_type(T::UnionAll) = _is_builtin_type(T.var) && _is_builtin_type(T.body)
 _is_builtin_type(v::TypeVar) = _is_builtin_type(v.lb) && _is_builtin_type(v.ub)
-_is_builtin_type(::Core.TypeofBottom) = true
+_is_builtin_type(::Type{Union{}}) = true
 _is_builtin_type(x) = isbits(x) && _is_builtin_type(typeof(x))
 
 # Expression forms that compute a value without binding a name or splatting, so that an element

@@ -302,3 +302,69 @@ end
         @test isequal(Base.invokelatest(f, Ab, xb, xb), Base.invokelatest(g, Ab, xb, xb))
     end
 end
+
+@testset "shared element subexpressions" begin
+    @syms x[1:3]
+    function shared(d)
+        z = x
+        for _ in 1:d
+            z = sin.(z) .+ cos.(z)
+        end
+        return z[2]
+    end
+    ast_size(ex) = ex isa Expr ? 1 + sum(ast_size, ex.args; init = 0) : 1
+    sizes = Int[]
+    for d in (4, 8)
+        expr = shared(d)
+        ex = Code.fast_toexpr(expr, Dict{Any, Any}())
+        push!(sizes, ast_size(ex))
+        f = eval(:(x -> $ex))
+        eager = eval(:(x -> $(Code.fast_toexpr(expr, Dict{Any, Any}(Code.INDEX_ELEMENTS_KEY => false)))))
+        @test Base.invokelatest(f, [0.1, 0.2, 0.3]) ≈ Base.invokelatest(eager, [0.1, 0.2, 0.3])
+    end
+    @info "shared element AST sizes" depth4 = sizes[1] depth8 = sizes[2]
+    @test sizes[2] < 3sizes[1]
+end
+
+# Models a number whose zero needs information stored in the value.
+struct ValueZeroNumber <: Number
+    value::Float64
+end
+Base.zero(::Type{ValueZeroNumber}) = error("zero requires a value")
+Base.zero(x::ValueZeroNumber) = ValueZeroNumber(zero(x.value))
+Base.:+(x::ValueZeroNumber, y::ValueZeroNumber) = ValueZeroNumber(x.value + y.value)
+Base.:*(x::ValueZeroNumber, y::ValueZeroNumber) = ValueZeroNumber(x.value * y.value)
+Base.conj(x::ValueZeroNumber) = x
+Base.:(==)(x::ValueZeroNumber, y::ValueZeroNumber) = x.value == y.value
+
+@testset "value zero, tuple operands, and runtime shapes" begin
+    @syms A[1:3, 1:3] x[1:3] y[1:3]
+    for expr in ((A * x)[2], dot(A * x, y))
+        f = eval(:((A, x, y) -> $(Code.fast_toexpr(expr, Dict{Any, Any}()))))
+        eager = eval(:((A, x, y) -> $(Code.fast_toexpr(expr, Dict{Any, Any}(Code.INDEX_ELEMENTS_KEY => false)))))
+        matrix = ValueZeroNumber.(ones(3, 3))
+        vector = ValueZeroNumber.([1.0, 2.0, 3.0])
+        @test Base.invokelatest(f, matrix, vector, vector) == Base.invokelatest(eager, matrix, vector, vector)
+        @test_throws DimensionMismatch Base.invokelatest(eager, ones(9, 1), ones(3), ones(3))
+        @test_throws DimensionMismatch Base.invokelatest(f, ones(9, 1), ones(3), ones(3))
+        @test Base.invokelatest(f, ones(4, 4), ones(4), ones(4)) == Base.invokelatest(eager, ones(4, 4), ones(4), ones(4))
+    end
+    expr = dot(2 .* x, y)
+    f = eval(:((x, y) -> $(Code.fast_toexpr(expr, Dict{Any, Any}()))))
+    eager = eval(:((x, y) -> $(Code.fast_toexpr(expr, Dict{Any, Any}(Code.INDEX_ELEMENTS_KEY => false)))))
+    @test Base.invokelatest(f, (1.0, 2.0, 3.0), ones(3)) == Base.invokelatest(eager, (1.0, 2.0, 3.0), ones(3)) == 12.0
+    @test Code.static_array_operand(Val((3,)), ones(4)) == ones(4)
+end
+
+@testset "dense scalar allocation spot checks" begin
+    @syms A[1:3, 1:3] x[1:3] y[1:3] a
+    Av, xv, yv, av = ones(3, 3), [0.1, 0.2, 0.3], ones(3), 0.7
+    allocated = (f, args...) -> @allocated f(args...)
+    for expr in ((A * x)[2], dot(A * x, y), dot(x, a * y), (x / a)[2], dot(x .^ 2, y), (x + y)[2])
+        f = eval(:((A, x, y, a) -> $(Code.fast_toexpr(expr, Dict{Any, Any}()))))
+        Base.invokelatest(allocated, f, Av, xv, yv, av)
+        bytes = Base.invokelatest(allocated, f, Av, xv, yv, av)
+        @info "dense scalar allocation" expression = expr bytes
+        @test bytes == 0
+    end
+end

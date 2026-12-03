@@ -1505,14 +1505,26 @@ function static_literal_expr(cs::CodegenState{T}, idx::Integer) where {T}
     return result
 end
 
+# Count edges once per node so shared element subtrees are materialized.
+function count_element_uses!(uses::Dict{Int32, Int}, cs::CodegenState, idx::Integer)
+    parts = element_parts(cs, idx)
+    parts === nothing && return uses
+    for a in parts.args
+        n = get(uses, a, 0)
+        uses[a] = n + 1
+        n == 0 && count_element_uses!(uses, cs, a)
+    end
+    return uses
+end
+
 # The argument at `idx` of an element-only tree: a materialized array as it is, an
 # elementwise expression as a nested lazy `broadcasted`, a small array literal as an `SArray`,
 # and anything else (scalars, variables, other arrays) as usual.
-function element_arg_expr(cs::CodegenState{T}, idx::Integer) where {T}
+function element_arg_expr(cs::CodegenState{T}, idx::Integer, uses) where {T}
     sym = cs.ir[idx]
-    (is_materialized(cs, sym, idx) || has_symbolic_rewrite(cs, sym)) && return cs(sym)
+    (get(uses, idx, 0) > 1 || is_materialized(cs, sym, idx) || has_symbolic_rewrite(cs, sym)) && return cs(sym)
     parts = element_parts(cs, idx)
-    parts === nothing || return element_broadcast_expr(cs, idx, parts)
+    parts === nothing || return element_broadcast_expr(cs, idx, parts, uses)
     lit = static_literal_expr(cs, idx)
     lit === nothing || return lit
     return cs(sym)
@@ -1520,22 +1532,22 @@ end
 
 # The elementwise expression at `idx` as a lazy `Broadcast.broadcasted` tree, with the
 # function of its eager codegen (`literal_pow` for an integer power, as in eager codegen).
-function element_broadcast_expr(cs::CodegenState{T}, idx::Integer, parts::FusableParts) where {T}
+function element_broadcast_expr(cs::CodegenState{T}, idx::Integer, parts::FusableParts, uses = count_element_uses!(Dict{Int32, Int}(), cs, idx)) where {T}
     if use_literal_pow(cs.rewrites) && parts.f isa Int32 && length(parts.args) == 2 && unwrap_const(cs.ir[parts.f]) === (^)
         p = literal_pow_exponent(unwrap_const(cs.ir[parts.args[2]]))
         if p !== nothing
-            return Expr(:call, element_literal_pow, element_arg_expr(cs, parts.args[1]), p)
+            return Expr(:call, element_literal_pow, element_arg_expr(cs, parts.args[1], uses), p)
         end
     end
     f = parts.f isa Int32 ? cs(cs.ir[parts.f]) : parts.f
     sym = cs.ir[idx]
     if operation(sym) in (+, *, /)
         helper = f === (+) ? element_add : f === (*) ? element_mul : element_div
-        return Expr(:call, helper, (element_arg_expr(cs, a) for a in parts.args)...)
+        return Expr(:call, helper, (element_arg_expr(cs, a, uses) for a in parts.args)...)
     end
     ex = Expr(:call, element_broadcast, f)
     for a in parts.args
-        push!(ex.args, element_arg_expr(cs, a))
+        push!(ex.args, element_arg_expr(cs, a, uses))
     end
     return ex
 end
@@ -1636,7 +1648,7 @@ function static_operand_expr(cs::CodegenState{T}, idx::Integer) where {T}
 end
 
 @inline static_array_operand(::Val{SZ}, a) where {SZ} = a
-@inline static_array_operand(::Val{SZ}, a::StridedArray) where {SZ} = SArray{Tuple{SZ...}}(a)
+@inline static_array_operand(::Val{SZ}, a::StridedArray) where {SZ} = size(a) == SZ ? SArray{Tuple{SZ...}}(a) : a
 
 @inline dense_broadcast_arg(a) = a isa Union{Number, Base.RefValue, StridedArray, SArray}
 @inline dense_broadcast_arg(bc::Base.Broadcast.Broadcasted) = all(dense_broadcast_arg, bc.args)
@@ -1650,6 +1662,8 @@ end
     # broadcast materialization. Collect the values without evaluating them again.
     return isconcretetype(eltype(vals)) ? SArray{Tuple{N}}(vals) : collect(vals)
 end
+
+@inline broadcast_sarray(a, ::Val) = a
 
 @inline broadcast_sarray(a::AbstractArray, ::Val{N}) where {N} = static_array_operand(Val((N,)), a)
 
@@ -1710,10 +1724,11 @@ end
         TA === Tx || (floating(TA) && floating(Tx)) ||
             (TA <: Integer && floating(Tx))
     )
+    (size(A) == AS && size(x) == XS) || return eager_matvec_operand(A, Val(RT[1])) * eager_matvec_operand(x, Val(RT[2]))
     dense || return eager_matvec_operand(A, Val(RT[1])) * eager_matvec_operand(x, Val(RT[2]))
     ok || return Array(A) * Array(x)
     y = SArray{Tuple{AS...}}(A) * SArray{Tuple{XS...}}(x)
-    return y .+ zero(eltype(y))
+    return map(v -> v + zero(v), y)
 end
 
 # Eager codegen materializes literals as `Array`s; match its dispatch with structured operands.

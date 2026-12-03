@@ -1508,7 +1508,8 @@ end
 function element_arg_expr(cs::CodegenState{T}, idx::Integer) where {T}
     sym = cs.ir[idx]
     is_materialized(cs, sym, idx) && return cs(sym)
-    element_parts(cs, idx) === nothing || return element_broadcast_expr(cs, idx)
+    parts = element_parts(cs, idx)
+    parts === nothing || return element_broadcast_expr(cs, idx, parts)
     lit = static_literal_expr(cs, idx)
     lit === nothing || return declare!(cs, get_misc_identifier(cs), lit)
     return cs(sym)
@@ -1516,8 +1517,7 @@ end
 
 # The elementwise expression at `idx` as a lazy `Broadcast.broadcasted` tree, with the
 # function of its eager codegen (`literal_pow` for an integer power, as in eager codegen).
-function element_broadcast_expr(cs::CodegenState{T}, idx::Integer) where {T}
-    parts = element_parts(cs, idx)::FusableParts
+function element_broadcast_expr(cs::CodegenState{T}, idx::Integer, parts::FusableParts) where {T}
     if use_literal_pow(cs.rewrites) && parts.f isa Int32 && length(parts.args) == 2 && unwrap_const(cs.ir[parts.f]) === (^)
         p = literal_pow_exponent(unwrap_const(cs.ir[parts.args[2]]))
         if p !== nothing
@@ -1546,17 +1546,18 @@ function static_operand_expr(cs::CodegenState{T}, idx::Integer) where {T}
     sym = cs.ir[idx]
     sh = shape(sym)
     sh isa ShapeVecT || return nothing
+    (1 <= length(sh) <= 2 && 0 < prod(length, sh) <= STATIC_ARRAY_LIMIT) || return nothing
     sz = Tuple(length(ax) for ax in sh)
-    (1 <= length(sz) <= 2 && 0 < prod(sz) <= STATIC_ARRAY_LIMIT) || return nothing
+    sz = sz::Union{Tuple{Int}, NTuple{2, Int}}
     all(ax -> first(ax) == 1, sh) || return nothing
     if is_materialized(cs, sym, idx) || !iscall(sym)
         return Expr(:call, SArray{Tuple{sz...}}, cs(sym)), sz
     end
-    if length(sz) == 1 && element_parts(cs, idx) !== nothing
-        return Expr(:call, broadcast_sarray, element_broadcast_expr(cs, idx), Val(sz[1])), sz
+    parts = element_parts(cs, idx)
+    if length(sz) == 1 && parts !== nothing
+        return Expr(:call, broadcast_sarray, element_broadcast_expr(cs, idx, parts), Val(sz[1])), sz
     end
-    lit = static_literal_expr(cs, idx)
-    lit === nothing && (lit = static_matvec_expr(cs, idx))
+    lit = @something(static_literal_expr(cs, idx), static_matvec_expr(cs, idx), Some(nothing))
     return lit === nothing ? nothing : (lit, sz)
 end
 
@@ -1566,19 +1567,32 @@ end
     return SArray{Tuple{N}}(ntuple(i -> @inbounds(bci[i]), Val(N)))
 end
 
+function dot_operand_expr(cs::CodegenState{T}, i::Integer) where {T}
+    sym = cs.ir[i]
+    (is_materialized(cs, sym, i) || !iscall(sym)) && return cs(sym), false
+    operand = static_operand_expr(cs, i)
+    operand === nothing && return nothing
+    ex, sz = operand
+    length(sz::Union{Tuple{Int}, NTuple{2, Int}}) == 1 || return nothing
+    return ex, true
+end
+
 function static_dot_expr(cs::CodegenState{T}, idx::Integer) where {T}
     get(cs.rewrites, INDEX_ELEMENTS_KEY, true)::Bool || return nothing
     nbors = Graphs.outneighbors(cs.ir.dependency_graph, idx)
     length(nbors) == 2 || return nothing
     # `dot` of arrays that already exist does not allocate; keep its eager result.
     any(i -> iscall(cs.ir[i]) && !is_materialized(cs, cs.ir[i], i), nbors) || return nothing
-    x = static_operand_expr(cs, nbors[1])
+    shapes = map(i -> shape(cs.ir[i]), nbors)
+    if all(sh -> sh isa ShapeVecT && !isempty(sh), shapes)
+        (all(sh -> length(sh) == 1, shapes) && length(shapes[1][1]) == length(shapes[2][1])) || return nothing
+    end
+    x = dot_operand_expr(cs, nbors[1])
     x === nothing && return nothing
-    y = nbors[2] == nbors[1] ? x : static_operand_expr(cs, nbors[2])
+    y = nbors[2] == nbors[1] ? x : dot_operand_expr(cs, nbors[2])
     y === nothing && return nothing
-    (length(x[2]) == 1 && x[2] == y[2]) || return nothing
-    xs = declare!(cs, get_misc_identifier(cs), x[1])
-    ys = nbors[2] == nbors[1] ? xs : declare!(cs, get_misc_identifier(cs), y[1])
+    xs = x[2] ? declare!(cs, get_misc_identifier(cs), x[1]) : x[1]
+    ys = nbors[2] == nbors[1] ? xs : y[2] ? declare!(cs, get_misc_identifier(cs), y[1]) : y[1]
     return Expr(:call, LinearAlgebra.dot, xs, ys)
 end
 
@@ -1586,7 +1600,6 @@ function static_matvec_expr(cs::CodegenState{T}, idx::Integer) where {T}
     sym = cs.ir[idx]
     @match sym begin
         BSImpl.Term(; f) && if f === (*) end => nothing
-        BSImpl.AddMul(; variant) && if variant === AddMulVariant.MUL end => nothing
         _ => return nothing
     end
     args = addmul_arg_idxs(cs, sym, idx)
@@ -1595,7 +1608,9 @@ function static_matvec_expr(cs::CodegenState{T}, idx::Integer) where {T}
     A === nothing && return nothing
     x = static_operand_expr(cs, args[2])
     x === nothing && return nothing
-    (length(A[2]) == 2 && length(x[2]) == 1 && A[2][2] == x[2][1]) || return nothing
+    Asz = A[2]::Union{Tuple{Int}, NTuple{2, Int}}
+    xsz = x[2]::Union{Tuple{Int}, NTuple{2, Int}}
+    (length(Asz) == 2 && length(xsz) == 1 && Asz[2] == xsz[1]) || return nothing
     As = declare!(cs, get_misc_identifier(cs), A[1])
     xs = declare!(cs, get_misc_identifier(cs), x[1])
     return Expr(:call, *, As, xs)
@@ -1622,12 +1637,12 @@ function indexed_element_expr(cs::CodegenState{T}, args_idxs) where {T}
     for i in 2:length(args_idxs)
         symtype(cs.ir[args_idxs[i]]) <: Integer || return nothing
     end
-    if element_parts(cs, arr_idx) !== nothing
-        bc = element_broadcast_expr(cs, arr_idx)
+    parts = element_parts(cs, arr_idx)
+    if parts !== nothing
+        bc = element_broadcast_expr(cs, arr_idx, parts)
         result = Expr(:call, element_at, bc)
     else
-        arr_ex = static_literal_expr(cs, arr_idx)
-        arr_ex === nothing && (arr_ex = static_matvec_expr(cs, arr_idx))
+        arr_ex = @something(static_literal_expr(cs, arr_idx), static_matvec_expr(cs, arr_idx), Some(nothing))
         arr_ex === nothing && return nothing
         result = Expr(:ref, declare!(cs, get_misc_identifier(cs), arr_ex))
     end

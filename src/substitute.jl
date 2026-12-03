@@ -274,9 +274,7 @@ function substitute(expr, dict; fold::Val{Fold}=Val{false}(), filterer=default_s
     d = dict isa AbstractDict ? dict : OrderedDict(dict)
     isempty(d) && !Fold && return expr
     VT = infer_vartype(d)
-    # If the rules don't determine the vartype (e.g. `Dict{Any, Any}`), take it from
-    # the expression so the cache is still used. Without it, shared subexpressions
-    # are revisited and substitution can take exponential time.
+    # If the rules don't determine the vartype, take it from the expression.
     if VT === Nothing && expr isa BasicSymbolic
         VT = vartype(expr)
     end

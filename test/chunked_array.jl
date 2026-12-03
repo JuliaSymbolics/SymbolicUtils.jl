@@ -76,6 +76,12 @@ function Code.create_array(::Type{<:Matrix{ReviewNumber}}, ::Nothing, ::Val{2}, 
     return reshape(ReviewNumber[ReviewNumber(e) for e in elems], dims)
 end
 
+# A package's number type whose `create_array` methods are defined only after code generation.
+struct LateNumber <: Real
+    v::Float64
+end
+const LATE_CALLS = Ref(0)
+
 function compile(body, proto = nothing)
     args = Any[DestructuredArgs(xs, :arg; create_bindings = false)]
     proto === nothing || push!(args, :proto)
@@ -395,6 +401,44 @@ inputs = (rand(NV), rand(Float32, NV), rand(1:5, NV), rand(ComplexF64, NV),
         @test res isa Matrix{ReviewNumber} && size(res) == (8, 8) && all(r -> r.v === 3.0, res)
         # Other targets are still chunked.
         @test is_chunked(toexpr(MakeArray(fill(x, 64), Vector{Float64})))
+    end
+
+    @testset "a package's method loaded after code generation is called" begin
+        x = Sym{SymReal}(:chunk_p; type = Real)
+        vec_body = MakeArray(fill(x, 64), Vector{LateNumber})
+        mat_body = MakeArray(fill(x, 8, 8), Matrix{LateNumber})
+        @test !is_chunked(toexpr(vec_body)) && !is_chunked(toexpr(mat_body))
+        fv = eval(toexpr(Func([x], [], vec_body)))
+        fm = eval(toexpr(Func([x], [], mat_body)))
+        @test @invokelatest(fv(2.0)) == fill(2.0, 64)
+        @test @invokelatest(fm(2.0)) == fill(2.0, 8, 8)
+
+        @eval function Code.create_array(::Type{Vector{LateNumber}}, ::Nothing, ::Val{1}, ::Val{(64,)}, elems...)
+            LATE_CALLS[] += 1
+            return LateNumber[LateNumber(10e) for e in elems]
+        end
+        @eval function Code.create_array(::Type{Matrix{LateNumber}}, ::Nothing, ::Val{2}, ::Val{(8, 8)}, elems...)
+            LATE_CALLS[] += 1
+            return reshape(LateNumber[LateNumber(10e) for e in elems], 8, 8)
+        end
+        LATE_CALLS[] = 0
+        res = @invokelatest fv(2.0)
+        @test LATE_CALLS[] == 1
+        @test typeof(res) == Vector{LateNumber} && length(res) == 64 && all(r -> r.v === 20.0, res)
+        res = @invokelatest fm(2.0)
+        @test LATE_CALLS[] == 2
+        @test typeof(res) == Matrix{LateNumber} && size(res) == (8, 8) && all(r -> r.v === 20.0, res)
+    end
+
+    @testset "targets that a later method can only claim by type piracy" begin
+        for T in (Array, Vector, Matrix, Vector{Float64}, Matrix{Real}, Vector{<:Real},
+                  Vector{Union{Int, Float64}}, Vector{ComplexF64}, Vector{BigFloat}, Vector{DataType})
+            @test Code._is_builtin_type(T)
+        end
+        for T in (Vector{LateNumber}, Matrix{LateNumber}, Vector{Complex{LateNumber}},
+                  Vector{Union{Float64, LateNumber}}, Vector{<:LateNumber}, Array{T} where {T <: LateNumber})
+            @test !Code._is_builtin_type(T)
+        end
     end
 
     @testset "element bindings stay in the caller's scope, $(cse ? "cse" : "no cse"), $n" for cse in (false, true), n in (63, 64)

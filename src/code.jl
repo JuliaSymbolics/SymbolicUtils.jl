@@ -1412,8 +1412,19 @@ function _use_chunked_array(a::MakeArray, T, elems)
         all(ax -> first(ax) == 1, axes(a.elems)) &&
         all(_is_numeric_element, a.elems) &&
         !any(x -> x isa Number && !(x isa _FoldableNumber), elems) &&
-        all(_is_plain_value, elems) && _only_own_create_array(T)
+        all(_is_plain_value, elems) && _is_builtin_type(T) &&
+        _only_own_create_array(T)
 end
+
+# Whether `T` and every type in its parameters are defined in Base or Core. Only a package that
+# commits type piracy can add a `create_array` method for such a target after code generation.
+_is_builtin_type(T::DataType) =
+    Base.moduleroot(parentmodule(T)) in (Base, Core) && all(_is_builtin_type, T.parameters)
+_is_builtin_type(T::Union) = _is_builtin_type(T.a) && _is_builtin_type(T.b)
+_is_builtin_type(T::UnionAll) = _is_builtin_type(T.var) && _is_builtin_type(T.body)
+_is_builtin_type(v::TypeVar) = _is_builtin_type(v.lb) && _is_builtin_type(v.ub)
+_is_builtin_type(::Core.TypeofBottom) = true
+_is_builtin_type(x) = isbits(x) && _is_builtin_type(typeof(x))
 
 # Expression forms that compute a value without binding a name or splatting, so that an element
 # evaluates the same inside the `let` of the chunked code as it does as a call argument.

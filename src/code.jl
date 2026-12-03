@@ -1494,7 +1494,8 @@ _promote_into(::Type{T}, x, xs...) where {T} = nothing
 # Invariants: the element type and values are those of `create_array`. The element type is
 # folded here only over `_FoldableNumber`s, with a run of skipped zeros counted once. Any
 # other runtime type gets the single `create_array` call with all the operands, which is
-# compiled away when the types are known. No local functions, for closure-free compilation.
+# compiled away when the types are known. No local functions, for closure-free compilation, and
+# no global names, which an argument of the generated function could shadow.
 function _chunked_array_expr(T, elems, dims)
     # Only the most common type of zero literal is skipped, so one fill value suffices, and
     # only when they are at least half of the elements, so that filling is not wasted work.
@@ -1515,8 +1516,8 @@ function _chunked_array_expr(T, elems, dims)
     level = Any[]
     for group in (isempty(nonzero) ? [Int[]] : Iterators.partition(nonzero, ARRAY_CHUNK_SIZE))
         chunk = gensym(:chunk)
-        push!(build, :($chunk = $create_array($Array, $eltype_var, Val{1}(),
-                                              Val{$((length(group),))}(),
+        push!(build, :($chunk = $create_array($Array, $eltype_var, $(Val(1)),
+                                              $(Val((length(group),))),
                                               $((names[i] for i in group)...))))
         push!(level, chunk)
     end
@@ -1550,8 +1551,8 @@ function _chunked_array_expr(T, elems, dims)
             $(evaluate...)
             $eltype_var = $(Union{})
             $(folds...)
-            if $eltype_var === nothing
-                $create_array($T, nothing, Val{$(length(dims))}(), Val{$dims}(), $(operands...))
+            if $(===)($eltype_var, $nothing)
+                $create_array($T, $nothing, $(Val(length(dims))), $(Val(dims)), $(operands...))
             else
                 $(build...)
                 $result

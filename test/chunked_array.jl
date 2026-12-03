@@ -470,6 +470,17 @@ inputs = (rand(NV), rand(Float32, NV), rand(1:5, NV), rand(ComplexF64, NV),
         @test evaluations[] == 1
     end
 
+    @testset "an argument named like a name in the generated code, $name" for name in (:nothing, :Val, :(===))
+        p = Sym{SymReal}(name; type = Real)
+        elems = Any[zero_lit(-1); fill(zero_lit(UInt(1)), 31); p; fill(zero_lit(1.0), 31)]
+        @test is_chunked(toexpr(MakeArray(elems, Array)))
+        f = eval(toexpr(Func([p], [], MakeArray(elems, Array))))
+        # `pi` takes the single-call fallback, `2.0` the chunks.
+        res = @invokelatest f(pi)
+        @test typeof(res) == Vector{Float64} && res[1] === -1.0 && res[33] === Float64(pi)
+        @test same(@invokelatest(f(2.0)), [-1.0; fill(1.0, 31); 2.0; fill(1.0, 31)])
+    end
+
     @testset "a splatted element, $n" for n in (63, 64)
         x = Sym{SymReal}(:chunk_x; type = Real)
         e = Sym{SymReal}(:chunk_e; type = Real)

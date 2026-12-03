@@ -919,18 +919,22 @@ function _getindex_scal(::typeof(getindex), x::BasicSymbolic{T}, ::Val{toplevel}
     if length(sh) > 0
         return [toplevel ? x[idx] : scalarize(x[idx]) for idx in eachindex(x)]
     end
-    args = MData.variant_getfield(x, BSImpl.Term, :args)
-    idx = try
-        StableIndex{Int}(x)
-    catch
-        nothing
-    end
-    if idx !== nothing
-        return getindex(scalarize(args[1]), idx)
-    end
 
-    idxs = Iterators.map((-), Iterators.map(unwrap_const, Iterators.drop(args, 1)), Iterators.map(Base.Fix2((-), 1) ∘ first, shape(args[1])))
-    return getindex(scalarize(args[1]), idxs...)
+    args = MData.variant_getfield(x, BSImpl.Term, :args)
+    parent = args[1]
+    issym(parent) && return x
+    parent_shape = shape(parent)
+    parent_shape isa Unknown && return x
+    all(arg -> unwrap_const(arg) isa Integer, Iterators.drop(args, 1)) || return x
+
+    # Indexed lookups share the cached parent and only read from it.
+    values = scalarize_cached(parent, Val(false))
+    values isa AbstractArray || return x
+    idxs = ntuple(length(parent_shape)) do d
+        idx = unwrap_const(args[d + 1])::Integer
+        return idx - first(parent_shape[d]) + first(axes(values, d))
+    end
+    return values[idxs...]
 end
 
 # `substitute.(arr, rules)` applies elementwise immediately and must not build a symbolic

@@ -1371,7 +1371,10 @@ MakeArray(elems, similarto) = MakeArray(elems, similarto, nothing)
 # From this size, arrays are built by `_chunked_array_expr`: the compile time of one call with
 # an argument per element grows faster than linearly in the number of arguments.
 const CHUNKED_ARRAY_MIN_ELEMS = 64
-# Number of elements in each tuple passed to the call that fills the array.
+# The most elements computed at run time, that is other than number literals, in a chunked
+# array. Above it the chunked code can be much slower to compile than the single call.
+const CHUNKED_ARRAY_MAX_RUNTIME_ELEMS = 512
+# Number of elements stored by each call that fills the array.
 const ARRAY_CHUNK_SIZE = 32
 
 function toexpr(a::MakeArray, st)
@@ -1420,6 +1423,7 @@ function _use_chunked_array(a::MakeArray, T, numeric, elems)
         all(ax -> first(ax) == 1, axes(a.elems)) &&
         numeric &&
         !any(x -> x isa Number && !(x isa _FoldableNumber), elems) &&
+        count(x -> !(x isa Number), elems) <= CHUNKED_ARRAY_MAX_RUNTIME_ELEMS &&
         all(_is_plain_value, elems) && _is_builtin_type(T) &&
         _only_own_create_array(T, size(a.elems))
 end
@@ -1494,33 +1498,16 @@ const _CHUNKED_RUNTIME_ELTYPE = Float64
 # makes reverse mode slow to compile.
 Base.@assume_effects :foldable _all_true(flags::Vararg{Bool, N}) where {N} = all(flags)
 
-# `values` converted to `T`, as a tuple so that it is not heap allocated.
-_tuple_chunk(::Type{T}, values::Vararg{Any, N}) where {T, N} = NTuple{N, T}(values)
+_undef_array(::Type{T}, dims::Dims) where {T} = Array{T}(undef, dims)
 
-# The array of `dims` holding the elements of `chunks` in order. This, `_tuple_chunk` and
-# `_scatter_chunks` have reverse-mode rules (ChainRulesCore extension) whose pullbacks only
-# index, so that AD of the pullbacks works too. The two that fill an array are not inlined, to
-# keep the generated function quick to compile.
-@noinline function _assemble_chunks(::Type{T}, dims::Dims, chunks::Vararg{Tuple, M}) where {T, M}
-    arr = Array{T}(undef, dims)
-    i = 0
-    for chunk in chunks, x in chunk
-        arr[i += 1] = x
-    end
-    return arr
-end
-
-# An array of `dims` with the elements of `chunks` at the sorted linear `positions` and `value`
-# elsewhere.
-@noinline function _scatter_chunks(
-        ::Type{T}, dims::Dims, value, positions::Vector{Int}, chunks::Vararg{Tuple, M}
-    ) where {T, M}
-    arr = _filled_array(T, value, positions, dims...)
-    i = 0
-    for chunk in chunks, x in chunk
-        arr[positions[i += 1]] = x
-    end
-    return arr
+# Stores `values` in `arr` at `positions[offset + 1]` onwards, and returns `arr`. The values are
+# separate arguments, not tuples or vectors, so that the array is the only allocation and the
+# generated function is quick to compile, also as a `RuntimeGeneratedFunction`. The chunked code
+# stores each position once, which lets the reverse-mode rule (ChainRulesCore extension) pass the
+# cotangent of `arr` on and only index it, so AD sees no mutation.
+@generated function _store_chunk(arr::Array, positions, offset::Int, values::Vararg{Any, N}) where {N}
+    stores = [:(arr[positions[offset + $i]] = values[$i]) for i in 1:N]
+    return Expr(:block, Expr(:meta, :noinline), stores..., :(return arr))
 end
 
 # Invariants: the element type and values are those of `create_array`, and calls that do not
@@ -1561,16 +1548,16 @@ function _chunked_array_expr(T, elems, dims)
     values = Any[
         x isa Symbol ? :($typeassert($x, $_CHUNKED_RUNTIME_ELTYPE)) : x for x in operands[stored]
     ]
-    build = Expr[]
-    chunks = Symbol[]
-    for group in Iterators.partition(values, ARRAY_CHUNK_SIZE)
-        chunk = gensym(:chunk)
-        push!(build, :($chunk = $_tuple_chunk($elT, $(group...))))
-        push!(chunks, chunk)
+    array = gensym(:array)
+    positions = zero_type === nothing ? Base.OneTo(length(operands)) : stored
+    alloc = zero_type === nothing ? :($_undef_array($elT, $dims)) :
+        :($_filled_array($elT, $(zero(zero_type)), $stored, $(dims...)))
+    build = Expr[:($array = $alloc)]
+    for (k, group) in enumerate(Iterators.partition(values, ARRAY_CHUNK_SIZE))
+        offset = (k - 1) * ARRAY_CHUNK_SIZE
+        push!(build, :($array = $_store_chunk($array, $positions, $offset, $(group...))))
     end
-    result = zero_type === nothing ? :($_assemble_chunks($elT, $dims, $(chunks...))) :
-        :($_scatter_chunks($elT, $dims, $(zero(zero_type)), $stored, $(chunks...)))
-    chunked = Expr(:block, build..., result)
+    chunked = Expr(:block, build..., array)
     body = if isempty(runtime)
         chunked
     else

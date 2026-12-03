@@ -142,7 +142,7 @@ function max_call_args(ex)
     here = ex.head === :call && !fallback ? length(ex.args) : 0
     return max(here, maximum(max_call_args, ex.args; init = 0))
 end
-is_chunked(ex) = occursin(r"_(assemble|scatter)_chunks", string(ex))
+is_chunked(ex) = occursin(r"_(undef|filled)_array", string(ex))
 
 inputs = (
     rand(NV), rand(Float32, NV), rand(1:5, NV), rand(ComplexF64, NV),
@@ -262,7 +262,7 @@ inputs = (
         elems = [xs[mod1(i, NV)] + i for i in 1:(NV^2)]
         elems[7] = zero_lit(0)
         ex = string(toexpr(MakeArray(elems, Array)))
-        @test !occursin("_scatter_chunks", ex)
+        @test !occursin("_filled_array", ex)
         ref = reference(elems, Vector{Float64}(undef, 0))
         f = chunked(elems, Vector{Float64})
         for x in inputs
@@ -366,25 +366,51 @@ inputs = (
         end
     end
 
-    @testset "rrules of the pieces" begin
-        y, back = rrule(Code._tuple_chunk, Float64, 1, 2.0f0)
-        @test y === (1.0, 2.0)
-        @test @inferred(back((3.0, 4.0))) == (NoTangent(), NoTangent(), 3.0, 4.0)
-        @test back(ZeroTangent()) == (NoTangent(), NoTangent(), ZeroTangent(), ZeroTangent())
-
-        y, back = rrule(Code._assemble_chunks, Float64, (3, 1), (1.0, 2.0), (3.0,))
-        @test same(y, reshape([1.0, 2.0, 3.0], 3, 1))
-        @test back([4.0; 5.0; 6.0;;]) == (NoTangent(), NoTangent(), NoTangent(), (4.0, 5.0), (6.0,))
-
-        y, back = rrule(Code._scatter_chunks, Float64, (2, 2), 0, [2, 3], (5.0, 7.0))
-        @test same(y, [0.0 7.0; 5.0 0.0])
-        @test back([1.0 3.0; 2.0 4.0]) == (NoTangent(), NoTangent(), NoTangent(), NoTangent(), NoTangent(), (2.0, 3.0))
+    @testset "rrule of the stores" begin
+        arr = zeros(2, 2)
+        y, back = rrule(Code._store_chunk, arr, [2, 3], 0, 5.0, 7)
+        @test y === arr && y == [0.0 7.0; 5.0 0.0]
+        dy = [1.0 3.0; 2.0 4.0]
+        cotangents = @inferred back(dy)
+        @test cotangents == (NoTangent(), dy, NoTangent(), NoTangent(), 2.0, 3.0)
+        @test dy == [1.0 3.0; 2.0 4.0]
 
         # An output with no contribution to the derivative gives zero cotangents.
-        _, back = rrule(Code._assemble_chunks, Float64, (2,), (1.0,), (2.0,))
-        @test back(ZeroTangent()) == (NoTangent(), NoTangent(), NoTangent(), ZeroTangent(), ZeroTangent())
-        _, back = rrule(Code._scatter_chunks, Float64, (2,), 0, [2], (5.0,))
-        @test back(ZeroTangent()) == (NoTangent(), NoTangent(), NoTangent(), NoTangent(), NoTangent(), ZeroTangent())
+        @test back(ZeroTangent()) == (NoTangent(), ZeroTangent(), NoTangent(), NoTangent(), ZeroTangent(), ZeroTangent())
+    end
+
+    @testset "reverse mode over several stores, $name" for (name, banded) in (("dense", false), ("zeros", true))
+        x = Sym{SymReal}(:chunk_p; type = Real)
+        coefs = [banded && iseven(i) ? 0 : i for i in 1:96]
+        elems = [c == 0 ? zero_lit(0) : c * x for c in coefs]
+        f = eval(toexpr(Func([x], [], MakeArray(elems, Array))))
+        weights = collect(96.0:-1:1)
+        y, back = @invokelatest Zygote.pullback(f, 0.5)
+        @test y == 0.5 .* coefs
+        @test @invokelatest(back(weights)) == (sum(weights .* coefs),)
+        # The pullback leaves the cotangent it is given unchanged, and can be called again.
+        @test weights == 96:-1:1
+        @test @invokelatest(back(weights)) == (sum(weights .* coefs),)
+    end
+
+    @testset "the limit on elements computed at run time" begin
+        x = Sym{SymReal}(:chunk_p; type = Real)
+        n = Code.CHUNKED_ARRAY_MAX_RUNTIME_ELEMS
+        @test is_chunked(toexpr(MakeArray(fill(x, n), Array)))
+        @test !is_chunked(toexpr(MakeArray(fill(x, n + 1), Array)))
+        # Number literals do not count.
+        @test is_chunked(toexpr(MakeArray([fill(x, n); fill(zero_lit(2), n)], Array)))
+        @test is_chunked(toexpr(MakeArray(fill(zero_lit(2), 2n), Array)))
+    end
+
+    @testset "runtime generated function of a large array" begin
+        vars = [Sym{SymReal}(Symbol(:chunk_v, i); type = Real) for i in 1:128]
+        ex = toexpr(Func([DestructuredArgs(vars, :arg)], [], MakeArray(vars, Array)))
+        f = RuntimeGeneratedFunction(@__MODULE__, @__MODULE__, ex)
+        v = collect(1.0:128)
+        @test same(@invokelatest(f(v)), v)
+        allocations(g, x) = (g(x); @allocated g(x))
+        @test @invokelatest(allocations(f, v)) <= @invokelatest(allocations(copy, v))
     end
 
     @testset "abstract component types keep the single call, $dims" for dims in ((64,), (8, 8))
@@ -421,7 +447,7 @@ inputs = (
     @testset "allocations of dense output, $n" for n in (64, 256, 1024)
         vars = [Sym{SymReal}(Symbol(:chunk_v, i); type = Real) for i in 1:n]
         body(similarto) = Func([DestructuredArgs(vars, :arg), :proto], [], MakeArray(vars, similarto))
-        @test is_chunked(toexpr(body(Array)))
+        @test is_chunked(toexpr(body(Array))) == (n <= Code.CHUNKED_ARRAY_MAX_RUNTIME_ELEMS)
         f = eval(toexpr(body(Array)))
         ref = eval(toexpr(body(:proto)))
         proto = Float64[]

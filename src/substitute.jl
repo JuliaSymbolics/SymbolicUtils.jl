@@ -1011,15 +1011,14 @@ function _scalarize_slice_entry(x::BasicSymbolic{T}, partial_slice::Bool) where 
     if partial_slice && has_coeff && nmat == 1
         return first(args) * _scalarize_slice_entry(last(args)[idxs...], partial_slice)
     end
-    nmat == 2 && length(idxs) == 2 || return x
+    !has_coeff && nmat == 2 && length(idxs) == 2 || return x
     left, right = args[end - 1], args[end]
     symtype(left) <: Matrix && _is_dense_replication_row(right) || return x
     lsh = shape(left)
     lsh isa ShapeVecT && length(lsh) == 2 && length(lsh[2]) == 1 || return x
     lentry = _scalarize_slice_entry(left[idxs[1], only(lsh[2])], partial_slice)
     rentry = right[1, idxs[2]]
-    entry = _singleton_matmul_entry(lentry, rentry)
-    return has_coeff ? first(args) * entry : entry
+    return _singleton_matmul_entry(lentry, rentry)
 end
 
 function _getindex_scal(::typeof(getindex), x::BasicSymbolic{T}, ::Val{toplevel}) where {T, toplevel}

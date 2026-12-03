@@ -218,15 +218,8 @@ end
     @testset "Small replication slices" begin
         @syms L[1:3, 0:0] R[5:5, 1:4] c
         unknown = Sym{SymReal}(:unknown; type = AbstractMatrix{Float64}, shape = ShapeVecT((1:3, 1:1)))
-        for product in (c * L * R, L * fill(2, 1, 4), unknown * ones(1, 4))
+        for product in (c * L * R, c * L * ones(Int, 1, 4), L * fill(2, 1, 4), unknown * ones(1, 4))
             @test isequal(scalarize(product[2:3, 3:3]), [product[r, 3] for r in 2:3, _ in 1:1])
-        end
-        entries = scalarize((c * L * ones(Int, 1, 4))[2:3, 3:3])
-        @test size(entries) == (2, 1)
-        for (i, r) in enumerate(2:3)
-            @test Set(search_variables(entries[i, 1])) == Set((c, L[r, 0]))
-            rules = Dict(c => 8, L[r, 0] => 3)
-            @test unwrap_const(substitute(entries[i, 1], rules; fold = Val(true))) === 24
         end
 
         function replication_allocations(n)
@@ -241,6 +234,28 @@ end
         small = replication_allocations(96)
         large = replication_allocations(192)
         @test large < 2 * small
+    end
+
+    @testset "Scaled Bool replication" begin
+        @syms Z[1:2, 1:1]::Bool c::Bool
+        a = reshape([true, false], 2, 1)
+        b = fill(true, 1, 3)
+        entry = scalarize((c * Z * b)[:, 2:2])[1]
+        @test unwrap_const(substitute(entry, Dict(Z => a, c => true); fold = Val(true))) === true
+        f = Func([Z, c], [], entry)
+        @test Base.invokelatest(eval(toexpr(f)), a, true) === true
+    end
+
+    @testset "Scaled Float32 replication" begin
+        @syms Z[1:2, 1:1]::Float32 c::Float32
+        a = Float32[0.0; 1.0;;]
+        b = ones(Float32, 1, 3)
+        entry = scalarize((c * Z * b)[:, 2:2])[1]
+        @test unwrap_const(substitute(entry, Dict(Z => a, c => -2.0f0); fold = Val(true))) === 0.0f0
+        f = Func([Z, c], [], entry)
+        for expr in (toexpr(f), fast_toexpr(f, IRStructure{SymReal}(), Dict{Any, Any}()))
+            @test Base.invokelatest(eval(expr), a, -2.0f0) === 0.0f0
+        end
     end
 
     @testset "Full sum and scalar quotient slices" begin

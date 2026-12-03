@@ -1,3 +1,4 @@
+using SparseArrays: sparse
 using SymbolicUtils, Test
 using SymbolicUtils: IRStructure, iscall, isconst, operation, scalarize, search_variables, shape,
     Sym, SymReal, ShapeVecT, unwrap_const
@@ -71,10 +72,10 @@ end
     end
 
     @testset "Staged singleton product folding" begin
-        @syms X[1:2, 1:1]::Float32 A[1:2, 1:1]::Bool B[1:1, 1:3]::Bool
+        @syms X[1:2, 1:1]::Float32 A[1:2, 1:1]::Bool
         for (product, rules, expected) in (
                 (X * ones(1, 3), Dict(X => Float32[2; 3;;]), 2.0),
-                (A * B, Dict(A => fill(true, 2, 1), B => fill(true, 1, 3)), 1),
+                (A * fill(true, 1, 3), Dict(A => fill(true, 2, 1)), 1),
             )
             entry = scalarize(product[:, 2:2])[1, 1]
             @test isequal(scalarize(entry), entry)
@@ -83,21 +84,35 @@ end
             @test isconst(result)
             @test unwrap_const(result) === expected
         end
+
+        @syms X64[1:2, 1:1]::Float64 Z[1:2, 1:1]::Float64 Y[1:2, 1:3]::Float64
+        entry = scalarize((X64 * ones(1, 3))[:, 2:2] - Y[:, 2:2])[1, 1]
+        composed = substitute(entry, Dict(X64 => sqrt.(Z)))
+        @test isequal(scalarize(composed), composed)
+        @test isequal(scalarize(composed, Val(true)), composed)
+        pending = substitute(composed, Dict(Z => [4.0; 9.0;;], Y => fill(0.5, 2, 3)))
+        @test unwrap_const(scalarize(scalarize(pending, Val(true)), Val(true))) === 1.5
     end
 
-    @testset "Signed zero in singleton products" begin
+    @testset "Signed zero and nonfinite singleton products" begin
         @syms X[1:2, 1:1] X64[1:2, 1:1]::Float64
-        @syms R[1:1, 1:3] M[1:2, 1:1]::Bool
+        @syms L[1:2, 1:1] R[1:1, 1:3] M[1:2, 1:1]::Bool
         x = [-0.0; 0.0;;]
         r = ones(1, 3)
         mask = reshape([false, true], 2, 1)
-        for (product, inputs, args) in (
-                (X * r, [X], (x,)),
-                (X64 * r, [X64], (x,)),
+        complex_unit = ones(ComplexF16, 1, 3)
+        signed_zero = fill(ComplexF16(-0.0, 0.0), 2, 1)
+        for (product, inputs, (a, b)) in (
+                (X * r, [X], (x, r)),
+                (X64 * r, [X64], (x, r)),
                 (M * R, [M, R], (mask, fill(-2.0, 1, 3))),
                 (M * R, [M, R], (mask, fill(-2.0 - 3.0im, 1, 3))),
+                (M * R, [M, R], (mask, fill(Inf, 1, 3))),
+                (L * R, [L, R], (fill(ComplexF16(0, 0), 2, 1), fill(ComplexF16(-1, 0), 1, 3))),
+                (L * R, [L, R], (fill(Complex{BigFloat}(0, 0), 2, 1), fill(Complex{BigFloat}(-1, 0), 1, 3))),
+                (L * complex_unit, [L], (signed_zero, complex_unit)),
             )
-            a, b = length(args) == 1 ? (only(args), r) : args
+            args = length(inputs) == 1 ? (a,) : (a, b)
             expected = (a * b)[1, 2]
             entry = scalarize(product[:, 2:2])[1, 1]
             rules = Dict(zip(inputs, args))
@@ -107,6 +122,18 @@ end
                 @test isequal(Base.invokelatest(eval(expr), args...), expected)
             end
         end
+
+        a = sparse([2], [1], [1.0], 2, 1)
+        b = fill(Inf, 1, 3)
+        for (product, rules, expected) in (
+                (L * R, Dict(L => a, R => b), [0.0; Inf;;]),
+                (L * sparse(ones(1, 3)), Dict(L => a), (a * sparse(ones(1, 3)))[:, 2:2]),
+            )
+            entries = scalarize(product[:, 2:2])
+            @test isequal(entries, [product[r, 2] for r in 1:2, _ in 1:1])
+            @test isequal(map(unwrap_const, substitute.(entries, Ref(rules); fold = Val(true))), expected)
+        end
+        @test isequal((a * b)[:, 2:2], [0.0; Inf;;])
     end
 
     @testset "Offset axes" begin
@@ -190,11 +217,15 @@ end
 
     @testset "Small replication slices" begin
         @syms L[1:3, 0:0] R[5:5, 1:4] c
-        entries = scalarize((c * L * R)[2:3, 3:3])
+        unknown = Sym{SymReal}(:unknown; type = AbstractMatrix{Float64}, shape = ShapeVecT((1:3, 1:1)))
+        for product in (c * L * R, L * fill(2, 1, 4), unknown * ones(1, 4))
+            @test isequal(scalarize(product[2:3, 3:3]), [product[r, 3] for r in 2:3, _ in 1:1])
+        end
+        entries = scalarize((c * L * ones(Int, 1, 4))[2:3, 3:3])
         @test size(entries) == (2, 1)
         for (i, r) in enumerate(2:3)
-            @test Set(search_variables(entries[i, 1])) == Set((c, L[r, 0], R[5, 3]))
-            rules = Dict(c => 2, L[r, 0] => 3, R[5, 3] => 4)
+            @test Set(search_variables(entries[i, 1])) == Set((c, L[r, 0]))
+            rules = Dict(c => 8, L[r, 0] => 3)
             @test unwrap_const(substitute(entries[i, 1], rules; fold = Val(true))) === 24
         end
 
@@ -210,6 +241,18 @@ end
         small = replication_allocations(96)
         large = replication_allocations(192)
         @test large < 2 * small
+    end
+
+    @testset "Full sum and scalar quotient slices" begin
+        @syms A[1:2, 1:2] B[1:2, 1:2]
+        a = [2.0 3.0; 5.0 7.0]
+        b = [4.0 1.0; 2.0 3.0]
+        rules = Dict(A => a, B => b)
+        for (parent, expected) in ((A + B, a + b), (A / 2, a / 2))
+            entries = scalarize(parent[:, :])
+            @test isequal(entries, [parent[r, c] for r in 1:2, c in 1:2])
+            @test isequal(map(unwrap_const, substitute.(entries, Ref(rules); fold = Val(true))), expected)
+        end
     end
 
     @testset "Allocation growth" begin

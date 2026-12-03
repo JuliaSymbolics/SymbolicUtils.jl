@@ -951,10 +951,17 @@ promote_symtype(::typeof(_singleton_matmul), ::Type{Bool}, ::Type{Bool}) = Int
 promote_shape(::typeof(_singleton_matmul), ::ShapeT, ::ShapeT) = ShapeVecT()
 scalarization_function(::typeof(_singleton_matmul)) = _scalarize_singleton_matmul
 
-function _scalarize_singleton_matmul(f, x::BasicSymbolic{T}, ::Val) where {T}
-    left, right = arguments(x)
-    isconst(left) && isconst(right) || return x
-    return Const{T}(f(unwrap_const(left), unwrap_const(right)))
+function _scalarize_singleton_matmul(f, x::BasicSymbolic{T}, v::Val{toplevel}) where {T, toplevel}
+    args = arguments(x)
+    left, right = map(args) do arg
+        value = Const{T}(scalarize(arg, v))
+        return toplevel ? substitute(value, EMPTY_DICT; fold = v) : value
+    end
+    if isconst(left) && isconst(right)
+        return Const{T}(f(unwrap_const(left), unwrap_const(right)))
+    end
+    left === args[1] && right === args[2] && return x
+    return maketerm(BasicSymbolic{T}, f, ArgsT{T}((left, right)), metadata(x))
 end
 
 function _singleton_matmul_entry(left::BasicSymbolic{T}, right::BasicSymbolic{T}) where {T}
@@ -965,13 +972,18 @@ function _singleton_matmul_entry(left::BasicSymbolic{T}, right::BasicSymbolic{T}
     return term(_singleton_matmul, left, right; vartype = T)
 end
 
+@cache function _is_dense_replication_row(x::BasicSymbolic)::Bool
+    row = unwrap_const(x)
+    return row isa Matrix{<:Real} && size(row, 1) == 1 && all(isone, row)
+end
+
 # Expand only operations whose selected entry can be computed without scalarizing a parent array.
-function _scalarize_slice_entry(x::BasicSymbolic{T}) where {T}
+function _scalarize_slice_entry(x::BasicSymbolic{T}, partial_slice::Bool) where {T}
     isterm(x) && operation(x) === getindex || return x
     parent, selectors = Iterators.peel(arguments(x))
     iscall(parent) || return x
     f = operation(parent)
-    f === (+) || f === (/) || f === (*) || return x
+    f === (*) || (partial_slice && (f === (+) || f === (/))) || return x
     sh = shape(parent)
     sh isa ShapeVecT && all(i -> unwrap_const(i) isa Int, selectors) || return x
     idxs = map(unwrap_const, Tuple(selectors))
@@ -986,26 +998,26 @@ function _scalarize_slice_entry(x::BasicSymbolic{T}) where {T}
         return mapreduce(+, args) do arg
             ax = shape(arg)
             indices = ntuple(d -> idxs[d] - first(sh[d]) + first(ax[d]), length(sh))
-            _scalarize_slice_entry(arg[indices...])
+            _scalarize_slice_entry(arg[indices...], partial_slice)
         end
     elseif f === (/)
         num, den = args
         is_array_shape(shape(den)) && return x
-        return _scalarize_slice_entry(num[idxs...]) / den
+        return _scalarize_slice_entry(num[idxs...], partial_slice) / den
     end
 
     has_coeff = !is_array_shape(shape(first(args)))
     nmat = length(args) - has_coeff
-    if has_coeff && nmat == 1
-        return first(args) * _scalarize_slice_entry(last(args)[idxs...])
+    if partial_slice && has_coeff && nmat == 1
+        return first(args) * _scalarize_slice_entry(last(args)[idxs...], partial_slice)
     end
     nmat == 2 && length(idxs) == 2 || return x
     left, right = args[end - 1], args[end]
-    lsh, rsh = shape(left), shape(right)
-    lsh isa ShapeVecT && rsh isa ShapeVecT && length(lsh) == length(rsh) == 2 || return x
-    length(lsh[2]) == length(rsh[1]) == 1 || return x
-    lentry = _scalarize_slice_entry(left[idxs[1], only(lsh[2])])
-    rentry = _scalarize_slice_entry(right[only(rsh[1]), idxs[2]])
+    symtype(left) <: Matrix && _is_dense_replication_row(right) || return x
+    lsh = shape(left)
+    lsh isa ShapeVecT && length(lsh) == 2 && length(lsh[2]) == 1 || return x
+    lentry = _scalarize_slice_entry(left[idxs[1], only(lsh[2])], partial_slice)
+    rentry = right[1, idxs[2]]
     entry = _singleton_matmul_entry(lentry, rentry)
     return has_coeff ? first(args) * entry : entry
 end
@@ -1013,7 +1025,15 @@ end
 function _getindex_scal(::typeof(getindex), x::BasicSymbolic{T}, ::Val{toplevel}) where {T, toplevel}
     sh = shape(x)
     if length(sh) > 0
-        return [toplevel ? x[idx] : _scalarize_slice_entry(x[idx]) for idx in eachindex(x)]
+        toplevel && return [x[idx] for idx in eachindex(x)]
+        parent = arguments(x)[1]
+        parent_shape = shape(parent)
+        partial_slice = parent_shape isa ShapeVecT && length(x) < length(parent)
+        f = iscall(parent) ? operation(parent) : nothing
+        if !partial_slice && (f === (+) || f === (/))
+            return [x[idx] for idx in eachindex(x)]
+        end
+        return [_scalarize_slice_entry(x[idx], partial_slice) for idx in eachindex(x)]
     end
 
     args = MData.variant_getfield(x, BSImpl.Term, :args)
@@ -1023,6 +1043,9 @@ function _getindex_scal(::typeof(getindex), x::BasicSymbolic{T}, ::Val{toplevel}
     parent_shape isa Unknown && return x
     all(arg -> unwrap_const(arg) isa Integer, Iterators.drop(args, 1)) || return x
     _skip_indexed_parent_scalarize(parent, parent_shape) && return x
+    if toplevel && iscall(parent) && operation(parent) === (*) && all(isconst, arguments(parent))
+        return substitute(x, EMPTY_DICT; fold = Val(true))
+    end
 
     # Indexed lookups share the cached parent and only read from it.
     values = scalarize_cached(parent, Val(false))

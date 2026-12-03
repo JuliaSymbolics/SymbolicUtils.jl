@@ -171,3 +171,26 @@ end
     v = collect(1.0:70.0); call(ex, v)
     @test v[1] == 70 && v[70] == 1 && all(==(42), v[2:69])
 end
+
+@testset "a last batch of one value that is an array of indices" begin
+    # With a buffer of `Any`, such a call must not be mistaken for one value written to
+    # several indices.
+    @syms q[1:17] qout[1:17]
+    last_value = [CartesianIndex(1), CartesianIndex(2)]
+    inputs = Any[collect(1:16); [last_value]]
+    elems = [q[i] for i in 1:17]
+    exprs = (
+        SU.Const{SymReal}(elems),
+        SU.ArrayMaker{SymReal}([[k:k] for k in 1:17], Any[SU.Const{SymReal}([e]) for e in elems]),
+    )
+    for expr in exprs
+        ex = Code.fast_toexpr(
+            Func([qout, q], [], Code.with_allocator(returns(qout), expr)), IRStructure{SymReal}(), Dict{Any, Any}()
+        )
+        @test nbatches(ex) == 2
+        out = Vector{Any}(undef, 17)
+        call(ex, out, inputs)
+        @test out[1:16] == 1:16
+        @test out[17] === last_value
+    end
+end

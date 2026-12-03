@@ -1259,17 +1259,17 @@ end
 
     # Broadcast single value, array of CartesianIndex (1D)
     buf = zeros(Int, 5)
-    Code.batched_setindex!(buf, 42, [CartesianIndex(1), CartesianIndex(3), CartesianIndex(5)])
+    Code.fill_value_at!(buf, 42, [CartesianIndex(1), CartesianIndex(3), CartesianIndex(5)])
     @test buf == [42, 0, 42, 0, 42]
 
     # Broadcast single value, array of CartesianIndex (2D)
     buf2d = zeros(Int, 3, 3)
-    Code.batched_setindex!(buf2d, -1, [CartesianIndex(1, 1), CartesianIndex(2, 2), CartesianIndex(3, 3)])
+    Code.fill_value_at!(buf2d, -1, [CartesianIndex(1, 1), CartesianIndex(2, 2), CartesianIndex(3, 3)])
     @test buf2d == [-1 0 0; 0 -1 0; 0 0 -1]
 
     # Empty index array is a no-op
     buf = zeros(Int, 3)
-    Code.batched_setindex!(buf, 99, CartesianIndex{1}[])
+    Code.fill_value_at!(buf, 99, CartesianIndex{1}[])
     @test buf == [0, 0, 0]
 end
 

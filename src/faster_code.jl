@@ -583,10 +583,20 @@ by the caller and read back here, while some of the arguments are passed in regi
     end
     return nothing
 end
-@noinline function batched_setindex!(buffer::AbstractArray{T, D}, value::T, idxs::AbstractArray{CartesianIndex{D}}) where {T, D}
+
+"""
+    fill_value_at!(buffer, value, idxs)
+
+Write `value` to the indices `idxs` of `buffer`.
+
+This is not a method of `batched_setindex!`: for a buffer of `Any`, a call with one index
+and a value that is an array of indices would be ambiguous.
+"""
+@noinline function fill_value_at!(buffer::AbstractArray{T, D}, value::T, idxs::AbstractArray{CartesianIndex{D}}) where {T, D}
     @inbounds for idx in idxs
         buffer[idx] = value
     end
+    return nothing
 end
 
 """
@@ -1877,7 +1887,7 @@ function emit_constant_writes!(
         vidxs = by_value[val]
         if val isa Expr
             # Directly interpolating an array into an expression avoids the allocation.
-            declare!(cs, :_, Expr(:call, batched_setindex!, dest, val, vidxs))
+            declare!(cs, :_, Expr(:call, fill_value_at!, dest, val, vidxs))
         elseif length(vidxs) >= SCALAR_WRITE_REPEAT_MIN
             declare!(cs, :_, Expr(:call, fill_constant_at!, dest, val, vidxs))
         else

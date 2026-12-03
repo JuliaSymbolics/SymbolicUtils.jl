@@ -914,6 +914,29 @@ end
 
 scalarization_function(::typeof(getindex)) = _getindex_scal
 
+function _skip_indexed_parent_scalarize(parent::BasicSymbolic{T}, parent_shape::ShapeVecT) where {T}
+    iscall(parent) || return false
+    f = operation(parent)
+    (f isa BasicSymbolic{T} || f isa Operator) && return true
+    sf = scalarization_function(f)
+    if sf === _inv_scal
+        return true
+    elseif sf === _default_scalarize
+        return is_array_shape(parent_shape)
+    elseif sf === _scalarize_rdiv
+        if isdiv(parent)
+            den = MData.variant_getfield(parent, BSImpl.Div, :den)
+            return is_array_shape(shape(den))
+        end
+        pargs = arguments(parent)
+        return length(pargs) >= 2 && is_array_shape(shape(pargs[2]))
+    elseif sf === _scalarize_ldiv
+        pargs = arguments(parent)
+        return !isempty(pargs) && is_array_shape(shape(pargs[1]))
+    end
+    return false
+end
+
 function _getindex_scal(::typeof(getindex), x::BasicSymbolic{T}, ::Val{toplevel}) where {T, toplevel}
     sh = shape(x)
     if length(sh) > 0
@@ -926,6 +949,7 @@ function _getindex_scal(::typeof(getindex), x::BasicSymbolic{T}, ::Val{toplevel}
     parent_shape = shape(parent)
     parent_shape isa Unknown && return x
     all(arg -> unwrap_const(arg) isa Integer, Iterators.drop(args, 1)) || return x
+    _skip_indexed_parent_scalarize(parent, parent_shape) && return x
 
     # Indexed lookups share the cached parent and only read from it.
     values = scalarize_cached(parent, Val(false))

@@ -171,14 +171,14 @@ function single_call(elems, T, elT = nothing)
 end
 default_lowering(x) = Base.remove_linenums!(toexpr(x))
 
-# A number whose `toexpr` method is redefined while a caller of `toexpr` is running.
-struct WorldProbe <: Real end
+# Numbers that get a new `toexpr` method while a caller of `toexpr` is running. Each case uses its
+# own `K`, because Julia 1.10 does not keep a twice replaced method visible to an older world.
+struct WorldProbe{K} <: Real end
 Code.toexpr(::WorldProbe, st) = 1
 
-function lower_after_redefinition(n, st)
-    own = toexpr(WorldProbe(), st)
-    @eval Code.toexpr(::WorldProbe, st) = $(own + 1)
-    return own, toexpr(MakeArray(fill(WorldProbe(), n), Array), st)
+function lower_after_new_method(::Val{K}, n, st) where {K}
+    @eval Code.toexpr(::WorldProbe{$K}, st) = 2
+    return toexpr(MakeArray(fill(WorldProbe{K}(), n), Array), st)
 end
 
 @testset "MakeArray is not chunked by default" begin
@@ -214,9 +214,8 @@ end
 
 # Elements are lowered by the methods the caller of `toexpr` sees, opted in or not.
 @testset "opting in keeps the caller's world, $n" for n in (1, 64)
-    for st in (Code.LazyState(), opted_in())
-        own, ex = lower_after_redefinition(n, st)
-        @test Core.eval(Module(), ex) == fill(own, n)
+    for (K, st) in ((2n, Code.LazyState()), (2n + 1, opted_in()))
+        @test Core.eval(Module(), lower_after_new_method(Val(K), n, st)) == fill(1, n)
     end
 end
 

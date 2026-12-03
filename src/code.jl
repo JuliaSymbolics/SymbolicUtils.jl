@@ -1425,12 +1425,11 @@ function _chunked_toexpr(a::MakeArray, st)
     # each is read once and is done with before the next is read.
     numeric = Ref(true)
     elems = [(numeric[] &= _is_numeric_element(x); toexpr(x, st)) for x in a.elems]
-    if _use_chunked_array(a, T, numeric[], elems)
-        # Called through an `Any`, so that compiling the default path does not infer the chunk
-        # building. Unlike `invokelatest`, this stays in the caller's world.
-        build = Ref{Any}(_chunked_array_expr)[]
-        return build(T, elems, size(a.elems))::Expr
-    end
+    # Called through an `Any`, so that compiling the default path does not infer the chunk
+    # building. Unlike `invokelatest`, this stays in the caller's world.
+    chunk = Ref{Any}(_maybe_chunked_array_expr)[]
+    chunked = chunk(a, T, numeric[], elems)::Union{Expr, Nothing}
+    chunked === nothing || return chunked
     return quote
         $create_array(
             $T,
@@ -1440,6 +1439,12 @@ function _chunked_toexpr(a::MakeArray, st)
             $(elems...),
         )
     end
+end
+
+# The chunked code for the lowered `elems`, or `nothing` if they need the single call.
+function _maybe_chunked_array_expr(a::MakeArray, T, numeric, elems)
+    _use_chunked_array(a, T, numeric, elems) || return nothing
+    return _chunked_array_expr(T, elems, size(a.elems))
 end
 
 _is_numeric_element(x::BasicSymbolic) = symtype(x) <: Number

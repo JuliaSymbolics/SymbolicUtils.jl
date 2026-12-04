@@ -788,6 +788,13 @@ end
     ir = IRStructure{SymReal}()
     subber = IRSubstituter{true}(ir, Dict{typeof(expr), typeof(expr)}())
     @test unwrap_const(subber(expr))::Float64 ≈ (2.0 + sin(1.0))
+
+    # The call to fold is the expression itself (ModelingToolkit.jl#5445)
+    for (expr, val) in ((SU.Term{SymReal}(sin, [1.0]; type = Real, shape = UnitRange{Int}[]), sin(1.0)),
+                        (SU.Term{SymReal}(length, [SU.Const{SymReal}("abc.json")]; type = Real, shape = UnitRange{Int}[]), 8))
+        subber = IRSubstituter{true}(IRStructure{SymReal}(), Dict{typeof(expr), typeof(expr)}())
+        @test isequal(unwrap_const(subber(expr)), val)
+    end
 end
 
 @testset "`get_canonical_expr!` when a rebuilt node folds to a constant" begin

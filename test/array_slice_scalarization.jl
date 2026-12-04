@@ -2,8 +2,8 @@ using LinearAlgebra: Diagonal
 using SparseArrays: sparse
 using SymbolicUtils, Test
 using SymbolicUtils: Const, IRStructure, IRSubstituter, iscall, isconst, operation, scalarize, search_variables, shape,
-    search_variables!, Sym, SymReal, ShapeVecT, unwrap_const
-using SymbolicUtils.Code: DestructuredArgs, Func, fast_toexpr, toexpr
+    ifelse_branching, populate_ir!, replace_node!, search_variables!, Sym, SymReal, ShapeVecT, unwrap_const
+using SymbolicUtils.Code: Assignment, DestructuredArgs, Func, Let, fast_toexpr, toexpr
 
 struct WrappedFloat <: Real
     value::Float64
@@ -90,6 +90,75 @@ end
         check_residual(Float64)
         check_residual(Real)
         check_residual(Real, true)
+    end
+
+    @testset "Replication follows ordered assignments" begin
+        @syms X[1:2, 1:1]::Float64 Y[1:2, 1:1]::Float64 saved updated take_product::Bool
+        entries = scalarize((X * ones(1, 3))[:, 2:3])
+        for generate in codegens
+            result = [saved, entries[2, 2]]
+            save = Assignment(saved, entries[1, 1])
+            rebind = Let([save, Assignment(X, Y)], result, false)
+            rhs = Let([save, Assignment(X, Y), Assignment(updated, entries[2, 2])], [saved, updated], false)
+            mutate = Let([save, Assignment(updated, term(setindex!, X, 4.0, 2, 1; type = Matrix{Float64}))], result, false)
+            x = view([1.0; 2.0;;], :, :)
+            y = view([3.0; 4.0;;], :, :)
+            @test Base.invokelatest(eval(generate(Func([X, Y], [], rebind))), x, y) == [1.0, 4.0]
+            @test Base.invokelatest(eval(generate(Func([X, Y], [], rhs))), x, y) == [1.0, 4.0]
+            @test Base.invokelatest(eval(generate(Func([X], [], mutate))), x) == [1.0, 4.0]
+
+            choice = ifelse_branching(take_product, entries[1, 1], 0.0)
+            lazy = Let([Assignment(saved, choice)], saved, false)
+            f = eval(generate(Func([X, take_product], [], lazy)))
+            incompatible_column = view(ones(2, 2), :, :)
+            @test Base.invokelatest(f, incompatible_column, false) === 0.0
+            @test_throws DimensionMismatch Base.invokelatest(f, incompatible_column, true)
+        end
+    end
+
+    @testset "Bindings discovered after replacing a replication column" begin
+        for width in (1, 2)
+            @syms X[1:2, 1:width]::Float64 S[1:2, 1:width]::Real Y[1:2, 1:3]::Float64
+            column = width == 1 ? X : X[:, 1:1]
+            entry = scalarize((column * ones(1, 3))[:, 2:2] - Y[:, 2:2])[1, 1]
+            ir = IRStructure{SymReal}()
+            populate_ir!(ir, entry)
+            replace_node!(ir, X, S)
+            vars = Set{typeof(X)}()
+            search_variables!(vars, ir, entry)
+            y = Y[1, 2]
+            @test vars == Set((S, y))
+            values = Dict(S => fill(4.0, 2, width), y => 1.0, X[1, 1] => 4.0)
+            inputs = collect(vars)
+            f = Func([DestructuredArgs(inputs)], [], entry)
+            expr = fast_toexpr(f, ir, Dict{Any, Any}(:sort_addmul => false))
+            @test Base.invokelatest(eval(expr), map(v -> values[v], inputs)) === 3.0
+        end
+    end
+
+    @testset "Folded selected column allocations" begin
+        function fold_column(n, via_ir)
+            @syms X[1:n, 1:1]::Int
+            row = ones(1, n)
+            entries = scalarize((X * row)[:, 2:2])
+            input = view(reshape(collect(1:n), n, 1), :, :)
+            expected = (input * row)[:, 2:2]
+            rules = Dict(X => input)
+            ir_rules = Dict(X => Const{SymReal}(input))
+            fold_entries() = if via_ir
+                IRSubstituter{true}(IRStructure{SymReal}(), ir_rules)(entries)
+            else
+                substitute(entries, rules; fold = Val(true))
+            end
+            @test isequal(map(unwrap_const, fold_entries()), expected)
+            return @allocated fold_entries()
+        end
+
+        for via_ir in (false, true)
+            small = fold_column(48, via_ir)
+            large = fold_column(96, via_ir)
+            @test large < 5 * small
+        end
     end
 
     @testset "Generated selected column allocations" begin

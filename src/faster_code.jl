@@ -1393,14 +1393,21 @@ function codegen_function!(
         ::typeof(SymbolicUtils._replicated_column_entry), cs::CodegenState{T},
         expr::BasicSymbolic{T}, expr_idx::Integer
     ) where {T}
-    entry, column, row, i, j = map(Base.Fix1(getindex, cs.ir), Graphs.outneighbors(cs.ir.dependency_graph, expr_idx))
-    E = replication_codegen_scalar_type(cs.rewrites, entry, column, row)
-    if E !== nothing
-        return codegen!(cs, expr_idx, Expr(:call, SymbolicUtils._replicated_scalar_entry, E, cs(entry), cs(row), cs(j)))
+    ir = cs.ir
+    entry, product, i, j = Graphs.outneighbors(ir.dependency_graph, expr_idx)
+    if SymbolicUtils._is_replication_product(ir[product])
+        column, row = Graphs.outneighbors(ir.dependency_graph, product)
+        source = SymbolicUtils._replicated_column_source(ir, column)
+        E = replication_codegen_scalar_type(cs.rewrites, ir[entry], ir[column], ir[row], ir[source])
+        if E !== nothing
+            return codegen!(
+                cs, expr_idx,
+                Expr(:call, SymbolicUtils._replicated_scalar_entry, E, codegen_ir!(cs, entry), codegen_ir!(cs, row), codegen_ir!(cs, j))
+            )
+        end
     end
 
-    product = term(SymbolicUtils._replicated_column_product, column, row; vartype = T, type = Any, shape = ShapeVecT())
-    return codegen!(cs, expr_idx, Expr(:call, getindex, cs(product), cs(i), cs(j)))
+    return codegen!(cs, expr_idx, Expr(:call, getindex, codegen_ir!(cs, product), codegen_ir!(cs, i), codegen_ir!(cs, j)))
 end
 
 function codegen_function!(@nospecialize(op), cs::CodegenState{T}, expr::BasicSymbolic{T}, expr_idx::Integer) where {T}

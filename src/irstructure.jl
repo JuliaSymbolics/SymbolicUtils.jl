@@ -607,16 +607,24 @@ function _unsearched_reachability!(
     return reachability
 end
 
+function _replicated_column_source(ir::IRStructure, idx::Int32)
+    column = ir[idx]
+    iscall(column) && operation(column) === getindex || return idx
+    neighbors = Graphs.outneighbors(ir.dependency_graph, idx)
+    length(neighbors) == 3 || return idx
+    parent, i, j = neighbors
+    return _is_plain_replication_slice(ir[parent], (ir[i], ir[j])) ? parent : idx
+end
+
 function _variable_search_neighbors(ir::IRStructure, idx::Int32)
     neighbors = Graphs.outneighbors(ir.dependency_graph, idx)
     expr = ir[idx]
     if iscall(expr) && operation(expr) === _replicated_column_entry
-        return _replicated_search_args(arguments(expr), neighbors) do column_idx
-            if _is_plain_replication_slice(ir[column_idx])
-                return first(Graphs.outneighbors(ir.dependency_graph, column_idx))
-            end
-            return column_idx
-        end
+        entry, product, i, j = neighbors
+        _is_replication_product(ir[product]) || return (product, i, j)
+        column, row = Graphs.outneighbors(ir.dependency_graph, product)
+        source = _replicated_column_source(ir, column)
+        return _replicated_search_args(ir[source], ir[row], (entry, j), (source, row, i, j))
     end
     return neighbors
 end

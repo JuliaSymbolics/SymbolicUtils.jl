@@ -450,14 +450,10 @@ function mark_replication_matrix_binding!(rewrites, arg)
     return nothing
 end
 
-function replication_matrix_is_bound(rewrites, column)
-    return SymbolicUtils.isconst(column) || haskey(rewrites, column) ||
-        (iscall(column) && operation(column) === getindex && replication_matrix_is_bound(rewrites, arguments(column)[1]))
-end
-
-function replication_codegen_scalar_type(rewrites, entry, column, row)
-    if (SymbolicUtils.isconst(entry) || haskey(rewrites, entry)) && !replication_matrix_is_bound(rewrites, column)
-        return SymbolicUtils._replicated_scalar_type(column, row)
+function replication_codegen_scalar_type(rewrites, entry, column, row, source)
+    if (SymbolicUtils.isconst(entry) || haskey(rewrites, entry)) &&
+            !SymbolicUtils.isconst(column) && !haskey(rewrites, column) && !haskey(rewrites, source)
+        return SymbolicUtils._replicated_scalar_type(source, row)
     end
     return nothing
 end
@@ -466,7 +462,7 @@ const REPLICATION_PRODUCTS_KEY = gensym(:replication_products)
 
 function with_replication_products(f, st)
     rewrites = st.rewrites
-    products = Dict{Tuple{BasicSymbolic, BasicSymbolic}, Symbol}()
+    products = Dict{BasicSymbolic, Symbol}()
     previous = get(rewrites, REPLICATION_PRODUCTS_KEY, nothing)
     rewrites[REPLICATION_PRODUCTS_KEY] = products
     body = try
@@ -483,21 +479,29 @@ function with_replication_products(f, st)
 end
 
 function function_to_expr(::typeof(SymbolicUtils._replicated_column_entry), O::BasicSymbolic, st)
-    entry, column, row, i, j = arguments(O)
-    E = replication_codegen_scalar_type(st.rewrites, entry, column, row)
-    if E !== nothing
-        return Expr(:call, SymbolicUtils._replicated_scalar_entry, E, toexpr(entry, st), toexpr(row, st), toexpr(j, st))
+    entry, product, i, j = arguments(O)
+    if SymbolicUtils._is_replication_product(product)
+        column, row = arguments(product)
+        source = SymbolicUtils._replicated_column_source(column)
+        E = replication_codegen_scalar_type(st.rewrites, entry, column, row, source)
+        if E !== nothing
+            return Expr(:call, SymbolicUtils._replicated_scalar_entry, E, toexpr(entry, st), toexpr(row, st), toexpr(j, st))
+        end
     end
+    return Expr(:call, getindex, toexpr(product, st), toexpr(i, st), toexpr(j, st))
+end
 
+function function_to_expr(::typeof(SymbolicUtils._replicated_column_product), O::BasicSymbolic, st)
+    column, row = arguments(O)
     product = Expr(:call, SymbolicUtils._replicated_column_product, toexpr(column, st), toexpr(row, st))
     products = get(st.rewrites, REPLICATION_PRODUCTS_KEY, nothing)
     if products !== nothing
-        name = get!(() -> gensym(:product), products, (column, row))
+        name = get!(() -> gensym(:product), products, O)
         # Initialize at the first executed use, including inside a conditional branch.
         init = Expr(:if, Expr(:call, !, Expr(:isdefined, name)), Expr(:(=), name, product))
         product = Expr(:block, init, name)
     end
-    return Expr(:call, getindex, product, toexpr(i, st), toexpr(j, st))
+    return product
 end
 
 function function_to_expr(::Type{ArrayOp{T}}, O::BasicSymbolic{T}, st) where {T}
@@ -1140,22 +1144,15 @@ function toexpr(l::Let, st)
     for asg in dargs
         union_rewrites!(st.rewrites, get_rewrites(asg.lhs))
         mark_replication_matrix_binding!(st.rewrites, asg.lhs)
-        binding = if l.let_block
-            lhs = manual_dispatch_toexpr(asg.lhs, st)
-            rhs = with_replication_products(() -> manual_dispatch_toexpr(asg.rhs, st), st)
-            Expr(:(=), lhs, rhs)
-        else
-            toexpr(asg, st)
-        end
-        push!(bindings.args, binding)
+        lhs = manual_dispatch_toexpr(asg.lhs, st)
+        rhs = with_replication_products(() -> manual_dispatch_toexpr(asg.rhs, st), st)
+        push!(bindings.args, Expr(:(=), lhs, rhs))
     end
 
-    if l.let_block
-        body = with_replication_products(() -> manual_dispatch_toexpr(l.body, st), st)
-        return Expr(:let, bindings, body)
-    end
-    isempty(bindings.args) && return manual_dispatch_toexpr(l.body, st)
-    push!(bindings.args, manual_dispatch_toexpr(l.body, st))
+    !l.let_block && isempty(dargs) && return manual_dispatch_toexpr(l.body, st)
+    body = with_replication_products(() -> manual_dispatch_toexpr(l.body, st), st)
+    l.let_block && return Expr(:let, bindings, body)
+    push!(bindings.args, body)
     return bindings
 end
 

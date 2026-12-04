@@ -433,7 +433,7 @@ function _search_variables_impl!(buffer, expr::BasicSymbolic{T}, is_atomic::F, r
             if f isa BasicSymbolic{T}
                 _search_variables_impl!(buffer, f, is_atomic, recurse, seen)
             end
-            search_args = f === _replicated_column_entry ? _replicated_search_args(_replicated_column_source, args, args) : args
+            search_args = f === _replicated_column_entry ? _replicated_search_args(args) : args
             for arg in search_args
                 _search_variables_impl!(buffer, arg, is_atomic, recurse, seen)
             end
@@ -970,11 +970,15 @@ end
     return column * row
 end
 
-_replicated_column_entry(_, column, row, i, j) = _replicated_column_product(column, row)[i, j]
+_replicated_column_entry(_, product, i, j) = product[i, j]
 _replicated_scalar_entry(::Type{E}, entry, row, j) where {E} = _singleton_matmul(convert(E, entry), row[1, j])
 
-function _replicated_scalar_type(column::BasicSymbolic, row::BasicSymbolic)
-    C = symtype(column)
+_is_replication_product(x) = iscall(x) && operation(x) === _replicated_column_product
+promote_shape(::typeof(_replicated_column_product), ::ShapeT, ::ShapeT) = ShapeVecT()
+
+function _replicated_scalar_type(source::BasicSymbolic, row::BasicSymbolic)
+    iscall(source) && operation(source) === getindex && return nothing
+    C = symtype(source)
     if _use_singleton_matmul(C, typeof(unwrap_const(row))) &&
             (C <: ReplicationFloatMatrix || _is_dense_replication_row(row))
         return eltype(C)
@@ -982,53 +986,78 @@ function _replicated_scalar_type(column::BasicSymbolic, row::BasicSymbolic)
     return nothing
 end
 
-function _replicated_search_args(column_source::F, args, neighbors) where {F}
-    if _replicated_scalar_type(args[2], args[3]) !== nothing
-        return (neighbors[1], neighbors[5])
-    end
-    return (column_source(neighbors[2]), neighbors[3], neighbors[4], neighbors[5])
-end
+_replicated_search_args(source, row, scalar_args, matrix_args) =
+    _replicated_scalar_type(source, row) === nothing ? matrix_args : scalar_args
 
 function _replicated_column_source(column)
     return _is_plain_replication_slice(column) ? arguments(column)[1] : column
 end
 
+function _replicated_search_args(args)
+    entry, product, i, j = args
+    _is_replication_product(product) || return (product, i, j)
+    column, row = arguments(product)
+    source = _replicated_column_source(column)
+    return _replicated_search_args(source, row, (entry, j), (source, row, i, j))
+end
+
+function _replicated_fold_scalar_type(entry, product, j)
+    isconst(entry) && isconst(j) && _is_replication_product(product) || return nothing
+    column, row = arguments(product)
+    !isconst(column) && isconst(row) || return nothing
+    return _replicated_scalar_type(_replicated_column_source(column), row)
+end
+
 function _can_fold_replicated_column(args)
-    entry, column, row, i, j = args
-    isconst(row) && isconst(j) || return false
-    return isconst(column) ? isconst(i) : isconst(entry) && _replicated_scalar_type(column, row) !== nothing
+    entry, product, i, j = args
+    return (isconst(product) && isconst(i) && isconst(j)) ||
+        _replicated_fold_scalar_type(entry, product, j) !== nothing
 end
 
 function combine_fold(
         ::Type{T}, op::typeof(_replicated_column_entry), args::Union{ROArgsT{T}, ArgsT{T}},
-        meta::MetadataT, can_fold::Bool
+        meta::MetadataT, ::Bool
     ) where {T}
-    if can_fold || _can_fold_replicated_column(args)
-        entry, column, row, i, j = args
-        if isconst(column)
-            return Const{T}(op(nothing, unwrap_const(column), unwrap_const(row), unwrap_const(i), unwrap_const(j)))
-        end
-        E = _replicated_scalar_type(column, row)
+    entry, product, i, j = args
+    if isconst(product) && isconst(i) && isconst(j)
+        return Const{T}(op(nothing, unwrap_const(product), unwrap_const(i), unwrap_const(j)))
+    end
+    E = _replicated_fold_scalar_type(entry, product, j)
+    if E !== nothing
+        _, row = arguments(product)
         return Const{T}(_replicated_scalar_entry(E, unwrap_const(entry), unwrap_const(row), unwrap_const(j)))
     end
     return maketerm(BasicSymbolic{T}, op, args, meta)
 end
 
-function promote_symtype(::typeof(_replicated_column_entry), A::TypeT, ::TypeT, R::TypeT, ::TypeT, ::TypeT)
-    B = eltype(R)
+function _promote_symtype(::typeof(_replicated_column_entry), args)
+    entry, product = args
+    if _is_replication_product(product)
+        _, row = arguments(product)
+        B = eltype(symtype(row))
+    elseif isconst(product) && unwrap_const(product) isa ReplicatedColumn
+        B = eltype(unwrap_const(product).row)
+    else
+        return eltype(symtype(product))
+    end
+    A = symtype(entry)
     A === B === Bool && return Int
     return promote_symtype(*, A, B)
 end
 
-promote_shape(::typeof(_replicated_column_entry), ::ShapeT, ::ShapeT, ::ShapeT, ::ShapeT, ::ShapeT) = ShapeVecT()
+promote_shape(::typeof(_replicated_column_entry), ::ShapeT, ::ShapeT, ::ShapeT, ::ShapeT) = ShapeVecT()
 scalarization_function(::typeof(_replicated_column_entry)) = _scalarize_replicated_column_entry
 
-function _scalarize_replicated_column_entry(f, x::BasicSymbolic{T}, v::Val{toplevel}) where {T, toplevel}
+function _scalarize_replicated_column_entry(f, x::BasicSymbolic{T}, ::Val{toplevel}) where {T, toplevel}
     args = arguments(x)
     if _can_fold_replicated_column(args)
         return combine_fold(T, f, args, metadata(x), false)
     end
-    return toplevel ? substitute(x, EMPTY_DICT; fold = v) : x
+    product = args[2]
+    if toplevel || (_is_replication_product(product) && all(isconst, arguments(product)))
+        return substitute(x, EMPTY_DICT; fold = Val(true))
+    end
+    return x
 end
 
 @cache function _is_dense_replication_row(x::BasicSymbolic)::Bool
@@ -1046,9 +1075,12 @@ function _is_plain_replication_slice(x)
     iscall(x) && operation(x) === getindex || return false
     args = arguments(x)
     length(args) == 3 || return false
-    parent = args[1]
+    return _is_plain_replication_slice(args[1], Iterators.drop(args, 1))
+end
+
+function _is_plain_replication_slice(parent, selectors)
     return issym(parent) && symtype(parent) <: Matrix &&
-        all(i -> unwrap_const(i) isa Union{Colon, AbstractRange{Int}}, Iterators.drop(args, 1))
+        all(i -> unwrap_const(i) isa Union{Colon, AbstractRange{Int}}, selectors)
 end
 
 # Expand only operations whose selected entry can be computed without scalarizing a parent array.
@@ -1067,8 +1099,8 @@ function _scalarize_slice_entry(x::BasicSymbolic{T}) where {T}
     lsh = shape(left)
     lsh isa ShapeVecT && length(lsh) == 2 && length(lsh[2]) == 1 || return x
     lentry = left[idxs[1], only(lsh[2])]
-    # The selected entry is the scalar dependency. The matrix operands determine runtime dispatch.
-    result = term(_replicated_column_entry, lentry, left, right, idxs...; vartype = T)
+    product = term(_replicated_column_product, left, right; vartype = T)
+    result = Term{T}(_replicated_column_entry, (lentry, product, idxs...); shape = ShapeVecT())
     return _scalarize_replicated_column_entry(_replicated_column_entry, result, Val(false))
 end
 

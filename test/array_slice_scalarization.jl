@@ -3,7 +3,7 @@ using SparseArrays: sparse
 using SymbolicUtils, Test
 using SymbolicUtils: Const, IRStructure, IRStructureSearchBuffer, IRSubstituter, iscall, isconst, operation, scalarize, search_variables, shape,
     ifelse_branching, populate_ir!, replace_node!, search_variables!, Sym, SymReal, ShapeVecT, unwrap_const
-using SymbolicUtils.Code: Assignment, AtIndex, DestructuredArgs, Func, Let, MakeArray, SetArray, fast_toexpr, toexpr
+using SymbolicUtils.Code: Assignment, AtIndex, DestructuredArgs, Func, Let, MakeArray, MakeTuple, SetArray, fast_toexpr, toexpr
 
 struct WrappedFloat <: Real
     value::Float64
@@ -15,6 +15,15 @@ Base.zero(::Type{WrappedFloat}) = WrappedFloat(0.0)
 Base.:*(a::WrappedFloat, b::Float64) = WrappedFloat(a.value * b)
 Base.:+(a::WrappedFloat, b::WrappedFloat) = WrappedFloat(a.value + b.value)
 Base.muladd(a::WrappedFloat, b::Float64, c::WrappedFloat) = WrappedFloat(muladd(a.value, b, c.value))
+
+struct WritingMatrix <: AbstractMatrix{Float64}
+    target::Matrix{Float64}
+end
+Base.size(::WritingMatrix) = (1, 1)
+function Base.getindex(writer::WritingMatrix, ::Int, ::Int)
+    writer.target[2, 1] = 4.0
+    return 0.0
+end
 
 @testset "Scalarizing slices expands their parent array operations" begin
     indexed_entries(entry) = Set(search_variables(entry; is_atomic = z -> iscall(z) && operation(z) === getindex))
@@ -137,6 +146,18 @@ end
         f = eval(toexpr(Func([X, take_write], [], result)))
         @test Base.invokelatest(f, x, false) == [1.0, 0.0, 2.0]
         @test Base.invokelatest(f, x, true) == [1.0, 4.0, 4.0]
+    end
+
+    @testset "Replication follows reads inside a result" begin
+        @syms X[1:2, 1:1]::Float64 W[1:1, 1:1]::Float64
+        entries = scalarize((X * ones(1, 3))[:, 2:3])
+        result = MakeTuple((entries[1, 1], W[1, 1], entries[2, 2]))
+        f = eval(toexpr(Func([X, W], [], result)))
+        for wrap in (identity, x -> view(x, :, :))
+            input = [1.0; 2.0;;]
+            @test Base.invokelatest(f, wrap(input), WritingMatrix(input)) === (1.0, 0.0, 4.0)
+            @test input == [1.0; 4.0;;]
+        end
     end
 
     @testset "Bindings discovered after replacing a replication column" begin
@@ -269,7 +290,10 @@ end
         for generate in codegens, wrap in (identity, x -> view(x, :, :))
             small = column_allocations(generate, 48, wrap)
             large = column_allocations(generate, 96, wrap)
-            @test large < 5 * small
+            # `toexpr` evaluates one full product per selected entry of a non-`Matrix` input.
+            if wrap === identity || generate !== toexpr
+                @test large < 5 * small
+            end
             if wrap === identity
                 @test large < sizeof(Float64) * 96^2
             end

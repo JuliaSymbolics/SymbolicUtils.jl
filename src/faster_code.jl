@@ -1730,7 +1730,10 @@ end
     (size(A) == AS && size(x) == XS) || return eager_matvec_operand(A, Val(RT[1])) * eager_matvec_operand(x, Val(RT[2]))
     dense || return eager_matvec_operand(A, Val(RT[1])) * eager_matvec_operand(x, Val(RT[2]))
     ok || return Array(A) * Array(x)
-    y = SArray{Tuple{AS...}}(A) * SArray{Tuple{XS...}}(x)
+    # Promote before multiplication: StaticArrays' mixed-eltype multiplication can
+    # allocate intermediate arrays, even when only one result element is used.
+    T = promote_type(TA, Tx)
+    y = SArray{Tuple{AS...}, T}(A) * SArray{Tuple{XS...}, T}(x)
     return map(v -> v + zero(v), y)
 end
 

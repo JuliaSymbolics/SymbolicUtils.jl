@@ -1244,6 +1244,9 @@ end
         for p in (Const{SymReal}(0)^exponent, 0^Const{SymReal}(exponent))
             @test isequal(unwrap_const.((p, p - p, p * 0)), (Inf, NaN, NaN))
         end
+        p = 1 / (Const{SymReal}(0)^(-exponent))
+        @test unwrap_const(p) === 1 // 0
+        @test_throws DivideError unwrap_const(p * 0)
     end
 end
 

@@ -67,6 +67,20 @@ end
     end
 end
 
+@testset "Substituting zero into fractional reciprocals" begin
+    for variant in (SymReal, SafeReal)
+        x = Sym{variant}(:x; type = Real)
+        replacements = Dict(x => 0)
+        for base in (x, 2x), exponent in (-1 // 2, -2 // 3)
+            expr = base^exponent
+            p = substitute(expr, replacements)
+            @test unwrap_const(p) === 1 // 0
+            @test_throws DivideError unwrap_const(p * 0)
+            @test unwrap_const(substitute(expr, replacements; fold = Val(true))) === Inf
+        end
+    end
+end
+
 @testset "Scaled SafeReal square roots" begin
     s = Sym{SafeReal}(:s; type = Real)
     q = simplify((4 * s^2)^(1 // 2))

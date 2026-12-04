@@ -509,3 +509,31 @@ end
     @test symtype(x[2]) === Number
     @test isequal(x[1:2][2], x[2])
 end
+
+@testset "colon slice of a range slice keeps the range" begin
+    @syms M[1:6, 1:2] u[1:6] w[0:4] k::Int
+    Mv = [10.0i + j for i in 1:6, j in 1:2]
+    uv = [1.0i for i in 1:6]
+
+    sliced = M[2:5, :][:, :]
+    @test isequal(sliced[2, 1], M[3, 1])
+    @test isequal(scalarize(sliced), [M[i, j] for i in 2:5, j in 1:2])
+    @test isequal(sliced[2, :][1], M[3, 1])
+    @test isequal(scalarize(sliced[2, :]), [M[3, 1], M[3, 2]])
+    @test isequal(M[2:5, :][:, 2][1], M[2, 2])
+    @test isequal(M[2:5, 1:2][:, 1][2], M[3, 1])
+    @test isequal(M[1:2:5, :][:, :][2, 1], M[3, 1])
+
+    @test isequal(scalarize(u[2:6][:]), [u[i] for i in 2:6])
+    @test isequal(u[6:-1:2][:][1], u[6])
+    @test isequal(u[2:6][:][:][1], u[2])
+    @test isequal(u[2:6][:][2:3][1], u[3])
+    @test isequal(substitute(u[2:6][:][k], Dict(k => 1); fold = Val(true)), u[2])
+    @test isequal(w[0:4][:][1], w[0])
+    @test isequal(scalarize(w[0:4][:]), [w[i] for i in 0:4])
+
+    generated = eval(toexpr(Func([M], [], sliced[2, :])))
+    @test Base.invokelatest(generated, Mv) == Mv[2:5, :][:, :][2, :]
+    generated = eval(toexpr(Func([u], [], u[2:6][:])))
+    @test Base.invokelatest(generated, uv) == uv[2:6][:]
+end

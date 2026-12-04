@@ -447,6 +447,9 @@ function _getindex(::Type{T}, arr::BasicSymbolic{T}, idxs::Union{BasicSymbolic{T
                         end
                         push!(new_output_idx, new_out_idx)
                         idxsym_idx += 1
+                        if haskey(ranges, outidx)
+                            new_ranges[new_out_idx] = ranges[outidx]
+                        end
                     elseif newidx isa AbstractRange{Int}
                         new_out_idx = idxsym[idxsym_idx]
                         if !isequal(outidx, new_out_idx)

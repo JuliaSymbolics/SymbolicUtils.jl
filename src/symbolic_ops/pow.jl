@@ -170,12 +170,10 @@ function ^(a::BasicSymbolic{T}, b::Union{AbstractArray{<:Number}, Number, BasicS
             BSImpl.AddMul(; coeff, dict, variant, shape, type) && if variant == AddMulVariant.MUL end => begin
                 # Full structural equality distinguishes the exponent types stored in the factors.
                 coeff_exp = b isa Rational && isinteger(b) ? numerator(b) : b
-                if _is_fractional_rational(b)
-                    # Only a positive scale can leave the power without a branch choice.
-                    if coeff isa Real && coeff > 0 && isfinite(coeff) && !_isone(coeff)
-                        rest = Mul{T}(1, dict; shape, type)
-                        return _constant_rational_power(T, coeff, b) * (rest^b)
-                    end
+                # Only a positive scale can leave the power without a branch choice.
+                if _is_fractional_rational(b) && coeff isa Real && coeff > 0 && isfinite(coeff) && !_isone(coeff)
+                    rest = Mul{T}(1, dict; shape, type)
+                    return _constant_rational_power(T, coeff, b) * (rest^b)
                 elseif coeff isa Real && coeff < 0 && !(coeff_exp isa Integer || safe_isinteger(b))
                     coeff = (-coeff) ^ b
                     newmul = BSImpl.AddMul{T}(-1, dict, variant; shape, type)

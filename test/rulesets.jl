@@ -81,6 +81,25 @@ end
     end
 end
 
+@testset "Fractional powers of large integer products" begin
+    for variant in (SymReal, SafeReal), value in (Int32(100_000), Int64(4_000_000_000))
+        x, y = Sym{variant}(:x; type = Real), Sym{variant}(:y; type = Real)
+        replacements = Dict(x => value, y => value)
+        for fold in (Val(false), Val(true))
+            root = unwrap_const(substitute((x * y)^(1 // 2), replacements; fold))
+            @test root ≈ Float64(value) rtol = 4eps(Float64)
+        end
+        root = unwrap_const(substitute((2x * y)^(1 // 2), replacements; fold = Val(true)))
+        @test root ≈ sqrt(2) * value rtol = 4eps(Float64)
+    end
+    @syms x
+    n = 4_000_000_000
+    for (scale, value) in ((-n, -n), (complex(n, n), n))
+        root = unwrap_const(substitute((scale * x)^(1 // 2), Dict(x => value); fold = Val(true)))
+        @test root ≈ sqrt(big(scale) * value) rtol = 4eps(Float64)
+    end
+end
+
 @testset "Scaled SafeReal square roots" begin
     s = Sym{SafeReal}(:s; type = Real)
     q = simplify((4 * s^2)^(1 // 2))

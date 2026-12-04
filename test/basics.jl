@@ -1202,17 +1202,15 @@ end
 @testset "Exact rational powers of products" begin
     @syms x y
     @test isequal((2x)^(1 // 2), term(^, 2, 1 // 2) * x^(1 // 2))
-    @test isequal((2x * y)^(1 // 2), term(^, 2, 1 // 2) * (x * y)^(1 // 2))
+    @test isequal((2x * y)^(1 // 2), term(^, 2, 1 // 2) * x^(1 // 2) * y^(1 // 2))
     @test isequal(((1 // 3) * x)^(1 // 4), term(^, 1 // 3, 1 // 4) * x^(1 // 4))
     @test get_mul_coefficient((3x)^(2 // 1)) === 9
     @test get_mul_coefficient((3x)^(40 // 1)) isa BigInt
     @test get_mul_coefficient((3x)^(40 // 1)) == big(3)^40
     @test get_mul_coefficient((2x)^0.5) === sqrt(2)
-    for base in (-2x, (2 + im) * x, x * y)
-        p = base^(1 // 2)
-        @test operation(p) === (^) && isequal(first(arguments(p)), base)
-    end
-    @test unwrap_const(substitute((-2x)^(1 // 2), Dict(x => -2); fold = Val(true))) === 2.0
+    @test isequal((x * y)^(1 // 2), x^(1 // 2) * y^(1 // 2))
+    @test isequal((-2x)^(1 // 2), sqrt(2) * (-x)^(1 // 2))
+    @test isequal(((2 + im) * x)^(1 // 2), (2 + im)^(1 // 2) * x^(1 // 2))
 end
 
 @testset "Integral rational powers of constants" begin

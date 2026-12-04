@@ -11,6 +11,7 @@ module Code
 import StaticArraysCore, SparseArrays, LinearAlgebra, NaNMath, SpecialFunctions,
        DocStringExtensions
 using SciMLPublic: @public
+using StaticArrays: SOneTo
 using StaticArraysCore: MArray, SArray
 using SparseArrays: AbstractSparseArray, SparseMatrixCSC, SparseVector, findnz, issparse, sparse
 using LinearAlgebra: Adjoint, Transpose, UpperTriangular

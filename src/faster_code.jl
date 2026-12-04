@@ -1570,11 +1570,12 @@ end
 @inline element_add_arraylike(a::Base.Broadcast.Broadcasted) = !isempty(axes(Base.Broadcast.instantiate(a)))
 @inline element_add_arraylike(a) = false
 
-# Mixed static/dynamic broadcasts can have a dynamic style yet materialize to a
-# SizedArray. Their static axes still require identical sizes for eager addition.
+# Broadcasts materialize to a static or SizedArray only when every axis is
+# static. Mixed static/dynamic axes produce an Array and permit singleton axes.
 @inline function element_add_dynamic_axes(a)
     axs = a isa Base.Broadcast.Broadcasted ? axes(Base.Broadcast.instantiate(a)) : axes(a)
-    return all(ax -> ax isa Base.OneTo, axs)
+    isempty(axs) && return true # Preserve zero-dimensional array expansion.
+    return !all(ax -> ax isa SOneTo, axs)
 end
 
 @noinline function element_add_mismatch(args...)

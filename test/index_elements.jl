@@ -376,6 +376,19 @@ end
     @test Base.invokelatest(f, ones(3), ones(3), ones(3, 1), 2.0) === 6.0
 end
 
+@testset "mixed broadcast axes permit dynamic addition" begin
+    using StaticArrays
+    @syms x[1:3] y[1:3] z[1:3]
+    expr = (z + (x .+ y))[1]
+    f = eval(:((x, y, z) -> $(Code.fast_toexpr(expr, Dict{Any, Any}()))))
+    eager = eval(:((x, y, z) -> $(Code.fast_toexpr(expr, Dict{Any, Any}(Code.INDEX_ELEMENTS_KEY => false)))))
+    for xv in (SVector(1.0, 1.0, 1.0), MVector(1.0, 1.0, 1.0), SMatrix{3, 1}(1.0, 1.0, 1.0))
+        yv, zv = fill(2.0, 3, 1), fill(3.0, 3)
+        @test Base.invokelatest(eager, xv, yv, zv) === 6.0
+        @test Base.invokelatest(f, xv, yv, zv) === 6.0
+    end
+end
+
 @testset "nested dense addition mismatches preserve eager errors" begin
     @syms x[1:3] y[1:3] a
     f = eval(:((x, y, a) -> $(Code.fast_toexpr((a * (x + y))[1], Dict{Any, Any}()))))

@@ -32,6 +32,15 @@ end
         @test_throws DomainError maketerm(typeof(x), ^, (wrap(-2), wrap(1 // 2)), nothing)
     end
     @test unwrap_const(substitute(term(^, x, -1 // 1), Dict(x => 2))) === 1 // 2
+    for (base, exponent) in ((π, -1 // 1), (0, -1 // 1), (0 + 0im, -1 // 1), (0 // 1, -1 // 1), (complex(-0.0, 0.0), 3 // 1))
+        expected = base^exponent
+        @test isequal(unwrap_const(substitute(term(^, x, exponent), Dict(x => base))), expected)
+        for wrap in (identity, Const{SymReal})
+            @test isequal(unwrap_const(maketerm(typeof(x), ^, (wrap(base), wrap(exponent)), nothing)), expected)
+        end
+    end
+    @test unwrap_const(substitute(term(^, x, -1 // 1), Dict(x => true))) === 1 // 1
+    @test unwrap_const(maketerm(typeof(x), ^, (Const{SymReal}(true), Const{SymReal}(-1 // 1)), nothing)) === 1 // 1
 end
 
 @testset "Symbolic variants of exact square roots" begin

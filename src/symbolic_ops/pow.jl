@@ -65,19 +65,18 @@ _keep_exact_power(a, b) = a isa ExactPowerBase && _is_fractional_rational(b) &&
     isfinite(a) && (!(a isa Real) || a >= 0)
 
 function _fold_rational_power(a::Number, b::Rational)
-    isinteger(b) || return a^b
-    n = numerator(b)
-    if a isa ExactPowerBase && isfinite(a)
+    if isinteger(b) && a isa ExactPowerBase && isfinite(a)
+        n = numerator(b)
         n >= 0 && return _exact_coeff_pow(a, n)
         if !iszero(a)
             wide = _widen_coeff(a)
             result = (one(wide) // wide)^(-big(n))
-            unit = one(a)
+            unit = a isa Bool ? 1 : one(a)
             R = typeof(unit // unit)
             return _fits_in(R, result) ? convert(R, result) : result
         end
     end
-    return a^n
+    return a^b
 end
 
 function _constant_rational_power(::Type{T}, a::Number, b::Rational) where {T}

@@ -1226,7 +1226,11 @@ end
         @test unwrap_const(power(1 + im, -1 // 1)) === (1 // 2) - (1 // 2)im
         @test unwrap_const(power(typemin(Int) // 3, 2 // 1)) == (big(typemin(Int)) // 3)^2
         @test unwrap_const(power(2.0, -1 // 1)) === 0.5
-        @test unwrap_const(power(0 // 1, -1 // 1)) === 1 // 0
+        @test unwrap_const(power(0 // 1, -1 // 1)) === Inf
+        @test unwrap_const(power(true, -1 // 1)) === 1 // 1
+        for (base, exponent) in ((π, -1 // 1), (0, -1 // 1), (0 + 0im, -1 // 1), (complex(-0.0, 0.0), 3 // 1))
+            @test isequal(unwrap_const(power(base, exponent)), base^exponent)
+        end
     end
 end
 

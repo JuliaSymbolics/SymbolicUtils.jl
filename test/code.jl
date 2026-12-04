@@ -489,6 +489,14 @@ end
     )
     @test run_rowmax() == [-4.0, -3.0]
     @test run_rowmax() == [-4.0, -3.0]
+    custom_add(a, b) = a + b
+    rowsum = @arrayop (i,) A[i, j] reduce = custom_add
+    for op in (rowsum, Code.with_allocator(Returns(fill(NaN, 2)), rowsum))
+        rowsum_fn = eval(toexpr(Func([A], [], op)))
+        for _ in 1:2
+            @test Base.invokelatest(rowsum_fn, [-7.0 -4.0 -9.0; -6.0 -8.0 -3.0]) == [-20.0, -17.0]
+        end
+    end
     @syms __arrayop_val
     shifted = toexpr(@arrayop (i,) x[i] + __arrayop_val)
     @test eval(
@@ -498,6 +506,16 @@ end
             end
         end
     ) == [11.0, 12.0, 13.0]
+end
+
+@testset "nested `@arrayop` reductions are emitted once" begin
+    @syms M[1:2, 1:2]
+    inner_zeros(sz) = zeros(sz)
+    inner = Code.with_allocator(inner_zeros, @arrayop (i, j) M[i, k] * M[k, j])
+    cube = toexpr(Func([M], [], @arrayop (i, j) inner[i, k] * M[k, j]))
+    count_calls(ex) = ex isa Expr ? sum(count_calls, ex.args; init = 0) : Int(ex === inner_zeros)
+    @test count_calls(cube) == 1
+    @test Base.invokelatest(eval(cube), [1.0 2.0; 3.0 4.0]) == [1.0 2.0; 3.0 4.0]^3
 end
 
 @testset "`with_allocator`" begin

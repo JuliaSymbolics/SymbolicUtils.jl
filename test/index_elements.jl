@@ -389,6 +389,31 @@ end
     end
 end
 
+@testset "strided views with noncanonical axes preserve eager addition" begin
+    @syms x[1:3] y[1:3]
+    expr = (x + y)[1]
+    f = eval(:((x, y) -> $(Code.fast_toexpr(expr, Dict{Any, Any}()))))
+    eager = eval(:((x, y) -> $(Code.fast_toexpr(expr, Dict{Any, Any}(Code.INDEX_ELEMENTS_KEY => false)))))
+    # OffsetArrays can make these axes materializable; preserve either the eager
+    # value or its error, depending on which optional packages have been loaded.
+    function addition_outcome(g, xv, yv)
+        try
+            value = Base.invokelatest(g, xv, yv)
+            return (:value, typeof(value), value)
+        catch err
+            return (:error, typeof(err))
+        end
+    end
+    for index in (Base.IdentityUnitRange(1:3), Base.Slice(1:3)), yv in (ones(3), ones(3, 1))
+        xv = view(ones(3), index)
+        @test isequal(addition_outcome(f, xv, yv), addition_outcome(eager, xv, yv))
+    end
+    for yv in (ones(3), ones(3, 1))
+        xv = view(ones(3), 1:3)
+        @test Base.invokelatest(f, xv, yv) === Base.invokelatest(eager, xv, yv) === 2.0
+    end
+end
+
 @testset "nested dense addition mismatches preserve eager errors" begin
     @syms x[1:3] y[1:3] a
     f = eval(:((x, y, a) -> $(Code.fast_toexpr((a * (x + y))[1], Dict{Any, Any}()))))

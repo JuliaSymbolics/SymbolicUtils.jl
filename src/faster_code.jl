@@ -1570,12 +1570,16 @@ end
 @inline element_add_arraylike(a::Base.Broadcast.Broadcasted) = !isempty(axes(Base.Broadcast.instantiate(a)))
 @inline element_add_arraylike(a) = false
 
-# Broadcasts materialize to a static or SizedArray only when every axis is
-# static. Mixed static/dynamic axes produce an Array and permit singleton axes.
+# Identity/offset indices can give strided views noncanonical axes. Preserve
+# their eager materialization rather than mistaking those axes for static ones.
+@inline element_add_supported_axes(a) = !(a isa StridedArray) || all(ax -> ax isa Base.OneTo, axes(a))
+@inline element_add_supported_axes(bc::Base.Broadcast.Broadcasted) = all(element_add_supported_axes, bc.args)
+
+# Guarded dense operands have only OneTo/SOneTo axes: any OneTo makes the
+# broadcast result dynamic. Empty axes retain zero-dimensional expansion.
 @inline function element_add_dynamic_axes(a)
     axs = a isa Base.Broadcast.Broadcasted ? axes(Base.Broadcast.instantiate(a)) : axes(a)
-    isempty(axs) && return true # Preserve zero-dimensional array expansion.
-    return !all(ax -> ax isa SOneTo, axs)
+    return isempty(axs) || any(ax -> ax isa Base.OneTo, axs)
 end
 
 @noinline function element_add_mismatch(args...)
@@ -1584,7 +1588,7 @@ end
 end
 
 @inline function element_add(args...)
-    if all(dense_broadcast_arg, args)
+    if all(dense_broadcast_arg, args) && all(element_add_supported_axes, args)
         axs = map(a -> a isa Base.Broadcast.Broadcasted ? axes(Base.Broadcast.instantiate(a)) : axes(a), args)
         compatible = all(==(first(axs)), axs) || (
             all(element_add_arraylike, args) && all(element_add_dynamic_axes, args) &&

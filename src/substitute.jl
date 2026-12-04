@@ -997,24 +997,14 @@ function _scalarize_slice_entry(x::BasicSymbolic{T}, partial_slice::Bool) where 
     parent, selectors = Iterators.peel(arguments(x))
     iscall(parent) || return x
     f = operation(parent)
-    f === (*) || (partial_slice && (f === (+) || f === (/))) || return x
+    f === (*) || (partial_slice && f === (/)) || return x
     sh = shape(parent)
     sh isa ShapeVecT && all(i -> unwrap_const(i) isa Int, selectors) || return x
     idxs = map(unwrap_const, Tuple(selectors))
     length(idxs) == length(sh) || return x
     args = arguments(parent)
 
-    if f === (+)
-        all(args) do arg
-            ax = shape(arg)
-            ax isa ShapeVecT && length(ax) == length(sh)
-        end || return x
-        return mapreduce(+, args) do arg
-            ax = shape(arg)
-            indices = ntuple(d -> idxs[d] - first(sh[d]) + first(ax[d]), length(sh))
-            _scalarize_slice_entry(arg[indices...], partial_slice)
-        end
-    elseif f === (/)
+    if f === (/)
         num, den = args
         is_array_shape(shape(den)) && return x
         return _scalarize_slice_entry(num[idxs...], partial_slice) / den

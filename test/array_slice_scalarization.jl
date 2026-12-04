@@ -142,10 +142,6 @@ end
         expected = [O[r, c] for r in 1:2, c in 1:2]
         @test isequal(scalarize(O[1:2, 1:2]), expected)
         @test isequal(scalarize(O[1:2, 1:2], Val(true)), expected)
-
-        @syms P[0:2, -1:2]
-        computed = term(+, O, P; type = Matrix{Real}, shape = shape(O))
-        @test isequal(scalarize(computed[1:2, 1:2]), [O[r, c] + P[r, c] for r in 1:2, c in 1:2])
     end
 
     @testset "Symbolic selectors" begin
@@ -295,6 +291,22 @@ end
             entries = scalarize(parent[:, :])
             @test isequal(entries, [parent[r, c] for r in 1:2, c in 1:2])
             @test isequal(map(unwrap_const, substitute.(entries, Ref(rules); fold = Val(true))), expected)
+        end
+    end
+
+    @testset "Partial matrix sums retain native evaluation order" begin
+        @syms A[1:2, 1:3]::Float32 B[1:2, 1:3]::Float32 C[1:2, 1:3]::Float32
+        entry = scalarize((A + B + C)[:, 2:2])[1]
+        large = 2.0f0^24
+        for values in (
+                (-large, large, 1.0f0), (large, -large, 1.0f0),
+                (large, -large, -1.0f0), (-large, large, -1.0f0),
+                (1.0f0, -large, large), (-1.0f0, large, -large),
+            )
+            a, b, c = map(value -> fill(value, 2, 3), values)
+            expected = ((a + b + c)[:, 2:2])[1]
+            rules = Dict(A => a, B => b, C => c)
+            @test unwrap_const(substitute(entry, rules; fold = Val(true))) === expected
         end
     end
 

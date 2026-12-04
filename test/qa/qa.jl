@@ -11,6 +11,9 @@ run_qa(
             ignore = (
                 Symbol("@__doc__"), Symbol("@compiler_options"), Symbol("@nany"),
                 Symbol("@nexprs"), Symbol("@nospecializeinfer"), Symbol("@deprecate_binding"),
+                # StaticArrays broadcast style determines whether eager addition
+                # permits trailing singleton dimensions.
+                :StaticArrayStyle,
                 :Commutative,
                 :Compiler, :Experimental, :CreationOrder, :Monomial, :StaticArray,
                 # SparseArrays dispatches `map` on these non-public types; the symbolic

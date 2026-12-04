@@ -1442,7 +1442,8 @@ codegen of indexed array expressions (see [`indexed_element_expr`](@ref)): `A[i]
 evaluates the whole of `A` and indexes it. The requested element's value and type
 match eager arithmetic (up to reduction order for products). Errors from unrequested
 elements, such as `DomainError` or `InexactError`, are not raised on the element-only
-path; use `:index_elements => false` for strict eager behaviour.
+path; use `:index_elements => false` for strict eager behaviour. Complex-matrix
+products with nonfinite inputs use eager multiplication to preserve BLAS propagation.
 """
 const INDEX_ELEMENTS_KEY = :index_elements
 
@@ -1568,6 +1569,10 @@ end
 @inline element_add_arraylike(a::Base.Broadcast.Broadcasted) = !isempty(axes(Base.Broadcast.instantiate(a)))
 @inline element_add_arraylike(a) = false
 
+# StaticArrays addition requires identical sizes, including the number of axes.
+@inline element_add_dynamic_axes(a) = !(a isa StaticArraysCore.StaticArray)
+@inline element_add_dynamic_axes(::Base.Broadcast.Broadcasted{<:StaticArraysCore.StaticArrayStyle}) = false
+
 @noinline function element_add_mismatch(args...)
     +(map(Base.materialize, args)...)
     throw(DimensionMismatch("unreachable"))
@@ -1577,7 +1582,7 @@ end
     if all(dense_broadcast_arg, args)
         axs = map(a -> a isa Base.Broadcast.Broadcasted ? axes(Base.Broadcast.instantiate(a)) : axes(a), args)
         compatible = all(==(first(axs)), axs) || (
-            all(element_add_arraylike, args) &&
+            all(element_add_arraylike, args) && all(element_add_dynamic_axes, args) &&
                 all(ax -> element_add_axes_match(first(axs), ax), axs)
         )
         compatible || element_add_mismatch(args...)
@@ -1753,12 +1758,23 @@ end
     (size(A) == AS && size(x) == XS) || return eager_matvec_operand(A, Val(RT[1])) * eager_matvec_operand(x, Val(RT[2]))
     dense || return eager_matvec_operand(A, Val(RT[1])) * eager_matvec_operand(x, Val(RT[2]))
     ok || return Array(A) * Array(x)
+    # BLAS complex multiplication can propagate nonfinite components differently
+    # from scalar complex arithmetic. Keep that dispatch for nonfinite inputs,
+    # while finite small products can still avoid materializing an output array.
+    if TA <: Complex && (!all(isfinite, A) || !all(isfinite, x))
+        return eager_matvec_operand(A, Val(RT[1])) * eager_matvec_operand(x, Val(RT[2]))
+    end
     # Promote component precision to avoid the mixed-type allocations observed in
     # full-suite codegen tests. Preserve real operands: converting them to complex
     # introduces extra zero multiplications that change Inf/NaN propagation.
     R = promote_type(TA <: Complex ? real(TA) : TA, Tx <: Complex ? real(Tx) : Tx)
     SA = SArray{Tuple{AS...}, TA <: Complex ? Complex{R} : R}(A)
-    Sx = SArray{Tuple{XS...}, Tx <: Complex ? Complex{R} : R}(x)
+    # LinearAlgebra converts a real strided vector before multiplying by a BLAS
+    # complex matrix. Non-BLAS complex matrices use generic multiplication and
+    # retain the real vector. Dense operands here are strided or represent arrays
+    # that eager codegen would materialize; other wrappers already took fallback.
+    complex_x = Tx <: Complex || (TA <: Union{ComplexF32, ComplexF64} && Tx <: Real)
+    Sx = SArray{Tuple{XS...}, complex_x ? Complex{R} : R}(x)
     y = SA * Sx
     return map(v -> v + zero(v), y)
 end

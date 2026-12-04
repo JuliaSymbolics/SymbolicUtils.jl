@@ -286,6 +286,63 @@ end
     end
 end
 
+@testset "complex matrix multiplication follows eager dispatch" begin
+    using StaticArrays
+    @syms A[1:3, 1:3] x[1:3]
+    for i in 1:3
+        f = eval(:((A, x) -> $(Code.fast_toexpr((A * x)[i], Dict{Any, Any}()))))
+        eager = eval(:((A, x) -> $(Code.fast_toexpr((A * x)[i], Dict{Any, Any}(Code.INDEX_ELEMENTS_KEY => false)))))
+        for T in (ComplexF32, ComplexF64, Complex{Float16}),
+                Tx in (Float16, Float32, Float64, Int)
+            matrix = ones(T, 3, 3)
+            for entry in (T(1 + Inf * im), T(complex(1, Inf)), T(complex(Inf, 1)), T(complex(NaN, 1)))
+                matrix[1, 1] = entry
+                for wrap in (identity, transpose, adjoint)
+                    Av = wrap(matrix)
+                    xv = Tx[0, 1, 1]
+                    actual = Base.invokelatest(f, Av, xv)
+                    expected = Base.invokelatest(eager, Av, xv)
+                    @test isequal(actual, expected)
+                    @test typeof(actual) === typeof(expected)
+                end
+            end
+            matrix = ones(T, 3, 3)
+            xv = Tx[1, 2, 3]
+            expected = Base.invokelatest(eager, matrix, xv)
+            @test isequal(Base.invokelatest(f, matrix, xv), expected)
+            if T in (ComplexF32, ComplexF64) && Tx !== Int
+                Base.invokelatest(allocated, f, matrix, xv)
+                @test Base.invokelatest(allocated, f, matrix, xv) == 0
+            end
+        end
+        for T in (ComplexF32, ComplexF64), entry in (complex(Inf, 1), complex(1, Inf), complex(NaN, 0))
+            matrix = ones(T, 3, 3)
+            matrix[1, 1] = T(entry)
+            xv = T[0, 1, 1]
+            @test isequal(Base.invokelatest(f, matrix, xv), Base.invokelatest(eager, matrix, xv))
+        end
+    end
+end
+
+@testset "static addition requires identical sizes" begin
+    using StaticArrays
+    @syms x[1:3] y[1:3] a
+    f = eval(:((x, y, a) -> $(Code.fast_toexpr((a * (x + y))[1], Dict{Any, Any}()))))
+    eager = eval(:((x, y, a) -> $(Code.fast_toexpr((a * (x + y))[1], Dict{Any, Any}(Code.INDEX_ELEMENTS_KEY => false)))))
+    sv = SVector(1.0, 1.0, 1.0)
+    sm = SMatrix{3, 1}(1.0, 1.0, 1.0)
+    for (xv, yv) in ((ones(3), sm), (sv, ones(3, 1)), (sv, sm), (MVector(sv), ones(3, 1)))
+        @test_throws DimensionMismatch Base.invokelatest(eager, xv, yv, 2.0)
+        @test_throws DimensionMismatch Base.invokelatest(f, xv, yv, 2.0)
+    end
+    for (xv, yv) in ((Base.Broadcast.broadcasted(identity, sv), ones(3, 1)),
+            (ones(3), Base.Broadcast.broadcasted(identity, sm)))
+        @test_throws DimensionMismatch +(Base.materialize(xv), Base.materialize(yv))
+        @test_throws DimensionMismatch Code.element_add(xv, yv)
+    end
+    @test Base.invokelatest(f, sv, sv, 2.0) === 4.0
+end
+
 @testset "nested dense addition mismatches preserve eager errors" begin
     @syms x[1:3] y[1:3] a
     f = eval(:((x, y, a) -> $(Code.fast_toexpr((a * (x + y))[1], Dict{Any, Any}()))))

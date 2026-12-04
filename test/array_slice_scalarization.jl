@@ -2,8 +2,19 @@ using LinearAlgebra: Diagonal
 using SparseArrays: sparse
 using SymbolicUtils, Test
 using SymbolicUtils: Const, IRStructure, iscall, isconst, operation, scalarize, search_variables, shape,
-    Sym, SymReal, ShapeVecT, unwrap_const
+    search_variables!, Sym, SymReal, ShapeVecT, unwrap_const
 using SymbolicUtils.Code: Func, fast_toexpr, toexpr
+
+struct WrappedFloat <: Real
+    value::Float64
+end
+Base.hash(a::WrappedFloat, h::UInt) = hash(a.value, h)
+Base.isequal(a::WrappedFloat, b::WrappedFloat) = isequal(a.value, b.value)
+Base.:(==)(a::WrappedFloat, b::WrappedFloat) = a.value == b.value
+Base.zero(::Type{WrappedFloat}) = WrappedFloat(0.0)
+Base.:*(a::WrappedFloat, b::Float64) = WrappedFloat(a.value * b)
+Base.:+(a::WrappedFloat, b::WrappedFloat) = WrappedFloat(a.value + b.value)
+Base.muladd(a::WrappedFloat, b::Float64, c::WrappedFloat) = WrappedFloat(muladd(a.value, b, c.value))
 
 @testset "Scalarizing slices expands their parent array operations" begin
     indexed_entries(entry) = Set(search_variables(entry; is_atomic = z -> iscall(z) && operation(z) === getindex))
@@ -97,6 +108,7 @@ end
 
     @testset "Signed zero and nonfinite singleton products" begin
         @syms X[1:2, 1:1] X64[1:2, 1:1]::Float64
+        @syms D[1:1, 1:1]::Float64 W[1:2, 1:1]::WrappedFloat
         @syms L[1:2, 1:1] R[1:1, 1:3] M[1:2, 1:1]::Bool
         x = [-0.0; 0.0;;]
         r = ones(1, 3)
@@ -106,6 +118,8 @@ end
         for (product, inputs, (a, b)) in (
                 (X * r, [X], (x, r)),
                 (X64 * r, [X64], (x, r)),
+                (D * r, [D], (Diagonal([-0.0]), r)),
+                (W * r, [W], (reshape(WrappedFloat.([-0.0, 2.0]), 2, 1), r)),
                 (M * R, [M, R], (mask, fill(-2.0, 1, 3))),
                 (M * R, [M, R], (mask, fill(-2.0 - 3.0im, 1, 3))),
                 (M * R, [M, R], (mask, fill(Inf, 1, 3))),
@@ -244,7 +258,14 @@ end
             slice = (A[:, 1:1] * ones(1, n))[2:3, 3:3]
             bytes = @allocated result = scalarize(slice)
             @test size(result) == (2, 1)
-            @test Set(search_variables(result)) == Set(A[r, 1] for r in 2:3)
+            expected = Set(A[r, 1] for r in 2:3)
+            @test Set(search_variables(result)) == expected
+            variables = empty(expected)
+            ir = IRStructure{SymReal}()
+            for entry in result
+                search_variables!(variables, ir, entry)
+            end
+            @test variables == expected
             return bytes
         end
         replication_allocations(8)

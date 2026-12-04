@@ -607,6 +607,15 @@ function _unsearched_reachability!(
     return reachability
 end
 
+function _variable_search_neighbors(ir::IRStructure, idx::Int32)
+    neighbors = Graphs.outneighbors(ir.dependency_graph, idx)
+    expr = ir[idx]
+    if iscall(expr) && operation(expr) === _replicated_column_entry
+        return (neighbors[1],)
+    end
+    return neighbors
+end
+
 function search_variables!(
         buffer::IRStructureSearchBuffer{T, S}, expr::BasicSymbolic{T};
         is_atomic::F = default_is_atomic, recurse::G = iscall
@@ -631,7 +640,7 @@ function search_variables!(
     pop!(reachability)
 
     mask = get_cached_mask!(ir, length(ir))
-    for arg_i in Graphs.outneighbors(ir.dependency_graph, idx)
+    for arg_i in _variable_search_neighbors(ir, idx)
         mask[arg_i] = true
     end
 
@@ -645,7 +654,7 @@ function search_variables!(
             continue
         end
         recurse(cur) || continue
-        for arg_i in Graphs.outneighbors(ir.dependency_graph, cur_i)
+        for arg_i in _variable_search_neighbors(ir, cur_i)
             mask[arg_i] = true
         end
     end

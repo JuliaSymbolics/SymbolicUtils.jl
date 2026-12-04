@@ -433,8 +433,12 @@ function _search_variables_impl!(buffer, expr::BasicSymbolic{T}, is_atomic::F, r
             if f isa BasicSymbolic{T}
                 _search_variables_impl!(buffer, f, is_atomic, recurse, seen)
             end
-            for arg in args
-                _search_variables_impl!(buffer, arg, is_atomic, recurse, seen)
+            if f === _replicated_column_entry
+                _search_variables_impl!(buffer, first(args), is_atomic, recurse, seen)
+            else
+                for arg in args
+                    _search_variables_impl!(buffer, arg, is_atomic, recurse, seen)
+                end
             end
         end
         BSImpl.AddMul(; dict) => begin
@@ -938,38 +942,33 @@ function _skip_indexed_parent_scalarize(parent::BasicSymbolic{T}, parent_shape::
 end
 
 function _singleton_matmul(a, b)
-    product = mapreduce(*, +, (a,), (b,))
-    if product isa Union{AbstractFloat, Complex{<:AbstractFloat}}
-        # Dense accumulation starts at positive zero.
-        return zero(product) + product
-    end
-    return product
+    product = a * b
+    return zero(product) + product
 end
 
-promote_symtype(::typeof(_singleton_matmul), A::TypeT, B::TypeT) = promote_symtype(*, A, B)
-promote_symtype(::typeof(_singleton_matmul), ::Type{Bool}, ::Type{Bool}) = Int
-promote_shape(::typeof(_singleton_matmul), ::ShapeT, ::ShapeT) = ShapeVecT()
-scalarization_function(::typeof(_singleton_matmul)) = _scalarize_singleton_matmul
+function _replicated_column_entry(entry, column, row, i, j)
+    dense_float = Matrix{<:Union{Float16, Float32, Float64}}
+    if column isa dense_float && row isa dense_float && size(column, 2) == size(row, 1) == 1
+        return _singleton_matmul(entry, row[1, j])
+    end
+    return (column * row)[i, j]
+end
 
-function _scalarize_singleton_matmul(f, x::BasicSymbolic{T}, v::Val{toplevel}) where {T, toplevel}
+function promote_symtype(::typeof(_replicated_column_entry), A::TypeT, ::TypeT, R::TypeT, ::TypeT, ::TypeT)
+    B = eltype(R)
+    A === B === Bool && return Int
+    return promote_symtype(*, A, B)
+end
+
+promote_shape(::typeof(_replicated_column_entry), ::ShapeT, ::ShapeT, ::ShapeT, ::ShapeT, ::ShapeT) = ShapeVecT()
+scalarization_function(::typeof(_replicated_column_entry)) = _scalarize_replicated_column_entry
+
+function _scalarize_replicated_column_entry(f, x::BasicSymbolic{T}, v::Val{toplevel}) where {T, toplevel}
     args = arguments(x)
-    left, right = map(args) do arg
-        value = Const{T}(scalarize(arg, v))
-        return toplevel ? substitute(value, EMPTY_DICT; fold = v) : value
+    if all(isconst, args)
+        return combine_fold(T, f, args, metadata(x), true)
     end
-    if isconst(left) && isconst(right)
-        return Const{T}(f(unwrap_const(left), unwrap_const(right)))
-    end
-    left === args[1] && right === args[2] && return x
-    return maketerm(BasicSymbolic{T}, f, ArgsT{T}((left, right)), metadata(x))
-end
-
-function _singleton_matmul_entry(left::BasicSymbolic{T}, right::BasicSymbolic{T}) where {T}
-    if isconst(left) && isconst(right)
-        return Const{T}(_singleton_matmul(unwrap_const(left), unwrap_const(right)))
-    end
-    # Scalar multiplication can drop a typed unit before the result type is known.
-    return term(_singleton_matmul, left, right; vartype = T)
+    return toplevel ? substitute(x, EMPTY_DICT; fold = v) : x
 end
 
 @cache function _is_dense_replication_row(x::BasicSymbolic)::Bool
@@ -989,7 +988,7 @@ function _is_dense_replication_column(x::BasicSymbolic)
 end
 
 # Expand only operations whose selected entry can be computed without scalarizing a parent array.
-function _scalarize_slice_entry(x::BasicSymbolic)
+function _scalarize_slice_entry(x::BasicSymbolic{T}) where {T}
     isterm(x) && operation(x) === getindex || return x
     parent, selectors = Iterators.peel(arguments(x))
     iscall(parent) && operation(parent) === (*) || return x
@@ -1004,8 +1003,9 @@ function _scalarize_slice_entry(x::BasicSymbolic)
     lsh = shape(left)
     lsh isa ShapeVecT && length(lsh) == 2 && length(lsh[2]) == 1 || return x
     lentry = left[idxs[1], only(lsh[2])]
-    rentry = right[1, idxs[2]]
-    return _singleton_matmul_entry(lentry, rentry)
+    # The selected entry is the scalar dependency. The matrix operands determine runtime dispatch.
+    result = term(_replicated_column_entry, lentry, left, right, idxs...; vartype = T)
+    return _scalarize_replicated_column_entry(_replicated_column_entry, result, Val(false))
 end
 
 function _getindex_scal(::typeof(getindex), x::BasicSymbolic{T}, ::Val{toplevel}) where {T, toplevel}

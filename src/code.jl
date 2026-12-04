@@ -443,6 +443,63 @@ function function_to_expr(::typeof(getindex), O::BasicSymbolic{T}, st) where {T}
     return expr
 end
 
+function mark_replication_matrix_binding!(rewrites, arg)
+    if arg isa BasicSymbolic && issym(arg) && symtype(arg) <: AbstractMatrix
+        get!(rewrites, arg, nameof(arg))
+    end
+    return nothing
+end
+
+function replication_matrix_is_bound(rewrites, column)
+    return SymbolicUtils.isconst(column) || haskey(rewrites, column) ||
+        (iscall(column) && operation(column) === getindex && replication_matrix_is_bound(rewrites, arguments(column)[1]))
+end
+
+function replication_codegen_scalar_type(rewrites, entry, column, row)
+    if (SymbolicUtils.isconst(entry) || haskey(rewrites, entry)) && !replication_matrix_is_bound(rewrites, column)
+        return SymbolicUtils._replicated_scalar_type(column, row)
+    end
+    return nothing
+end
+
+const REPLICATION_PRODUCTS_KEY = gensym(:replication_products)
+
+function with_replication_products(f, st)
+    rewrites = st.rewrites
+    products = Dict{Tuple{BasicSymbolic, BasicSymbolic}, Symbol}()
+    previous = get(rewrites, REPLICATION_PRODUCTS_KEY, nothing)
+    rewrites[REPLICATION_PRODUCTS_KEY] = products
+    body = try
+        f()
+    finally
+        if previous === nothing
+            delete!(rewrites, REPLICATION_PRODUCTS_KEY)
+        else
+            rewrites[REPLICATION_PRODUCTS_KEY] = previous
+        end
+    end
+    isempty(products) && return body
+    return Expr(:block, (Expr(:local, name) for name in values(products))..., body)
+end
+
+function function_to_expr(::typeof(SymbolicUtils._replicated_column_entry), O::BasicSymbolic, st)
+    entry, column, row, i, j = arguments(O)
+    E = replication_codegen_scalar_type(st.rewrites, entry, column, row)
+    if E !== nothing
+        return Expr(:call, SymbolicUtils._replicated_scalar_entry, E, toexpr(entry, st), toexpr(row, st), toexpr(j, st))
+    end
+
+    product = Expr(:call, SymbolicUtils._replicated_column_product, toexpr(column, st), toexpr(row, st))
+    products = get(st.rewrites, REPLICATION_PRODUCTS_KEY, nothing)
+    if products !== nothing
+        name = get!(() -> gensym(:product), products, (column, row))
+        # Initialize at the first executed use, including inside a conditional branch.
+        init = Expr(:if, Expr(:call, !, Expr(:isdefined, name)), Expr(:(=), name, product))
+        product = Expr(:block, init, name)
+    end
+    return Expr(:call, getindex, product, toexpr(i, st), toexpr(j, st))
+end
+
 function function_to_expr(::Type{ArrayOp{T}}, O::BasicSymbolic{T}, st) where {T}
     out = get(st.rewrites, O, nothing)
     out === nothing || return out
@@ -1082,11 +1139,20 @@ function toexpr(l::Let, st)
     bindings = Expr(:block)
     for asg in dargs
         union_rewrites!(st.rewrites, get_rewrites(asg.lhs))
-        push!(bindings.args, toexpr(asg, st))
+        mark_replication_matrix_binding!(st.rewrites, asg.lhs)
+        binding = if l.let_block
+            lhs = manual_dispatch_toexpr(asg.lhs, st)
+            rhs = with_replication_products(() -> manual_dispatch_toexpr(asg.rhs, st), st)
+            Expr(:(=), lhs, rhs)
+        else
+            toexpr(asg, st)
+        end
+        push!(bindings.args, binding)
     end
 
     if l.let_block
-        return Expr(:let, bindings, manual_dispatch_toexpr(l.body, st))
+        body = with_replication_products(() -> manual_dispatch_toexpr(l.body, st), st)
+        return Expr(:let, bindings, body)
     end
     isempty(bindings.args) && return manual_dispatch_toexpr(l.body, st)
     push!(bindings.args, manual_dispatch_toexpr(l.body, st))
@@ -1191,9 +1257,11 @@ toexpr_kw(f, st) = Expr(:kw, toexpr(f, st).args...)
 function toexpr(f::Func, st)
     for arg in f.args
         union_rewrites!(st.rewrites, get_rewrites(arg))
+        mark_replication_matrix_binding!(st.rewrites, arg isa Assignment ? arg.lhs : arg)
     end
     for arg in f.kwargs
         union_rewrites!(st.rewrites, get_rewrites(arg.lhs))
+        mark_replication_matrix_binding!(st.rewrites, arg.lhs)
     end
     dargs = Union{Assignment, DestructuredArgs}[]
     for arg in f.args
@@ -1201,7 +1269,7 @@ function toexpr(f::Func, st)
             push!(dargs, arg)
         end
     end
-    body = manual_dispatch_toexpr(Let(dargs, f.body, false), st)
+    body = with_replication_products(() -> manual_dispatch_toexpr(Let(dargs, f.body, false), st), st)
     fn_args = Expr(:tuple)
     if !isempty(f.kwargs)
         fn_kws = Expr(:parameters)
@@ -1683,7 +1751,7 @@ end
 
 function toexpr(f::ForLoop, st)
     :(for $(toexpr(f.itervar, st)) in $(toexpr(f.range, st))
-        $(toexpr(f.body, st))
+            $(with_replication_products(() -> toexpr(f.body, st), st))
     end)
 end
 
@@ -1745,6 +1813,7 @@ end
 # Keep the branches of `ifelse_branching` out of CSE so they are not hoisted ahead of the
 # conditional; the codegen for `ifelse_branching` emits them inside their `if`/`else` arms.
 cse_inside_expr(sym, ::typeof(ifelse_branching)) = false
+cse_inside_expr(sym, ::typeof(SymbolicUtils._replicated_column_entry)) = false
 
 """
     $(TYPEDSIGNATURES)

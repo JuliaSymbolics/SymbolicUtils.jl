@@ -199,7 +199,7 @@ function (s::DefaultSubstituter{Fold})(ex::BasicSymbolic{T}) where {T, Fold}
         newargs[i] = newarg
     end
     dirty |= op !== _op
-    result = if dirty || can_fold
+    result = if dirty || can_fold || (Fold && _op === _replicated_column_entry && _can_fold_replicated_column(newargs))
         if Fold
             combine_fold(T, _op, newargs, metadata(ex), can_fold)::BasicSymbolic{T}
         else
@@ -433,12 +433,9 @@ function _search_variables_impl!(buffer, expr::BasicSymbolic{T}, is_atomic::F, r
             if f isa BasicSymbolic{T}
                 _search_variables_impl!(buffer, f, is_atomic, recurse, seen)
             end
-            if f === _replicated_column_entry
-                _search_variables_impl!(buffer, first(args), is_atomic, recurse, seen)
-            else
-                for arg in args
-                    _search_variables_impl!(buffer, arg, is_atomic, recurse, seen)
-                end
+            search_args = f === _replicated_column_entry ? _replicated_search_args(_replicated_column_source, args, args) : args
+            for arg in search_args
+                _search_variables_impl!(buffer, arg, is_atomic, recurse, seen)
             end
         end
         BSImpl.AddMul(; dict) => begin
@@ -946,12 +943,75 @@ function _singleton_matmul(a, b)
     return zero(product) + product
 end
 
-function _replicated_column_entry(entry, column, row, i, j)
-    dense_float = Matrix{<:Union{Float16, Float32, Float64}}
-    if column isa dense_float && row isa dense_float && size(column, 2) == size(row, 1) == 1
-        return _singleton_matmul(entry, row[1, j])
+const ReplicationFloatMatrix = Union{Matrix{Float16}, Matrix{Float32}, Matrix{Float64}}
+const ReplicationInteger = Union{Bool, Int8, Int16, Int32, Int64, Int128, UInt8, UInt16, UInt32, UInt64, UInt128}
+
+function _use_singleton_matmul(::Type{C}, ::Type{R}) where {C, R}
+    return isconcretetype(C) && (
+        (C <: ReplicationFloatMatrix && R <: ReplicationFloatMatrix) ||
+            (C <: Matrix{<:ReplicationInteger} && R === Matrix{Float64})
+    )
+end
+
+struct ReplicatedColumn{C, R}
+    column::C
+    row::R
+end
+
+function Base.getindex(product::ReplicatedColumn, i, j)
+    return _singleton_matmul(product.column[i, 1], product.row[1, j])
+end
+
+@inline function _replicated_column_product(column, row)
+    if _use_singleton_matmul(typeof(column), typeof(row)) && size(column, 2) == size(row, 1) == 1 &&
+            (column isa ReplicationFloatMatrix || all(isone, row))
+        return ReplicatedColumn(column, row)
     end
-    return (column * row)[i, j]
+    return column * row
+end
+
+_replicated_column_entry(_, column, row, i, j) = _replicated_column_product(column, row)[i, j]
+_replicated_scalar_entry(::Type{E}, entry, row, j) where {E} = _singleton_matmul(convert(E, entry), row[1, j])
+
+function _replicated_scalar_type(column::BasicSymbolic, row::BasicSymbolic)
+    C = symtype(column)
+    if _use_singleton_matmul(C, typeof(unwrap_const(row))) &&
+            (C <: ReplicationFloatMatrix || _is_dense_replication_row(row))
+        return eltype(C)
+    end
+    return nothing
+end
+
+function _replicated_search_args(column_source::F, args, neighbors) where {F}
+    if _replicated_scalar_type(args[2], args[3]) !== nothing
+        return (neighbors[1], neighbors[5])
+    end
+    return (column_source(neighbors[2]), neighbors[3], neighbors[4], neighbors[5])
+end
+
+function _replicated_column_source(column)
+    return _is_plain_replication_slice(column) ? arguments(column)[1] : column
+end
+
+function _can_fold_replicated_column(args)
+    entry, column, row, i, j = args
+    isconst(row) && isconst(j) || return false
+    return isconst(column) ? isconst(i) : isconst(entry) && _replicated_scalar_type(column, row) !== nothing
+end
+
+function combine_fold(
+        ::Type{T}, op::typeof(_replicated_column_entry), args::Union{ROArgsT{T}, ArgsT{T}},
+        meta::MetadataT, can_fold::Bool
+    ) where {T}
+    if can_fold || _can_fold_replicated_column(args)
+        entry, column, row, i, j = args
+        if isconst(column)
+            return Const{T}(op(nothing, unwrap_const(column), unwrap_const(row), unwrap_const(i), unwrap_const(j)))
+        end
+        E = _replicated_scalar_type(column, row)
+        return Const{T}(_replicated_scalar_entry(E, unwrap_const(entry), unwrap_const(row), unwrap_const(j)))
+    end
+    return maketerm(BasicSymbolic{T}, op, args, meta)
 end
 
 function promote_symtype(::typeof(_replicated_column_entry), A::TypeT, ::TypeT, R::TypeT, ::TypeT, ::TypeT)
@@ -965,8 +1025,8 @@ scalarization_function(::typeof(_replicated_column_entry)) = _scalarize_replicat
 
 function _scalarize_replicated_column_entry(f, x::BasicSymbolic{T}, v::Val{toplevel}) where {T, toplevel}
     args = arguments(x)
-    if all(isconst, args)
-        return combine_fold(T, f, args, metadata(x), true)
+    if _can_fold_replicated_column(args)
+        return combine_fold(T, f, args, metadata(x), false)
     end
     return toplevel ? substitute(x, EMPTY_DICT; fold = v) : x
 end
@@ -979,6 +1039,10 @@ end
 function _is_dense_replication_column(x::BasicSymbolic)
     symtype(x) <: Matrix || return false
     (issym(x) || isconst(x)) && return true
+    return _is_plain_replication_slice(x)
+end
+
+function _is_plain_replication_slice(x)
     iscall(x) && operation(x) === getindex || return false
     args = arguments(x)
     length(args) == 3 || return false

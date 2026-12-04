@@ -1389,6 +1389,20 @@ function codegen_function_no_nanmath!(@nospecialize(op), cs::CodegenState{T}, ex
     return codegen!(cs, expr_idx, result)
 end
 
+function codegen_function!(
+        ::typeof(SymbolicUtils._replicated_column_entry), cs::CodegenState{T},
+        expr::BasicSymbolic{T}, expr_idx::Integer
+    ) where {T}
+    entry, column, row, i, j = map(Base.Fix1(getindex, cs.ir), Graphs.outneighbors(cs.ir.dependency_graph, expr_idx))
+    E = replication_codegen_scalar_type(cs.rewrites, entry, column, row)
+    if E !== nothing
+        return codegen!(cs, expr_idx, Expr(:call, SymbolicUtils._replicated_scalar_entry, E, cs(entry), cs(row), cs(j)))
+    end
+
+    product = term(SymbolicUtils._replicated_column_product, column, row; vartype = T, type = Any, shape = ShapeVecT())
+    return codegen!(cs, expr_idx, Expr(:call, getindex, cs(product), cs(i), cs(j)))
+end
+
 function codegen_function!(@nospecialize(op), cs::CodegenState{T}, expr::BasicSymbolic{T}, expr_idx::Integer) where {T}
     # A wrapper of `broadcast` (see `is_elementwise_call`) fuses like `broadcast` itself.
     if get(cs.rewrites, FUSE_BROADCASTS_KEY, false)::Bool && is_elementwise_call(op)::Bool &&
@@ -1647,6 +1661,7 @@ function (cs::CodegenState{T})(l::Let) where {T}
         scs, bm = enter_scope(cs)
         for asg in dargs
             lhs = asg.lhs
+            mark_replication_matrix_binding!(scs.rewrites, lhs)
             if lhs isa BasicSymbolic{T} && iscall(lhs)
                 add_arg_to_rewrites!(scs.rewrites, lhs)
             end
@@ -1664,6 +1679,7 @@ function (cs::CodegenState{T})(l::Let) where {T}
 
     for asg in dargs
         lhs = asg.lhs
+        mark_replication_matrix_binding!(cs.rewrites, lhs)
         if lhs isa BasicSymbolic{T} && iscall(lhs)
             add_arg_to_rewrites!(cs.rewrites, lhs)
         end

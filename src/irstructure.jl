@@ -611,7 +611,12 @@ function _variable_search_neighbors(ir::IRStructure, idx::Int32)
     neighbors = Graphs.outneighbors(ir.dependency_graph, idx)
     expr = ir[idx]
     if iscall(expr) && operation(expr) === _replicated_column_entry
-        return (neighbors[1],)
+        return _replicated_search_args(arguments(expr), neighbors) do column_idx
+            if _is_plain_replication_slice(ir[column_idx])
+                return first(Graphs.outneighbors(ir.dependency_graph, column_idx))
+            end
+            return column_idx
+        end
     end
     return neighbors
 end
@@ -857,7 +862,7 @@ function substitute_ir!(sub::IRSubstituter{Fold, T}, idx::Int32) where {Fold, T}
         # We will already have processed the children since we're iterating
         # reachable nodes in topological order (dependencies before dependents)
         children = Graphs.outneighbors(ir.dependency_graph, i)
-        if Fold && !(operation(sym) isa BasicSymbolic{T}) && all(isconst ∘ Base.Fix1(getindex, ir), children)
+        if Fold && _can_fold_ir_call(ir, sym, children)
             modified[i] = true
             push!(queue, i)
             can_fold = true
@@ -880,7 +885,7 @@ function substitute_ir!(sub::IRSubstituter{Fold, T}, idx::Int32) where {Fold, T}
     children = Graphs.outneighbors(ir.dependency_graph, idx)
     # As in the loop above, `idx` folds if it calls a function on constants, even
     # when nothing below it changed
-    can_fold |= Fold && !(operation(idxsym) isa BasicSymbolic{T}) && all(isconst ∘ Base.Fix1(getindex, ir), children)
+    can_fold |= Fold && _can_fold_ir_call(ir, idxsym, children)
     if !any(Base.Fix1(getindex, modified), children) && !(Fold && can_fold)
         return sub.cache[idx] = idx
     end
@@ -925,6 +930,14 @@ function substitute_ir!(sub::IRSubstituter{Fold, T}, idx::Int32) where {Fold, T}
 
     # `idx` was in the queue, so it is now in the cache
     return sub.cache[idx]
+end
+
+function _can_fold_ir_call(ir::IRStructure, sym::BasicSymbolic, children)
+    op = operation(sym)
+    return !(op isa BasicSymbolic) && (
+        all(isconst ∘ Base.Fix1(getindex, ir), children) ||
+            (op === _replicated_column_entry && _can_fold_replicated_column(arguments(sym)))
+    )
 end
 
 function (sub::IRSubstituter{Fold, T})(expr::BasicSymbolic{T}) where {Fold, T}

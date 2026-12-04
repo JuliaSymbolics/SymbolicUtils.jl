@@ -1,9 +1,9 @@
 using LinearAlgebra: Diagonal
 using SparseArrays: sparse
 using SymbolicUtils, Test
-using SymbolicUtils: Const, IRStructure, iscall, isconst, operation, scalarize, search_variables, shape,
+using SymbolicUtils: Const, IRStructure, IRSubstituter, iscall, isconst, operation, scalarize, search_variables, shape,
     search_variables!, Sym, SymReal, ShapeVecT, unwrap_const
-using SymbolicUtils.Code: Func, fast_toexpr, toexpr
+using SymbolicUtils.Code: DestructuredArgs, Func, fast_toexpr, toexpr
 
 struct WrappedFloat <: Real
     value::Float64
@@ -40,6 +40,79 @@ Base.muladd(a::WrappedFloat, b::Float64, c::WrappedFloat) = WrappedFloat(muladd(
         for s in 1:S
             @test indexed_entries(entries[s, 1]) == Set((x[s, 1],))
             @test unwrap_const(substitute(entries[s, 1], rules; fold = Val(true))) === values[s, 1]^2
+        end
+    end
+end
+
+@testset "Replicated slice bindings and allocation" begin
+    codegens = (toexpr, f -> fast_toexpr(f, IRStructure{SymReal}(), Dict{Any, Any}()))
+
+    @testset "Bindings discovered from a scalar residual" begin
+        function check_residual(::Type{T}, project = false) where {T}
+            width = project ? 2 : 1
+            @syms X[1:2, 1:width]::T Y[1:2, 1:3]::Float64
+            column = project ? X[:, 1:1] : X
+            entry = scalarize((column * ones(1, 3))[:, 2:2] - Y[:, 2:2])[1, 1]
+            x = project ? [4.0 6.0; 5.0 7.0] : [4.0; 5.0;;]
+            values = Dict(X[1, 1] => 4.0, X => x, Y[1, 2] => 1.0)
+            expected = T === Float64 ? Set((X[1, 1], Y[1, 2])) : Set((X, Y[1, 2]))
+            ir = IRStructure{SymReal}()
+            ir_vars = empty(expected)
+            search_variables!(ir_vars, ir, entry)
+            for variables in (search_variables(entry), ir_vars)
+                @test Set(variables) == expected
+                inputs = collect(variables)
+                args = map(v -> values[v], inputs)
+                rules = Dict(zip(inputs, args))
+                @test unwrap_const(substitute(entry, rules; fold = Val(true))) === 3.0
+                ir_rules = Dict(v => Const{SymReal}(rules[v]) for v in inputs)
+                @test unwrap_const(IRSubstituter{true}(ir, ir_rules)(entry)) === 3.0
+                f = Func([DestructuredArgs(inputs)], [], entry)
+                for generate in codegens
+                    @test Base.invokelatest(eval(generate(f)), args) === 3.0
+                end
+                staged = substitute(entry, rules)
+                @test unwrap_const(substitute(staged, empty(rules); fold = Val(true))) === 3.0
+                ir_staged = IRSubstituter{false}(ir, ir_rules)(entry)
+                @test unwrap_const(IRSubstituter{true}(ir, empty(ir_rules))(ir_staged)) === 3.0
+            end
+            if T === Float64
+                inputs = [X[1, 1], X, Y[1, 2]]
+                args = [40.0, values[X], 1.0]
+                @test unwrap_const(substitute(entry, Dict(zip(inputs, args)); fold = Val(true))) === 3.0
+                f = Func([DestructuredArgs(inputs)], [], entry)
+                for generate in codegens
+                    @test Base.invokelatest(eval(generate(f)), args) === 3.0
+                end
+            end
+        end
+
+        check_residual(Float64)
+        check_residual(Real)
+        check_residual(Real, true)
+    end
+
+    @testset "Generated selected column allocations" begin
+        function column_allocations(generate, n, wrap)
+            @syms X[1:n, 1:1]::Int
+            row = ones(1, n)
+            result = scalarize((X * row)[:, 2:2])
+            input = wrap(reshape([(-1)^i * (2^53 + i - 2) for i in 1:n], n, 1))
+            expected = (input * row)[:, 2:2]
+            f = eval(generate(Func([X], [], result)))
+            actual = Base.invokelatest(f, input)
+            @test size(actual) == size(expected)
+            @test reinterpret(UInt64, actual) == reinterpret(UInt64, expected)
+            return @allocated Base.invokelatest(f, input)
+        end
+
+        for generate in codegens, wrap in (identity, x -> view(x, :, :))
+            small = column_allocations(generate, 48, wrap)
+            large = column_allocations(generate, 96, wrap)
+            @test large < 5 * small
+            if wrap === identity
+                @test large < sizeof(Float64) * 96^2
+            end
         end
     end
 end
@@ -258,7 +331,7 @@ end
             slice = (A[:, 1:1] * ones(1, n))[2:3, 3:3]
             bytes = @allocated result = scalarize(slice)
             @test size(result) == (2, 1)
-            expected = Set(A[r, 1] for r in 2:3)
+            expected = Set((A,))
             @test Set(search_variables(result)) == expected
             variables = empty(expected)
             ir = IRStructure{SymReal}()

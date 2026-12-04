@@ -519,6 +519,10 @@ function unidealize_indices(expr::BasicSymbolic{T}, ranges, new_ranges) where {T
     return maketerm(typeof(expr), getindex, args, nothing)
 end
 
+# The first contribution is returned as is, so the buffer's contents never enter the reduction.
+@inline reduce_contribution(reducer, is_first, val, out) = is_first ? val : reducer(out, val)
+@inline reduce_contribution(reducer, is_first, val, out, idx...) = is_first ? val : reducer(out[idx...], val)
+
 function inplace_expr(x::BasicSymbolic{T}, outsym) where {T}
     # TODO:
     # if x.term !== nothing
@@ -535,13 +539,17 @@ function inplace_expr(x::BasicSymbolic{T}, outsym) where {T}
     new_ranges = RangesT{T}()
     new_expr = unidealize_indices(x.expr, ranges, new_ranges)
     loopvar_order = unique!(filter(x -> x isa BasicSymbolic{T}, vcat(reverse(x.output_idx), collect(keys(ranges)), collect(keys(new_ranges)))))
-
-    if is_array_shape(sh)
-        inner_expr = SetArray(false, outsym, [AtIndex(term(CartesianIndex, x.output_idx...), term(x.reduce, term(getindex, outsym, x.output_idx...), new_expr))])
-    else
-        inner_expr = Assignment(outsym, term(x.reduce, outsym, new_expr))
-    end
     merge!(new_ranges, ranges)
+
+    reduction_vars = setdiff(loopvar_order, filter(x -> x isa BasicSymbolic{T}, collect(x.output_idx)))
+    value = if isempty(reduction_vars)
+        new_expr
+    else
+        is_first = mapreduce(k -> term(==, k, first(new_ranges[k])), (a, b) -> term(&, a, b), reduction_vars)
+        out_idx = is_array_shape(sh) ? x.output_idx : ()
+        term(reduce_contribution, x.reduce, is_first, new_expr, outsym, out_idx...; type = Any, shape = Unknown(-1))
+    end
+    inner_expr = is_array_shape(sh) ? SetArray(false, outsym, [AtIndex(term(CartesianIndex, x.output_idx...), value)]) : Assignment(outsym, value)
     loops = foldl(reverse(loopvar_order), init=inner_expr) do acc, k
         ForLoop(k, new_ranges[k], acc)
     end

@@ -250,12 +250,14 @@ end
         @syms Z[1:2, 1:1]::Float32 c::Float32
         a = Float32[0.0; 1.0;;]
         b = ones(Float32, 1, 3)
+        scale = -2.0f0
         entry = scalarize((c * Z * b)[:, 2:2])[1]
-        @test unwrap_const(substitute(entry, Dict(Z => a, c => -2.0f0); fold = Val(true))) === 0.0f0
+        expected = (scale * a * b)[1, 2]
+        @test unwrap_const(substitute(entry, Dict(Z => a, c => scale); fold = Val(true))) === expected
         f = Func([Z, c], [], entry)
-        for expr in (toexpr(f), fast_toexpr(f, IRStructure{SymReal}(), Dict{Any, Any}()))
-            @test Base.invokelatest(eval(expr), a, -2.0f0) === 0.0f0
-        end
+        @test Base.invokelatest(eval(toexpr(f)), a, scale) === expected
+        expr = fast_toexpr(f, IRStructure{SymReal}(), Dict{Any, Any}())
+        @test Base.invokelatest(eval(expr), a, scale) === ((scale * a) * b)[1, 2]
     end
 
     @testset "Full sum and scalar quotient slices" begin

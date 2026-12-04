@@ -1239,6 +1239,14 @@ end
     @test unwrap_const((Const{SymReal}(-2 + 0im)^(1 // 2))^2) === -2 + 0im
 end
 
+@testset "Negative fractional powers of constant zero" begin
+    for exponent in (-1 // 2, -2 // 3)
+        for p in (Const{SymReal}(0)^exponent, 0^Const{SymReal}(exponent))
+            @test isequal(unwrap_const.((p, p - p, p * 0)), (Inf, NaN, NaN))
+        end
+    end
+end
+
 @testset "mul worker buffer is reentrancy-safe" begin
     @syms x y w
     p = Mul{SymReal}(2, Dict((x / y) => -1); type = Real)

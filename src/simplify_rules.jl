@@ -54,11 +54,14 @@ const CANONICALIZE_POW = (
 )
 
 _is_half_power(x) = isequal(unwrap_const(x), 1 // 2)
+_isreal_with_abs(x) = _isreal(x) && !(x isa BasicSymbolic{SafeReal})
 
 function _rewrite_half_power(x, exponent, variant)
-    if _keep_exact_power(unwrap_const(x), unwrap_const(exponent))
+    base = unwrap_const(x)
+    if _keep_exact_power(base, unwrap_const(exponent))
         return _extract_perfect_square(x, variant)
     end
+    variant === SafeReal && base isa BasicSymbolic && return nothing
     return sqrt(x)
 end
 
@@ -67,7 +70,7 @@ const POW_RULES = (
     @rule(ℯ^(~x) => exp(~x)),
     @rule((~x)^(~y::_is_half_power) => _rewrite_half_power(~x, ~y, vartype(~MATCH))),
     # sqrt(x^2) = |x| on reals; for complex, sqrt(z^2) = ±z ≠ |z|
-    @rule(sqrt((~x::_isreal)^2) => abs(~x)),
+    @rule(sqrt((~x::_isreal_with_abs)^2) => abs(~x)),
     # |x|^2 = x^2 for reals; for complex, |z|^2 = z*conj(z) ≠ z^2
     @rule((abs(~x::_isreal))^2 => (~x)^2),
 )
@@ -94,7 +97,7 @@ const ASSORTED_RULES = (
     @rule(abs(abs(~x)) => abs(~x)),
     @rule(abs(*(~c::_is_neg_literal, ~~xs)) => abs(*(-unwrap_const(~c), (~~xs)...))),
     # literal sqrt(...) never reaches POW_RULES (gated on ^); Real only
-    @rule(sqrt((~x::_isreal)^2) => abs(~x)),
+    @rule(sqrt((~x::_isreal_with_abs)^2) => abs(~x)),
     @rule(abs(~x::is_literal_number) => abs(~x)),
     @rule(ifelse(~x::is_literal_number, ~y, ~z) => ~x ? ~y : ~z),
     @rule(ifelse(~x, ~y, ~y) => ~y),

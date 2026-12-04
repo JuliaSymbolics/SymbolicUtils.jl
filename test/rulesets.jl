@@ -1,7 +1,7 @@
 using Random: shuffle, seed!
 using TermInterface: maketerm
 using SymbolicUtils
-using SymbolicUtils: Const, getdepth, Rewriters, Term, unwrap_const
+using SymbolicUtils: Const, getdepth, Rewriters, Sym, Term, unwrap_const
 
 include("utils.jl")
 
@@ -52,6 +52,27 @@ end
             end
         end
         @test isequal(simplify(term(sqrt, 8; vartype = variant)), expected)
+    end
+end
+
+@testset "Rebuilding negative fractional powers of zero" begin
+    @syms x
+    for exponent in (-1 // 2, -2 // 3)
+        for wrap in (identity, Const{SymReal})
+            p = maketerm(typeof(x), ^, (wrap(0), wrap(exponent)), nothing)
+            @test isequal(unwrap_const.((p, p - p, p * 0)), (Inf, NaN, NaN))
+        end
+        p = substitute(term(^, x, exponent), Dict(x => 0))
+        @test isequal(unwrap_const.((p, p - p, p * 0)), (Inf, NaN, NaN))
+    end
+end
+
+@testset "Scaled SafeReal square roots" begin
+    s = Sym{SafeReal}(:s; type = Real)
+    q = simplify((4 * s^2)^(1 // 2))
+    @test isequal(q, 2 * (s^2)^(1 // 2))
+    for value in (-3, 3)
+        @test unwrap_const(substitute(q, Dict(s => value); fold = Val(true))) == 6
     end
 end
 

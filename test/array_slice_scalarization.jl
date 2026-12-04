@@ -1,3 +1,4 @@
+using LinearAlgebra: Diagonal
 using SparseArrays: sparse
 using SymbolicUtils, Test
 using SymbolicUtils: IRStructure, iscall, isconst, operation, scalarize, search_variables, shape,
@@ -234,6 +235,31 @@ end
         small = replication_allocations(96)
         large = replication_allocations(192)
         @test large < 2 * small
+    end
+
+    @testset "Computed columns retain native matrix multiplication" begin
+        a = Diagonal([-0.0])
+        b = ones(1, 3)
+        D = Sym{SymReal}(:D; type = typeof(a), shape = ShapeVecT((1:1, 1:1)))
+        sparse_column = sparse([2], [1], ComplexF64[1 + 2im], 2, 1)
+        real_units = ones(Real, 1, 3)
+        S = Sym{SymReal}(:S; type = typeof(sparse_column), shape = ShapeVecT((1:2, 1:1)))
+        for (input, value, product, expected) in (
+                (D, a, real.(D) * b, -0.0),
+                (S, sparse_column, conj.(S) * real_units, (conj.(sparse_column) * real_units)[1, 2]),
+            )
+            entry = scalarize(product[:, 2:2])[1, 1]
+            @test isequal(entry, product[1, 2])
+            folded = unwrap_const(substitute(entry, Dict(input => value); fold = Val(true)))
+            @test folded === expected
+            if input === D
+                @test inv(folded) === -Inf
+            end
+            f = Func([input], [], entry)
+            for expr in (toexpr(f), fast_toexpr(f, IRStructure{SymReal}(), Dict{Any, Any}()))
+                @test Base.invokelatest(eval(expr), value) === expected
+            end
+        end
     end
 
     @testset "Scaled Bool replication" begin

@@ -977,6 +977,20 @@ end
     return row isa Matrix{<:Real} && size(row, 1) == 1 && all(isone, row)
 end
 
+function _is_dense_replication_column(x::BasicSymbolic)
+    symtype(x) <: Matrix || return false
+    (issym(x) || isconst(x)) && return true
+    iscall(x) || return false
+    f = operation(x)
+    f === array_literal && return true
+    f === getindex || return false
+    args = arguments(x)
+    length(args) == 3 || return false
+    parent = args[1]
+    return issym(parent) && symtype(parent) <: Matrix &&
+        all(i -> unwrap_const(i) isa Union{Colon, AbstractRange{Int}}, Iterators.drop(args, 1))
+end
+
 # Expand only operations whose selected entry can be computed without scalarizing a parent array.
 function _scalarize_slice_entry(x::BasicSymbolic{T}, partial_slice::Bool) where {T}
     isterm(x) && operation(x) === getindex || return x
@@ -1013,10 +1027,10 @@ function _scalarize_slice_entry(x::BasicSymbolic{T}, partial_slice::Bool) where 
     end
     !has_coeff && nmat == 2 && length(idxs) == 2 || return x
     left, right = args[end - 1], args[end]
-    symtype(left) <: Matrix && _is_dense_replication_row(right) || return x
+    _is_dense_replication_column(left) && _is_dense_replication_row(right) || return x
     lsh = shape(left)
     lsh isa ShapeVecT && length(lsh) == 2 && length(lsh[2]) == 1 || return x
-    lentry = _scalarize_slice_entry(left[idxs[1], only(lsh[2])], partial_slice)
+    lentry = left[idxs[1], only(lsh[2])]
     rentry = right[1, idxs[2]]
     return _singleton_matmul_entry(lentry, rentry)
 end

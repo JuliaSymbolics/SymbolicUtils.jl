@@ -607,13 +607,20 @@ function _unsearched_reachability!(
     return reachability
 end
 
-function _replicated_column_source(ir::IRStructure, idx::Int32)
-    column = ir[idx]
-    iscall(column) && operation(column) === getindex || return idx
-    neighbors = Graphs.outneighbors(ir.dependency_graph, idx)
-    length(neighbors) == 3 || return idx
-    parent, i, j = neighbors
-    return _is_plain_replication_slice(ir[parent], (ir[i], ir[j])) ? parent : idx
+function _replicated_scalar_projection(ir::IRStructure, idx, entry, product, i)
+    _is_replication_product(ir[product]) || return nothing
+    column, row = Graphs.outneighbors(ir.dependency_graph, product)
+    dirty = ir.non_canonical_idxs
+    any(in(dirty), (idx, entry, product, column, row)) && return nothing
+
+    left = ir[column]
+    (issym(left) || _is_plain_replication_slice(left)) || return nothing
+    left_shape = shape(left)
+    left_shape isa ShapeVecT && length(left_shape) == 2 && length(left_shape[2]) == 1 || return nothing
+    index = unwrap_const(ir[i])
+    index isa Int && index in left_shape[1] || return nothing
+    isequal(ir[entry], left[index, only(left_shape[2])]) || return nothing
+    return (column, row, _replicated_column_source(left))
 end
 
 function _variable_search_neighbors(ir::IRStructure, idx::Int32)
@@ -621,10 +628,19 @@ function _variable_search_neighbors(ir::IRStructure, idx::Int32)
     expr = ir[idx]
     if iscall(expr) && operation(expr) === _replicated_column_entry
         entry, product, i, j = neighbors
+        projection = _replicated_scalar_projection(ir, idx, entry, product, i)
+        if projection !== nothing
+            _, row, source = projection
+            _replicated_scalar_type(source, ir[row]) !== nothing && return (entry, j)
+        end
         _is_replication_product(ir[product]) || return (product, i, j)
         column, row = Graphs.outneighbors(ir.dependency_graph, product)
-        source = _replicated_column_source(ir, column)
-        return _replicated_search_args(ir[source], ir[row], (entry, j), (source, row, i, j))
+        left = ir[column]
+        if iscall(left) && operation(left) === getindex
+            # Visit the live arguments even when the stored slice is an atomic variable.
+            return (Graphs.outneighbors(ir.dependency_graph, column)..., row, i, j)
+        end
+        return (column, row, i, j)
     end
     return neighbors
 end

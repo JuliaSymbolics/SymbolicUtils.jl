@@ -460,7 +460,27 @@ end
 
 const REPLICATION_PRODUCTS_KEY = gensym(:replication_products)
 
-function with_replication_products(f, st)
+function replication_cacheable(x, st)
+    value = unwrap(x)
+    return value === x ? x isa Union{Number, Symbol} : replication_cacheable(value, st)
+end
+
+function replication_cacheable(x::BasicSymbolic, st)
+    if SymbolicUtils.isconst(x)
+        return !(unwrap_const(x) isa Union{CodegenPrimitive, Expr})
+    end
+    replacement = get(st.rewrites, x, nothing)
+    replacement === nothing || return replacement isa Symbol
+    issym(x) && return true
+    iscall(x) && !SymbolicUtils.isarrayop(x) || return false
+    op = operation(x)
+    any(f -> f === op, (+, -, *, /, ^, getindex, SymbolicUtils._replicated_column_entry, SymbolicUtils._replicated_column_product)) || return false
+    return all(arg -> replication_cacheable(arg, st), arguments(x))
+end
+
+function with_replication_products(f, st, inputs)
+    # A lowered operand may run user code or write to a binding used by the next operand.
+    all(x -> replication_cacheable(x, st), inputs) || return f()
     rewrites = st.rewrites
     products = Dict{BasicSymbolic, Symbol}()
     previous = get(rewrites, REPLICATION_PRODUCTS_KEY, nothing)
@@ -477,6 +497,8 @@ function with_replication_products(f, st)
     isempty(products) && return body
     return Expr(:block, (Expr(:local, name) for name in values(products))..., body)
 end
+
+toexpr_replication_region(x, st) = with_replication_products(() -> manual_dispatch_toexpr(x, st), st, (x,))
 
 function function_to_expr(::typeof(SymbolicUtils._replicated_column_entry), O::BasicSymbolic, st)
     entry, product, i, j = arguments(O)
@@ -773,17 +795,14 @@ end
 
 function function_to_expr(::typeof(ifelse), O, st)
     args = arguments(O)
-    return Expr(:if, toexpr(args[1], st), toexpr(args[2], st), toexpr(args[3], st))
+    return Expr(:if, toexpr_replication_region(args[1], st), toexpr_replication_region(args[2], st), toexpr_replication_region(args[3], st))
 end
 
 # `ifelse_branching` lowers to an `if`/`else` (only the taken branch is evaluated). `toexpr`
 # inlines recursively, so this slow path is naturally lazy. `ifelse_eager` needs no special
 # handling: it is a registered function whose definition calls `ifelse`, so the generic
 # `function_to_expr` fallback lowers it to a plain (eager) call.
-function function_to_expr(::typeof(ifelse_branching), O, st)
-    args = arguments(O)
-    return Expr(:if, toexpr(args[1], st), toexpr(args[2], st), toexpr(args[3], st))
-end
+function_to_expr(::typeof(ifelse_branching), O, st) = function_to_expr(ifelse, O, st)
 
 toexpr(O::Expr, st) = O
 
@@ -1145,12 +1164,12 @@ function toexpr(l::Let, st)
         union_rewrites!(st.rewrites, get_rewrites(asg.lhs))
         mark_replication_matrix_binding!(st.rewrites, asg.lhs)
         lhs = manual_dispatch_toexpr(asg.lhs, st)
-        rhs = with_replication_products(() -> manual_dispatch_toexpr(asg.rhs, st), st)
+        rhs = toexpr_replication_region(asg.rhs, st)
         push!(bindings.args, Expr(:(=), lhs, rhs))
     end
 
-    !l.let_block && isempty(dargs) && return manual_dispatch_toexpr(l.body, st)
-    body = with_replication_products(() -> manual_dispatch_toexpr(l.body, st), st)
+    body = toexpr_replication_region(l.body, st)
+    !l.let_block && isempty(dargs) && return body
     l.let_block && return Expr(:let, bindings, body)
     push!(bindings.args, body)
     return bindings
@@ -1266,7 +1285,7 @@ function toexpr(f::Func, st)
             push!(dargs, arg)
         end
     end
-    body = with_replication_products(() -> manual_dispatch_toexpr(Let(dargs, f.body, false), st), st)
+    body = toexpr(Let(dargs, f.body, false), st)
     fn_args = Expr(:tuple)
     if !isempty(f.kwargs)
         fn_kws = Expr(:parameters)
@@ -1369,9 +1388,14 @@ function toexpr(a::AtIndex, st)
 end
 
 function toexpr(s::SetArray, st)
+    assignments = map(enumerate(s.elems)) do (i, elem)
+        arr = toexpr(s.arr, st)
+        idx = elem isa AtIndex ? toexpr(elem.i, st) : i
+        rhs = toexpr_replication_region(elem isa AtIndex ? elem.elem : elem, st)
+        :($arr[$idx] = $rhs)
+    end
     ex = quote
-        $([:($(toexpr(s.arr, st))[$(ex isa AtIndex ? toexpr(ex.i, st) : i)] = $(toexpr(ex, st)))
-           for (i, ex) in enumerate(s.elems)]...)
+        $(assignments...)
         $(s.return_arr ? toexpr(s.arr, st) : nothing)
     end
     s.inbounds ? :(@inbounds $ex) : ex
@@ -1438,12 +1462,16 @@ function toexpr(a::MakeArray, st)
     T = similarto isa Type ? similarto : :(typeof($similarto))
     ndim = ndims(a.elems)
     elT = a.output_eltype
-    quote
-        $create_array($T,
-                     $elT,
-                     Val{$ndim}(),
-                     Val{$(size(a.elems))}(),
-                     $([toexpr(x, st) for x in a.elems]...),)
+    return with_replication_products(st, a.elems) do
+        quote
+            $create_array(
+                $T,
+                $elT,
+                Val{$ndim}(),
+                Val{$(size(a.elems))}(),
+                $([toexpr(x, st) for x in a.elems]...),
+            )
+        end
     end
 end
 
@@ -1590,16 +1618,28 @@ MakeSparseArray
 
 function toexpr(a::MakeSparseArray{<:SparseMatrixCSC}, st)
     sp = a.array
-    :(SparseMatrixCSC($(sp.m), $(sp.n),
-                      $(copy(sp.colptr)), $(copy(sp.rowval)),
-                      [$(toexpr.(sp.nzval, (st,))...)]))
+    return with_replication_products(st, sp.nzval) do
+        :(
+            SparseMatrixCSC(
+                $(sp.m), $(sp.n),
+                $(copy(sp.colptr)), $(copy(sp.rowval)),
+                [$(toexpr.(sp.nzval, (st,))...)]
+            )
+        )
+    end
 end
 
 function toexpr(a::MakeSparseArray{<:SparseVector}, st)
     sp = a.array
-    :(SparseVector($(sp.n),
-                   $(copy(sp.nzind)),
-                   [$(toexpr.(sp.nzval, (st,))...)]))
+    return with_replication_products(st, sp.nzval) do
+        :(
+            SparseVector(
+                $(sp.n),
+                $(copy(sp.nzind)),
+                [$(toexpr.(sp.nzval, (st,))...)]
+            )
+        )
+    end
 end
 
 @matchable struct MakeTuple <: CodegenPrimitive
@@ -1616,7 +1656,9 @@ Make a Tuple from a tuple of expressions.
 MakeTuple
 
 function toexpr(a::MakeTuple, st)
-    :(($(toexpr.(a.elems, (st,))...),))
+    return with_replication_products(st, a.elems) do
+        :(($(toexpr.(a.elems, (st,))...),))
+    end
 end
 
 """
@@ -1748,7 +1790,7 @@ end
 
 function toexpr(f::ForLoop, st)
     :(for $(toexpr(f.itervar, st)) in $(toexpr(f.range, st))
-            $(with_replication_products(() -> toexpr(f.body, st), st))
+            $(toexpr_replication_region(f.body, st))
     end)
 end
 

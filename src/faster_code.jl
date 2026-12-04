@@ -1395,10 +1395,10 @@ function codegen_function!(
     ) where {T}
     ir = cs.ir
     entry, product, i, j = Graphs.outneighbors(ir.dependency_graph, expr_idx)
-    if SymbolicUtils._is_replication_product(ir[product])
-        column, row = Graphs.outneighbors(ir.dependency_graph, product)
-        source = SymbolicUtils._replicated_column_source(ir, column)
-        E = replication_codegen_scalar_type(cs.rewrites, ir[entry], ir[column], ir[row], ir[source])
+    projection = SymbolicUtils._replicated_scalar_projection(ir, expr_idx, entry, product, i)
+    if projection !== nothing
+        column, row, source = projection
+        E = replication_codegen_scalar_type(cs.rewrites, ir[entry], ir[column], ir[row], source)
         if E !== nothing
             return codegen!(
                 cs, expr_idx,

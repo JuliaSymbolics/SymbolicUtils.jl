@@ -3,7 +3,7 @@ using SparseArrays: sparse
 using SymbolicUtils, Test
 using SymbolicUtils: Const, IRStructure, IRSubstituter, iscall, isconst, operation, scalarize, search_variables, shape,
     ifelse_branching, populate_ir!, replace_node!, search_variables!, Sym, SymReal, ShapeVecT, unwrap_const
-using SymbolicUtils.Code: Assignment, DestructuredArgs, Func, Let, fast_toexpr, toexpr
+using SymbolicUtils.Code: Assignment, AtIndex, DestructuredArgs, Func, Let, MakeArray, SetArray, fast_toexpr, toexpr
 
 struct WrappedFloat <: Real
     value::Float64
@@ -116,23 +116,54 @@ end
         end
     end
 
+    @testset "Replication follows writes inside a result" begin
+        @syms X[1:2, 1:1]::Float64 Y[1:2, 1:1]::Float64 take_write::Bool
+        entries = scalarize((X * ones(1, 3))[:, 2:3])
+        first_entry, last_entry = entries[1, 1], entries[2, 2]
+        update = SetArray(false, X, [AtIndex(2, first_entry), AtIndex(1, last_entry)], true)
+        update! = eval(toexpr(Func([X], [], update)))
+        @test vec(Base.invokelatest(update!, view([1.0; 2.0;;], :, :))) == [1.0, 1.0]
+
+        rebind = Let([Assignment(X, Y)], 0.0, false)
+        result = MakeArray([first_entry, rebind, last_entry], Array)
+        f = eval(toexpr(Func([X, Y], [], result)))
+        x = view([1.0; 2.0;;], :, :)
+        y = view([3.0; 4.0;;], :, :)
+        @test Base.invokelatest(f, x, y) == [1.0, 0.0, 4.0]
+
+        write = term(setindex!, X, 4.0, 2, 1; type = Matrix{Float64})
+        choice = ifelse_branching(take_write, term(getindex, write, 2, 1; type = Float64), 0.0)
+        result = MakeArray([first_entry, choice, last_entry], Array)
+        f = eval(toexpr(Func([X, take_write], [], result)))
+        @test Base.invokelatest(f, x, false) == [1.0, 0.0, 2.0]
+        @test Base.invokelatest(f, x, true) == [1.0, 4.0, 4.0]
+    end
+
     @testset "Bindings discovered after replacing a replication column" begin
-        for width in (1, 2)
-            @syms X[1:2, 1:width]::Float64 S[1:2, 1:width]::Real Y[1:2, 1:3]::Float64
+        for (width, T, replace_selector) in ((1, Real, false), (2, Real, false), (2, Float64, false), (2, Float64, true))
+            @syms X[1:2, 1:width]::Float64 S[1:2, 1:width]::T Y[1:2, 1:3]::Float64
             column = width == 1 ? X : X[:, 1:1]
-            entry = scalarize((column * ones(1, 3))[:, 2:2] - Y[:, 2:2])[1, 1]
+            row = ones(1, 3)
+            entry = scalarize((column * row)[:, 2:2] - Y[:, 2:2])[1, 1]
             ir = IRStructure{SymReal}()
             populate_ir!(ir, entry)
-            replace_node!(ir, X, S)
+            if replace_selector
+                replace_node!(ir, Const{SymReal}(1:1), Const{SymReal}(2:2))
+                source, col = X, 2:2
+            else
+                replace_node!(ir, X, S)
+                source, col = S, 1:1
+            end
             vars = Set{typeof(X)}()
             search_variables!(vars, ir, entry)
             y = Y[1, 2]
-            @test vars == Set((S, y))
-            values = Dict(S => fill(4.0, 2, width), y => 1.0, X[1, 1] => 4.0)
+            @test vars == Set((source, y))
+            matrix = replace_selector ? [2.0 4.0; 3.0 5.0] : fill(4.0, 2, width)
+            values = Dict(source => matrix, X[1, 1] => 2.0, y => 1.0)
             inputs = collect(vars)
             f = Func([DestructuredArgs(inputs)], [], entry)
             expr = fast_toexpr(f, ir, Dict{Any, Any}(:sort_addmul => false))
-            @test Base.invokelatest(eval(expr), map(v -> values[v], inputs)) === 3.0
+            @test Base.invokelatest(eval(expr), map(v -> values[v], inputs)) === (matrix[:, col] * row)[1, 2] - values[y] === 3.0
         end
     end
 

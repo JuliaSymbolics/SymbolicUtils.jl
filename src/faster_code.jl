@@ -1394,15 +1394,15 @@ function codegen_function!(
         expr::BasicSymbolic{T}, expr_idx::Integer
     ) where {T}
     ir = cs.ir
-    entry, product, i, j = Graphs.outneighbors(ir.dependency_graph, expr_idx)
-    projection = SymbolicUtils._replicated_scalar_projection(ir, expr_idx, entry, product, i)
-    if projection !== nothing
-        column, row, source = projection
-        E = replication_codegen_scalar_type(cs.rewrites, ir[entry], ir[column], ir[row], source)
-        if E !== nothing
+    neighbors = Graphs.outneighbors(ir.dependency_graph, expr_idx)
+    entry, product, i, j = neighbors
+    scalar_path = SymbolicUtils._replicated_scalar_projection(ir, expr_idx, neighbors)
+    if scalar_path !== nothing
+        column, row, projection = scalar_path
+        if use_replication_scalar_binding(cs.rewrites, ir[entry], ir[column], projection)
             return codegen!(
                 cs, expr_idx,
-                Expr(:call, SymbolicUtils._replicated_scalar_entry, E, codegen_ir!(cs, entry), codegen_ir!(cs, row), codegen_ir!(cs, j))
+                Expr(:call, SymbolicUtils._replicated_scalar_entry, projection.scalar_type, codegen_ir!(cs, entry), codegen_ir!(cs, row), codegen_ir!(cs, j))
             )
         end
     end

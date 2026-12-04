@@ -198,6 +198,9 @@ function (s::DefaultSubstituter{Fold})(ex::BasicSymbolic{T}) where {T, Fold}
         can_fold &= isconst(newarg)
         newargs[i] = newarg
     end
+    if dirty && op === _replicated_column_entry && _op === op
+        _normalize_replicated_entry!(ex, newargs)
+    end
     dirty |= op !== _op
     result = if dirty || can_fold || (Fold && _op === _replicated_column_entry && _can_fold_replicated_column(newargs))
         if Fold
@@ -970,7 +973,7 @@ end
     return column * row
 end
 
-_replicated_column_entry(_, product, i, j) = product[i, j]
+_replicated_column_entry(_entry, product, i, j, _provenance = nothing) = product[i, j]
 _replicated_scalar_entry(::Type{E}, entry, row, j) where {E} = _singleton_matmul(convert(E, entry), row[1, j])
 
 _is_replication_product(x) = iscall(x) && operation(x) === _replicated_column_product
@@ -986,32 +989,79 @@ function _replicated_scalar_type(source::BasicSymbolic, row::BasicSymbolic)
     return nothing
 end
 
-_replicated_search_args(source, row, scalar_args, matrix_args) =
-    _replicated_scalar_type(source, row) === nothing ? matrix_args : scalar_args
-
 function _replicated_column_source(column)
     return _is_plain_replication_slice(column) ? arguments(column)[1] : column
+end
+
+function _replicated_projected_entry(column, i)
+    (issym(column) || _is_plain_replication_slice(column)) || return nothing
+    sh = shape(column)
+    sh isa ShapeVecT && length(sh) == 2 && length(sh[2]) == 1 || return nothing
+    index = unwrap_const(i)
+    index isa Int && index in sh[1] || return nothing
+    return column[index, only(sh[2])]
+end
+
+_replicated_provenance(args) = length(args) == 5 ? unwrap_const(args[5]) : nothing
+
+struct ReplicatedScalarProvenance{T}
+    column::BasicSymbolic{T}
+    index::Int
+end
+
+function _replicated_scalar_projection(entry, column, row, i, provenance)
+    source = _replicated_column_source(column)
+    E = _replicated_scalar_type(source, row)
+    E === nothing && return nothing
+    matches = if provenance === nothing
+        isequal(entry, _replicated_projected_entry(column, i))
+    else
+        provenance isa ReplicatedScalarProvenance && provenance.column === column && provenance.index === unwrap_const(i)
+    end
+    return matches ? (; source, scalar_type = E, substituted = provenance !== nothing) : nothing
+end
+
+function _normalize_replicated_entry!(original::BasicSymbolic{T}, args) where {T}
+    entry, product, i = args
+    _is_replication_product(product) || return nothing
+    column = first(arguments(product))
+    oldargs = arguments(original)
+    oldentry, oldproduct, oldi = oldargs
+    if !_is_replication_product(oldproduct) || first(arguments(oldproduct)) !== column || oldi !== i
+        args[1] = Const{T}(_replicated_projected_entry(column, i))
+        resize!(args, 4)
+    elseif length(args) == 4 && oldentry !== entry && isequal(oldentry, _replicated_projected_entry(column, i))
+        # A scalar-only substitution still belongs to the same column and row index.
+        push!(args, Const{T}(ReplicatedScalarProvenance(column, unwrap_const(i))))
+    end
+    return nothing
 end
 
 function _replicated_search_args(args)
     entry, product, i, j = args
     _is_replication_product(product) || return (product, i, j)
     column, row = arguments(product)
-    source = _replicated_column_source(column)
-    return _replicated_search_args(source, row, (entry, j), (source, row, i, j))
+    projection = _replicated_scalar_projection(entry, column, row, i, _replicated_provenance(args))
+    projection !== nothing && return (entry, j)
+    if iscall(column) && operation(column) === getindex
+        return (arguments(column)..., row, i, j)
+    end
+    return (column, row, i, j)
 end
 
-function _replicated_fold_scalar_type(entry, product, j)
+function _replicated_fold_scalar_type(args)
+    entry, product, i, j = args
     isconst(entry) && isconst(j) && _is_replication_product(product) || return nothing
     column, row = arguments(product)
     !isconst(column) && isconst(row) || return nothing
-    return _replicated_scalar_type(_replicated_column_source(column), row)
+    projection = _replicated_scalar_projection(entry, column, row, i, _replicated_provenance(args))
+    return projection === nothing ? nothing : projection.scalar_type
 end
 
 function _can_fold_replicated_column(args)
     entry, product, i, j = args
     return (isconst(product) && isconst(i) && isconst(j)) ||
-        _replicated_fold_scalar_type(entry, product, j) !== nothing
+        _replicated_fold_scalar_type(args) !== nothing
 end
 
 function combine_fold(
@@ -1022,7 +1072,7 @@ function combine_fold(
     if isconst(product) && isconst(i) && isconst(j)
         return Const{T}(op(nothing, unwrap_const(product), unwrap_const(i), unwrap_const(j)))
     end
-    E = _replicated_fold_scalar_type(entry, product, j)
+    E = _replicated_fold_scalar_type(args)
     if E !== nothing
         _, row = arguments(product)
         return Const{T}(_replicated_scalar_entry(E, unwrap_const(entry), unwrap_const(row), unwrap_const(j)))
@@ -1032,20 +1082,21 @@ end
 
 function _promote_symtype(::typeof(_replicated_column_entry), args)
     entry, product = args
+    A = symtype(entry)
     if _is_replication_product(product)
-        _, row = arguments(product)
+        column, row = arguments(product)
+        unwrap_const(entry) === nothing && (A = eltype(symtype(column)))
         B = eltype(symtype(row))
     elseif isconst(product) && unwrap_const(product) isa ReplicatedColumn
         B = eltype(unwrap_const(product).row)
     else
         return eltype(symtype(product))
     end
-    A = symtype(entry)
     A === B === Bool && return Int
     return promote_symtype(*, A, B)
 end
 
-promote_shape(::typeof(_replicated_column_entry), ::ShapeT, ::ShapeT, ::ShapeT, ::ShapeT) = ShapeVecT()
+promote_shape(::typeof(_replicated_column_entry), ::ShapeT, ::ShapeT, ::ShapeT, ::ShapeT, ::ShapeT...) = ShapeVecT()
 scalarization_function(::typeof(_replicated_column_entry)) = _scalarize_replicated_column_entry
 
 function _scalarize_replicated_column_entry(f, x::BasicSymbolic{T}, ::Val{toplevel}) where {T, toplevel}

@@ -450,12 +450,9 @@ function mark_replication_matrix_binding!(rewrites, arg)
     return nothing
 end
 
-function replication_codegen_scalar_type(rewrites, entry, column, row, source)
-    if (SymbolicUtils.isconst(entry) || haskey(rewrites, entry)) &&
-            !SymbolicUtils.isconst(column) && !haskey(rewrites, column) && !haskey(rewrites, source)
-        return SymbolicUtils._replicated_scalar_type(source, row)
-    end
-    return nothing
+function use_replication_scalar_binding(rewrites, entry, column, projection)
+    return (projection.substituted || SymbolicUtils.isconst(entry) || haskey(rewrites, entry)) &&
+        !SymbolicUtils.isconst(column) && !haskey(rewrites, column) && !haskey(rewrites, projection.source)
 end
 
 const REPLICATION_PRODUCTS_KEY = gensym(:replication_products)
@@ -501,13 +498,13 @@ end
 toexpr_replication_region(x, st) = with_replication_products(() -> manual_dispatch_toexpr(x, st), st, (x,))
 
 function function_to_expr(::typeof(SymbolicUtils._replicated_column_entry), O::BasicSymbolic, st)
-    entry, product, i, j = arguments(O)
+    args = arguments(O)
+    entry, product, i, j = args
     if SymbolicUtils._is_replication_product(product)
         column, row = arguments(product)
-        source = SymbolicUtils._replicated_column_source(column)
-        E = replication_codegen_scalar_type(st.rewrites, entry, column, row, source)
-        if E !== nothing
-            return Expr(:call, SymbolicUtils._replicated_scalar_entry, E, toexpr(entry, st), toexpr(row, st), toexpr(j, st))
+        projection = SymbolicUtils._replicated_scalar_projection(entry, column, row, i, SymbolicUtils._replicated_provenance(args))
+        if projection !== nothing && use_replication_scalar_binding(st.rewrites, entry, column, projection)
+            return Expr(:call, SymbolicUtils._replicated_scalar_entry, projection.scalar_type, toexpr(entry, st), toexpr(row, st), toexpr(j, st))
         end
     end
     return Expr(:call, getindex, toexpr(product, st), toexpr(i, st), toexpr(j, st))
@@ -1789,9 +1786,11 @@ function search_variables!(buffer, fl::ForLoop; kw...)
 end
 
 function toexpr(f::ForLoop, st)
-    :(for $(toexpr(f.itervar, st)) in $(toexpr(f.range, st))
+    return :(
+        for $(toexpr(f.itervar, st)) in $(toexpr(f.range, st))
             $(toexpr_replication_region(f.body, st))
-    end)
+        end
+    )
 end
 
 include("faster_code.jl")

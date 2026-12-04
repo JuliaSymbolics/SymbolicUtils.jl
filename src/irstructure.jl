@@ -595,32 +595,29 @@ end
 
 # DFS postorder from `cur` that doesn't enter nodes in `searched`
 function _unsearched_reachability!(
-        reachability::Vector{Int32}, g::OrderedDiGraph{Int32}, visited::BitVector,
+        reachability::Vector{Int32}, ir::IRStructure, visited::BitVector,
         searched::BitSet, cur::Int32
     )
     visited[cur] = true
-    for nbor in Graphs.outneighbors(g, cur)
+    for nbor in _variable_search_neighbors(ir, cur)
         (visited[nbor] || nbor in searched) && continue
-        _unsearched_reachability!(reachability, g, visited, searched, nbor)
+        _unsearched_reachability!(reachability, ir, visited, searched, nbor)
     end
     push!(reachability, cur)
     return reachability
 end
 
-function _replicated_scalar_projection(ir::IRStructure, idx, entry, product, i)
+function _replicated_scalar_projection(ir::IRStructure, idx, neighbors)
+    entry, product, i = neighbors
     _is_replication_product(ir[product]) || return nothing
     column, row = Graphs.outneighbors(ir.dependency_graph, product)
     dirty = ir.non_canonical_idxs
     any(in(dirty), (idx, entry, product, column, row)) && return nothing
 
-    left = ir[column]
-    (issym(left) || _is_plain_replication_slice(left)) || return nothing
-    left_shape = shape(left)
-    left_shape isa ShapeVecT && length(left_shape) == 2 && length(left_shape[2]) == 1 || return nothing
-    index = unwrap_const(ir[i])
-    index isa Int && index in left_shape[1] || return nothing
-    isequal(ir[entry], left[index, only(left_shape[2])]) || return nothing
-    return (column, row, _replicated_column_source(left))
+    provenance = length(neighbors) == 5 ? unwrap_const(ir[neighbors[5]]) : nothing
+    projection = _replicated_scalar_projection(ir[entry], ir[column], ir[row], ir[i], provenance)
+    projection === nothing && return nothing
+    return (column, row, projection)
 end
 
 function _variable_search_neighbors(ir::IRStructure, idx::Int32)
@@ -628,11 +625,7 @@ function _variable_search_neighbors(ir::IRStructure, idx::Int32)
     expr = ir[idx]
     if iscall(expr) && operation(expr) === _replicated_column_entry
         entry, product, i, j = neighbors
-        projection = _replicated_scalar_projection(ir, idx, entry, product, i)
-        if projection !== nothing
-            _, row, source = projection
-            _replicated_scalar_type(source, ir[row]) !== nothing && return (entry, j)
-        end
+        _replicated_scalar_projection(ir, idx, neighbors) !== nothing && return (entry, j)
         _is_replication_product(ir[product]) || return (product, i, j)
         column, row = Graphs.outneighbors(ir.dependency_graph, product)
         left = ir[column]
@@ -664,7 +657,7 @@ function search_variables!(
     empty!(reachability)
     # Whatever a searched node reaches was handled when it was searched
     _unsearched_reachability!(
-        reachability, ir.dependency_graph, get_cached_mask!(ir, length(ir)), buffer.searched, idx
+        reachability, ir, get_cached_mask!(ir, length(ir)), buffer.searched, idx
     )
     pop!(reachability)
 
@@ -940,6 +933,9 @@ function substitute_ir!(sub::IRSubstituter{Fold, T}, idx::Int32) where {Fold, T}
             elseif Fold
                 can_fold = false
             end
+        end
+        if op === _replicated_column_entry && operation(i_sym) === op
+            _normalize_replicated_entry!(i_sym, args)
         end
         # Get the new symbolic expression
         newsym = if Fold

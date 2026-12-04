@@ -1,7 +1,7 @@
 using LinearAlgebra: Diagonal
 using SparseArrays: sparse
 using SymbolicUtils, Test
-using SymbolicUtils: Const, IRStructure, IRSubstituter, iscall, isconst, operation, scalarize, search_variables, shape,
+using SymbolicUtils: Const, IRStructure, IRStructureSearchBuffer, IRSubstituter, iscall, isconst, operation, scalarize, search_variables, shape,
     ifelse_branching, populate_ir!, replace_node!, search_variables!, Sym, SymReal, ShapeVecT, unwrap_const
 using SymbolicUtils.Code: Assignment, AtIndex, DestructuredArgs, Func, Let, MakeArray, SetArray, fast_toexpr, toexpr
 
@@ -165,6 +165,66 @@ end
             expr = fast_toexpr(f, ir, Dict{Any, Any}(:sort_addmul => false))
             @test Base.invokelatest(eval(expr), map(v -> values[v], inputs)) === (matrix[:, col] * row)[1, 2] - values[y] === 3.0
         end
+    end
+
+    @testset "Substituted scalar projections use live bindings" begin
+        @syms A[1:2, 1:2]::Float64 P[1:2, 1:1]::Float64 B[1:2, 1:3]::Float64 s::Float64
+        column = A[:, 1:1]
+        row = ones(1, 3)
+        entry = scalarize((column * row)[:, 2:2] - B[:, 2:2])[1, 1]
+        p = [4.0; 5.0;;]
+        a = [2.0 6.0; 4.0 7.0]
+        b = B[1, 2]
+        expected = (p * row)[1, 2] - 1.0
+        for (from, to, wanted, bindings) in (
+                (column, P, Set((P[1, 1], b)), Dict(P[1, 1] => p[1, 1], P => p, A[1, 1] => a[1, 1], b => 1.0)),
+                (A[1, 1], 4.0, Set((b,)), Dict(A => a, b => 1.0)),
+                (A[1, 1], 2s, Set((s, b)), Dict(A => a, s => 2.0, b => 1.0)),
+                (1, 2, Set((A[2, 1], B[2, 2])), Dict(A[2, 1] => a[2, 1], A[2, 2] => a[2, 2], A => a, B[2, 2] => 1.0)),
+            )
+            ir = IRStructure{SymReal}()
+            rules = Dict(Const{SymReal}(from) => Const{SymReal}(to))
+            for staged in (
+                    substitute(entry, rules; fold = Val(false)),
+                    IRSubstituter{false}(ir, rules)(entry),
+                )
+                ir_vars = empty(wanted)
+                search_variables!(ir_vars, ir, staged)
+                for vars in (search_variables(staged), ir_vars)
+                    @test Set(vars) == wanted
+                    inputs = collect(vars)
+                    args = map(v -> bindings[v], inputs)
+                    @test unwrap_const(substitute(staged, Dict(zip(inputs, args)); fold = Val(true))) === expected === 3.0
+                    f = Func([DestructuredArgs(inputs)], [], staged)
+                    for generate in codegens
+                        @test Base.invokelatest(eval(generate(f)), args) === expected
+                    end
+                end
+            end
+        end
+    end
+
+    @testset "Reused IR search reaches live slice operands" begin
+        @syms R[1:2, 1:2]::Float64 B[1:2, 1:3]::Float64 selector::UnitRange{Int}
+        column = term(getindex, R, Colon(), 1:1; type = Matrix{Float64}, shape = ShapeVecT((1:2, 1:1)))
+        first_root = term(tuple, column, R[1, 1]; type = Tuple{Matrix{Float64}, Float64})
+        residual = scalarize((column * ones(1, 3))[:, 2:2] - B[:, 2:2])[1, 1]
+        ir = IRStructure{SymReal}()
+        populate_ir!(ir, first_root)
+        populate_ir!(ir, residual)
+        replace_node!(ir, Const{SymReal}(1:1), selector)
+
+        first_vars = Set{typeof(R)}()
+        residual_vars = empty(first_vars)
+        search_variables!(first_vars, ir, first_root)
+        search_variables!(residual_vars, ir, residual)
+        @test first_vars == Set((column, R[1, 1]))
+        combined = IRStructureSearchBuffer(ir, empty(first_vars))
+        search_variables!(combined, first_root)
+        search_variables!(combined, residual)
+        @test Set(combined) == union(first_vars, residual_vars)
+        @test R in combined
+        @test selector in combined
     end
 
     @testset "Folded selected column allocations" begin

@@ -294,9 +294,12 @@ end
         end
     end
 
-    @testset "Partial matrix sums retain native evaluation order" begin
+    @testset "Partial matrix sums retain parent evaluation order" begin
         @syms A[1:2, 1:3]::Float32 B[1:2, 1:3]::Float32 C[1:2, 1:3]::Float32
-        entry = scalarize((A + B + C)[:, 2:2])[1]
+        ordered_sum = term(+, A, B, C)
+        canonical_sum = A + B + C
+        ordered_entry = scalarize(ordered_sum[:, 2:2])[1]
+        canonical_entry = scalarize(canonical_sum[:, 2:2])[1]
         large = 2.0f0^24
         for values in (
                 (-large, large, 1.0f0), (large, -large, 1.0f0),
@@ -306,7 +309,9 @@ end
             a, b, c = map(value -> fill(value, 2, 3), values)
             expected = ((a + b + c)[:, 2:2])[1]
             rules = Dict(A => a, B => b, C => c)
-            @test unwrap_const(substitute(entry, rules; fold = Val(true))) === expected
+            @test unwrap_const(substitute(ordered_entry, rules; fold = Val(true))) === expected
+            @test unwrap_const(substitute(canonical_entry, rules; fold = Val(true))) ===
+                unwrap_const(substitute(canonical_sum[1, 2], rules; fold = Val(true)))
         end
     end
 

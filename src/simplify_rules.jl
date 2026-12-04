@@ -53,10 +53,19 @@ const CANONICALIZE_POW = (
     @rule(inv(~x) => 1/(~x)),
 )
 
+_is_half_power(x) = isequal(unwrap_const(x), 1 // 2)
+
+function _rewrite_half_power(x, exponent)
+    if _keep_exact_power(unwrap_const(x), unwrap_const(exponent))
+        return _extract_perfect_square(x)
+    end
+    return sqrt(x)
+end
+
 const POW_RULES = (
     @rule(^(~x::_isone, ~z) => 1),
     @rule(ℯ^(~x) => exp(~x)),
-    @rule((~x)^(1//2) => sqrt(~x)),
+    @rule((~x)^(~y::_is_half_power) => _rewrite_half_power(~x, ~y)),
     # sqrt(x^2) = |x| on reals; for complex, sqrt(z^2) = ±z ≠ |z|
     @rule(sqrt((~x::_isreal)^2) => abs(~x)),
     # |x|^2 = x^2 for reals; for complex, |z|^2 = z*conj(z) ≠ z^2

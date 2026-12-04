@@ -1,8 +1,24 @@
 using Random: shuffle, seed!
+using TermInterface: maketerm
 using SymbolicUtils
 using SymbolicUtils: getdepth, Rewriters, Term, unwrap_const
 
 include("utils.jl")
+
+@testset "Exact rational powers in simplification" begin
+    @syms x
+    literal_power = term(^, 2, 1 // 2)
+    @test isequal(simplify(literal_power), literal_power)
+    meta = Base.ImmutableDict{DataType, Any}(Int, 1)
+    rebuilt = maketerm(typeof(literal_power), ^, arguments(literal_power), meta)
+    @test isequal(rebuilt, literal_power)
+    @test iscall(rebuilt) && getmetadata(rebuilt, Int) == 1
+    @test unwrap_const(maketerm(typeof(literal_power), ^, (1 // 3, 2 // 1), nothing)) === 1 // 9
+    @test unwrap_const(maketerm(typeof(literal_power), ^, (3, 2 // 1), nothing)) === 9
+    @test unwrap_const(simplify(term(^, 2, 0.5))) === sqrt(2)
+    residual = simplify(((2x)^(1 // 2))^2 - 2x)
+    @test unwrap_const(substitute(residual, Dict(x => 1); fold = Val(true))) === 0
+end
 
 @testset "Chain, Postwalk and Fixpoint" begin
     @syms w z α::Real β::Real

@@ -367,7 +367,13 @@ function TermInterface.maketerm(::Type{BasicSymbolic{T}}, f, args, metadata; @no
             end
             return res
         elseif f === (^) && length(args) == 2
-            res = args[1] ^ args[2]
+            base, exponent = args
+            base_value, exponent_value = unwrap_const(base), unwrap_const(exponent)
+            if _keep_exact_power(base_value, exponent_value)
+                @goto FALLBACK
+            end
+            res = base_value isa Number && exponent_value isa Rational && isinteger(exponent_value) ?
+                base^numerator(exponent_value) : base^exponent
             if metadata !== nothing && ispow(res)
                 @set! res.metadata = metadata
             end

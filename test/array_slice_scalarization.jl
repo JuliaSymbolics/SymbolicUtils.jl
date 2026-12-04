@@ -1,7 +1,7 @@
 using LinearAlgebra: Diagonal
 using SparseArrays: sparse
 using SymbolicUtils, Test
-using SymbolicUtils: IRStructure, iscall, isconst, operation, scalarize, search_variables, shape,
+using SymbolicUtils: Const, IRStructure, iscall, isconst, operation, scalarize, search_variables, shape,
     Sym, SymReal, ShapeVecT, unwrap_const
 using SymbolicUtils.Code: Func, fast_toexpr, toexpr
 
@@ -186,8 +186,28 @@ end
             end
         end
 
-        @test isequal(scalarize((L / s)[1:2, 2:2]), [L[r, 2] / s for r in 1:2, _ in 1:1])
-        @test isequal(scalarize((L / s)[1:2, 2:2], Val(true)), [(L / s)[r, 2] for r in 1:2, _ in 1:1])
+        for mode in (Val(false), Val(true))
+            @test isequal(scalarize((L / s)[1:2, 2:2], mode), [(L / s)[r, 2] for r in 1:2, _ in 1:1])
+        end
+    end
+
+    @testset "Partial scalar quotient and scaling slices" begin
+        @syms A[1:2, 1:3]::Int F[1:2, 1:3]::Float32
+        a = fill(2, 2, 3)
+        f = zeros(Float32, 2, 3)
+        entry = scalarize((A / -1)[:, 2:2])[1, 1]
+        value = unwrap_const(substitute(entry, Dict(A => a); fold = Val(true)))
+        @test value === ((a / -1)[:, 2:2])[1, 1] === -2.0
+
+        entry = scalarize((F / -0.0f0)[:, 2:2])[1, 1]
+        value = unwrap_const(substitute(entry, Dict(F => f); fold = Val(true)))
+        expected = ((f / -0.0f0)[:, 2:2])[1, 1]
+        @test value isa Float32 && isequal(value, expected) && isequal(expected, NaN32)
+
+        f = fill(3.0f0, 2, 3)
+        entry = scalarize(term(*, 1.0, F)[:, 2:2])[1, 1]
+        value = unwrap_const(substitute(entry, Dict(F => f); fold = Val(true)))
+        @test value === ((1.0 * f)[:, 2:2])[1, 1] === 3.0
     end
 
     @testset "Compound matrix slices" begin
@@ -255,6 +275,19 @@ end
             for expr in (toexpr(f), fast_toexpr(f, IRStructure{SymReal}(), Dict{Any, Any}()))
                 @test Base.invokelatest(eval(expr), value) === expected
             end
+        end
+    end
+
+    @testset "Replicated literal columns retain element promotion" begin
+        @syms x::Int y::Float32
+        col = Const{SymReal}([x; y;;])
+        entry = scalarize((col * ones(1, 3))[:, 2:2])[1, 1]
+        values = (2^24 + 1, 2.0f0)
+        rules = Dict(x => values[1], y => values[2])
+        @test unwrap_const(substitute(entry, rules; fold = Val(true))) === 16777216.0
+        f = Func([x, y], [], entry)
+        for expr in (toexpr(f), fast_toexpr(f, IRStructure{SymReal}(), Dict{Any, Any}()))
+            @test Base.invokelatest(eval(expr), values...) === 16777216.0
         end
     end
 

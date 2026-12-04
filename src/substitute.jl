@@ -980,10 +980,7 @@ end
 function _is_dense_replication_column(x::BasicSymbolic)
     symtype(x) <: Matrix || return false
     (issym(x) || isconst(x)) && return true
-    iscall(x) || return false
-    f = operation(x)
-    f === array_literal && return true
-    f === getindex || return false
+    iscall(x) && operation(x) === getindex || return false
     args = arguments(x)
     length(args) == 3 || return false
     parent = args[1]
@@ -992,31 +989,17 @@ function _is_dense_replication_column(x::BasicSymbolic)
 end
 
 # Expand only operations whose selected entry can be computed without scalarizing a parent array.
-function _scalarize_slice_entry(x::BasicSymbolic{T}, partial_slice::Bool) where {T}
+function _scalarize_slice_entry(x::BasicSymbolic)
     isterm(x) && operation(x) === getindex || return x
     parent, selectors = Iterators.peel(arguments(x))
-    iscall(parent) || return x
-    f = operation(parent)
-    f === (*) || (partial_slice && f === (/)) || return x
+    iscall(parent) && operation(parent) === (*) || return x
     sh = shape(parent)
-    sh isa ShapeVecT && all(i -> unwrap_const(i) isa Int, selectors) || return x
+    sh isa ShapeVecT && length(sh) == 2 && all(i -> unwrap_const(i) isa Int, selectors) || return x
     idxs = map(unwrap_const, Tuple(selectors))
-    length(idxs) == length(sh) || return x
+    length(idxs) == 2 || return x
     args = arguments(parent)
-
-    if f === (/)
-        num, den = args
-        is_array_shape(shape(den)) && return x
-        return _scalarize_slice_entry(num[idxs...], partial_slice) / den
-    end
-
-    has_coeff = !is_array_shape(shape(first(args)))
-    nmat = length(args) - has_coeff
-    if partial_slice && has_coeff && nmat == 1
-        return first(args) * _scalarize_slice_entry(last(args)[idxs...], partial_slice)
-    end
-    !has_coeff && nmat == 2 && length(idxs) == 2 || return x
-    left, right = args[end - 1], args[end]
+    length(args) == 2 || return x
+    left, right = args
     _is_dense_replication_column(left) && _is_dense_replication_row(right) || return x
     lsh = shape(left)
     lsh isa ShapeVecT && length(lsh) == 2 && length(lsh[2]) == 1 || return x
@@ -1030,13 +1013,11 @@ function _getindex_scal(::typeof(getindex), x::BasicSymbolic{T}, ::Val{toplevel}
     if length(sh) > 0
         toplevel && return [x[idx] for idx in eachindex(x)]
         parent = arguments(x)[1]
-        parent_shape = shape(parent)
-        partial_slice = parent_shape isa ShapeVecT && length(x) < length(parent)
         f = iscall(parent) ? operation(parent) : nothing
-        if !partial_slice && (f === (+) || f === (/))
+        if f === (+) || f === (/)
             return [x[idx] for idx in eachindex(x)]
         end
-        return [_scalarize_slice_entry(x[idx], partial_slice) for idx in eachindex(x)]
+        return [_scalarize_slice_entry(x[idx]) for idx in eachindex(x)]
     end
 
     args = MData.variant_getfield(x, BSImpl.Term, :args)

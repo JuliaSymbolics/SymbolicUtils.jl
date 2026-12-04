@@ -2158,7 +2158,7 @@ function promote_symtype(::typeof(reshape), Tarr::TypeT, Tidxs::TypeT...)
     return Array{safe_eltype(Tarr), length(Tidxs)}
 end
 
-function _extract_perfect_square(x)
+function _extract_perfect_square(x, variant)
     val = unwrap_const(x)
     (val isa Integer || val isa Rational) || return nothing
     val < 0 && return nothing
@@ -2171,7 +2171,7 @@ function _extract_perfect_square(x)
     r_narrow = _narrow(r)
     (isone(c) && r_narrow == val) && return nothing
     isone(r_narrow) && return c
-    radical = term(sqrt, r_narrow)
+    radical = term(sqrt, r_narrow; vartype = variant)
     isone(c) ? radical : c * radical
 end
 

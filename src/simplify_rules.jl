@@ -55,9 +55,9 @@ const CANONICALIZE_POW = (
 
 _is_half_power(x) = isequal(unwrap_const(x), 1 // 2)
 
-function _rewrite_half_power(x, exponent)
+function _rewrite_half_power(x, exponent, variant)
     if _keep_exact_power(unwrap_const(x), unwrap_const(exponent))
-        return _extract_perfect_square(x)
+        return _extract_perfect_square(x, variant)
     end
     return sqrt(x)
 end
@@ -65,7 +65,7 @@ end
 const POW_RULES = (
     @rule(^(~x::_isone, ~z) => 1),
     @rule(ℯ^(~x) => exp(~x)),
-    @rule((~x)^(~y::_is_half_power) => _rewrite_half_power(~x, ~y)),
+    @rule((~x)^(~y::_is_half_power) => _rewrite_half_power(~x, ~y, vartype(~MATCH))),
     # sqrt(x^2) = |x| on reals; for complex, sqrt(z^2) = ±z ≠ |z|
     @rule(sqrt((~x::_isreal)^2) => abs(~x)),
     # |x|^2 = x^2 for reals; for complex, |z|^2 = z*conj(z) ≠ z^2
@@ -76,7 +76,7 @@ const POW_RULES = (
 _is_neg_literal(x) = _isnegative(unwrap_const(x))
 
 const ASSORTED_RULES = (
-    @rule(sqrt(~x::is_literal_number) => _extract_perfect_square(~x)),
+    @rule(sqrt(~x::is_literal_number) => _extract_perfect_square(~x, vartype(~MATCH))),
     @rule(identity(~x) => ~x),
     @rule(-(~x) => -1*~x),
     @rule(-(~x, ~y) => ~x + -1(~y)),

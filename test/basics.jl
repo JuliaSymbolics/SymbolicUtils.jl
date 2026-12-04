@@ -1212,6 +1212,27 @@ end
         p = base^(1 // 2)
         @test operation(p) === (^) && isequal(first(arguments(p)), base)
     end
+    @test unwrap_const(substitute((-2x)^(1 // 2), Dict(x => -2); fold = Val(true))) === 2.0
+end
+
+@testset "Integral rational powers of constants" begin
+    for power in ((a, b) -> Const{SymReal}(a)^b, (a, b) -> a^Const{SymReal}(b))
+        large = unwrap_const(power(3, 40 // 1))
+        @test large isa BigInt && large == big(3)^40
+        @test unwrap_const(power(2, -1 // 1)) === 1 // 2
+        @test let reciprocal = unwrap_const(power(3 // 2, -40 // 1))
+            reciprocal isa Rational{BigInt} && reciprocal == (big(2) // 3)^40
+        end
+        @test unwrap_const(power(1 + im, -1 // 1)) === (1 // 2) - (1 // 2)im
+        @test unwrap_const(power(typemin(Int) // 3, 2 // 1)) == (big(typemin(Int)) // 3)^2
+        @test unwrap_const(power(2.0, -1 // 1)) === 0.5
+        @test unwrap_const(power(0 // 1, -1 // 1)) === 1 // 0
+    end
+end
+
+@testset "Domain of exact constant radicals" begin
+    @test_throws DomainError (Const{SymReal}(-2)^(1 // 2))^2
+    @test unwrap_const((Const{SymReal}(-2 + 0im)^(1 // 2))^2) === -2 + 0im
 end
 
 @testset "mul worker buffer is reentrancy-safe" begin

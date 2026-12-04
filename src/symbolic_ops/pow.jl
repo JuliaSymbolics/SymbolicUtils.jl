@@ -61,20 +61,37 @@ _int_pow_fits(c, b) = false
 const ExactPowerBase = Union{Integer, Rational, Complex{<:Union{Integer, Rational}}}
 
 _is_fractional_rational(b) = b isa Rational && denominator(b) > 1
-_keep_exact_power(a, b) = a isa ExactPowerBase && _is_fractional_rational(b) && isfinite(a)
+_keep_exact_power(a, b) = a isa ExactPowerBase && _is_fractional_rational(b) &&
+    isfinite(a) && (!(a isa Real) || a >= 0)
+
+function _fold_rational_power(a::Number, b::Rational)
+    isinteger(b) || return a^b
+    n = numerator(b)
+    if a isa ExactPowerBase && isfinite(a)
+        n >= 0 && return _exact_coeff_pow(a, n)
+        if !iszero(a)
+            wide = _widen_coeff(a)
+            result = (one(wide) // wide)^(-big(n))
+            unit = one(a)
+            R = typeof(unit // unit)
+            return _fits_in(R, result) ? convert(R, result) : result
+        end
+    end
+    return a^n
+end
 
 function _constant_rational_power(::Type{T}, a::Number, b::Rational) where {T}
     if _keep_exact_power(a, b)
         return Term{T}(^, ArgsT{T}((a, b)); type = promote_symtype(^, typeof(a), typeof(b)))
     end
-    return Const{T}(a^(isinteger(b) ? numerator(b) : b))
+    return Const{T}(_fold_rational_power(a, b))
 end
 
 # `Int` powers wrap and `Rational{Int}` powers throw on overflow, so an exact coefficient whose
 # power may not fit its type is raised in `BigInt` arithmetic. The result has the type
 # `coeff ^ b` would have when it fits.
 function _exact_coeff_pow(coeff::ExactPowerBase, b::Integer)
-    fits = coeff isa Real && isone(abs(coeff)) || _int_pow_fits(coeff, b) ||
+    fits = coeff isa Real && (isone(coeff) || coeff == -1) || _int_pow_fits(coeff, b) ||
         coeff isa Rational && _int_pow_fits(numerator(coeff), b) && _int_pow_fits(denominator(coeff), b)
     fits && return coeff ^ b
     R = typeof(one(coeff) ^ b)

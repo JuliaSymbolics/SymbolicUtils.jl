@@ -1,7 +1,7 @@
 using Random: shuffle, seed!
 using TermInterface: maketerm
 using SymbolicUtils
-using SymbolicUtils: getdepth, Rewriters, Term, unwrap_const
+using SymbolicUtils: Const, getdepth, Rewriters, Term, unwrap_const
 
 include("utils.jl")
 
@@ -18,6 +18,32 @@ include("utils.jl")
     @test unwrap_const(simplify(term(^, 2, 0.5))) === sqrt(2)
     residual = simplify(((2x)^(1 // 2))^2 - 2x)
     @test unwrap_const(substitute(residual, Dict(x => 1); fold = Val(true))) === 0
+end
+
+@testset "Rebuilding integral rational powers" begin
+    @syms x
+    for wrap in (identity, Const{SymReal})
+        large = unwrap_const(maketerm(typeof(x), ^, (wrap(3), wrap(40 // 1)), nothing))
+        @test large isa BigInt && large == big(3)^40
+        @test let ratio = unwrap_const(maketerm(typeof(x), ^, (wrap(3 // 2), wrap(40 // 1)), nothing))
+            ratio isa Rational{BigInt} && ratio == (big(3) // 2)^40
+        end
+        @test unwrap_const(maketerm(typeof(x), ^, (wrap(2), wrap(-1 // 1)), nothing)) === 1 // 2
+        @test_throws DomainError maketerm(typeof(x), ^, (wrap(-2), wrap(1 // 2)), nothing)
+    end
+    @test unwrap_const(substitute(term(^, x, -1 // 1), Dict(x => 2))) === 1 // 2
+end
+
+@testset "Symbolic variants of exact square roots" begin
+    for variant in (SafeReal, TreeReal)
+        expected = 2 * term(sqrt, 2; vartype = variant)
+        for exponent in (big(1) // 2, Int32(1) // Int32(2))
+            @test let result = simplify(term(^, 8, exponent; vartype = variant))
+                vartype(result) === variant && isequal(result, expected)
+            end
+        end
+        @test isequal(simplify(term(sqrt, 8; vartype = variant)), expected)
+    end
 end
 
 @testset "Chain, Postwalk and Fixpoint" begin

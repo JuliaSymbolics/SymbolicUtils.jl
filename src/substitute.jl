@@ -976,13 +976,26 @@ end
 _replicated_column_entry(_entry, product, i, j, _provenance = nothing) = product[i, j]
 _replicated_scalar_entry(::Type{E}, entry, row, j) where {E} = _singleton_matmul(convert(E, entry), row[1, j])
 
+function _replicated_scalar_entry(::Type{Any}, entry, row, j)
+    _use_singleton_matmul(Matrix{typeof(entry)}, typeof(row)) && return _singleton_matmul(entry, row[1, j])
+    return only(fill(entry, 1, 1) * row[:, j:j])
+end
+
+# Keeps a selected entry next to the variable that shares its product during CSE.
+_shared_replicated_entry(entry, _product) = entry
+promote_symtype(::typeof(_shared_replicated_entry), T::TypeT, ::TypeT) = T
+promote_shape(::typeof(_shared_replicated_entry), ::ShapeT, ::ShapeT) = ShapeVecT()
+
 _is_replication_product(x) = iscall(x) && operation(x) === _replicated_column_product
 promote_shape(::typeof(_replicated_column_product), ::ShapeT, ::ShapeT) = ShapeVecT()
 
+# `Any` takes the element type from the bound entry, since the declaration leaves it abstract.
 function _replicated_scalar_type(source::BasicSymbolic, row::BasicSymbolic)
     iscall(source) && operation(source) === getindex && return nothing
     C = symtype(source)
-    if _use_singleton_matmul(C, typeof(unwrap_const(row))) &&
+    R = typeof(unwrap_const(row))
+    C <: Union{Matrix{Real}, Matrix{Number}} && R === Matrix{Float64} && _is_dense_replication_row(row) && return Any
+    if _use_singleton_matmul(C, R) &&
             (C <: ReplicationFloatMatrix || _is_dense_replication_row(row))
         return eltype(C)
     end
@@ -1113,7 +1126,7 @@ end
 
 @cache function _is_dense_replication_row(x::BasicSymbolic)::Bool
     row = unwrap_const(x)
-    return row isa Matrix{<:Real} && size(row, 1) == 1 && all(isone, row)
+    return row isa Union{ReplicationFloatMatrix, Matrix{<:ReplicationInteger}} && size(row, 1) == 1 && all(isone, row)
 end
 
 function _is_dense_replication_column(x::BasicSymbolic)

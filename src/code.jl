@@ -456,6 +456,16 @@ function use_replication_scalar_binding(rewrites, entry, column, projection)
 end
 
 function function_to_expr(::typeof(SymbolicUtils._replicated_column_entry), O::BasicSymbolic, st)
+    return replicated_entry_to_expr(O, st, nothing)
+end
+
+function function_to_expr(::typeof(SymbolicUtils._shared_replicated_entry), O::BasicSymbolic, st)
+    entry, shared = arguments(O)
+    haskey(st.rewrites, entry) && return toexpr(entry, st)
+    return replicated_entry_to_expr(entry, st, toexpr(shared, st))
+end
+
+function replicated_entry_to_expr(O::BasicSymbolic, st, shared)
     args = arguments(O)
     entry, product, i, j = args
     if SymbolicUtils._is_replication_product(product)
@@ -465,7 +475,12 @@ function function_to_expr(::typeof(SymbolicUtils._replicated_column_entry), O::B
             return Expr(:call, SymbolicUtils._replicated_scalar_entry, projection.scalar_type, toexpr(entry, st), toexpr(row, st), toexpr(j, st))
         end
     end
-    return Expr(:call, getindex, toexpr(product, st), toexpr(i, st), toexpr(j, st))
+    matrix = toexpr(product, st)
+    if shared !== nothing
+        # Only executed matrix paths evaluate the product, at their first use in the region.
+        matrix = Expr(:if, Expr(:call, ===, shared, nothing), Expr(:(=), shared, matrix), shared)
+    end
+    return Expr(:call, getindex, matrix, toexpr(i, st), toexpr(j, st))
 end
 
 function function_to_expr(::Type{ArrayOp{T}}, O::BasicSymbolic{T}, st) where {T}
@@ -1773,7 +1788,6 @@ end
 # Keep the branches of `ifelse_branching` out of CSE so they are not hoisted ahead of the
 # conditional; the codegen for `ifelse_branching` emits them inside their `if`/`else` arms.
 cse_inside_expr(sym, ::typeof(ifelse_branching)) = false
-cse_inside_expr(sym, ::typeof(SymbolicUtils._replicated_column_entry)) = false
 
 """
     $(TYPEDSIGNATURES)
@@ -1815,8 +1829,17 @@ struct CSEState
     Integer counter, used to generate unique names for intermediate variables.
     """
     varid::Ref{Int}
+    """
+    A mapping of each replicated product to the variable sharing it in this evaluation region.
+    """
+    products::Dict{BasicSymbolic, BasicSymbolic}
+    """
+    The array being filled by the enclosing `SetArray`, if any.
+    """
+    written::Any
 end
 
+CSEState(sorted_exprs, visited, varid) = CSEState(sorted_exprs, visited, varid, Dict{BasicSymbolic, BasicSymbolic}(), nothing)
 CSEState() = CSEState(Union{Assignment, DestructuredArgs}[], IdDict(), Ref(1))
 
 # the copy still references the same `varid` Ref to work in nested scopes
@@ -1831,6 +1854,8 @@ outside the new scope, but will generate new bindings for variables defined in t
 The new bindings will not affect the outer scope.
 """
 function new_scope(state::CSEState)
+    # The inner scope can rebind or write to the operands of a shared product.
+    empty!(state.products)
     state = copy(state)
     empty!(state.sorted_exprs)
     return state
@@ -1853,7 +1878,10 @@ the same object in memory. This allows for efficient equality checks using `IdDi
 """
 function topological_sort(graph)
     state = CSEState()
-    cse!(graph, state)
+    root = cse!(graph, state)
+    if iscall(root) && operation(root) === SymbolicUtils._shared_replicated_entry
+        push!(state.sorted_exprs, newsym!(state, vartype(root), symtype(root), shape(root)) ← root)
+    end
     return state.sorted_exprs
 end
 
@@ -1911,9 +1939,45 @@ function cse! end
 function cse!(expr::BasicSymbolic{T}, state::CSEState) where {T}
     cached = get(state.visited, expr.id, nothing)
     cached === nothing || return cached::BasicSymbolic{T}
+    if iscall(expr) && operation(expr) === SymbolicUtils._replicated_column_entry
+        return share_replicated_product!(expr, state)::BasicSymbolic{T}
+    end
     result = _cse_compute(expr, state)::BasicSymbolic{T}
     state.visited[expr.id] = result
     return result
+end
+
+# The scalar or matrix path is chosen by `toexpr`, so the variable starts out empty.
+function share_replicated_product!(expr::BasicSymbolic{T}, state::CSEState) where {T}
+    product = arguments(expr)[2]
+    SymbolicUtils._is_replication_product(product) || return expr
+    state.written === nothing || !reads_binding(product, state.written) || return expr
+    shared = get!(state.products, product) do
+        sym = newsym!(state, T, Any, SymbolicUtils.ShapeVecT())
+        push!(state.sorted_exprs, sym ← BSImpl.Const{T}(nothing))
+        return sym
+    end
+    return term(SymbolicUtils._shared_replicated_entry, expr, shared; vartype = T, type = symtype(expr), shape = SymbolicUtils.ShapeVecT())
+end
+
+binding_name(x) = x isa Symbol ? x : nothing
+binding_name(x::DestructuredArgs) = binding_name(x.name)
+binding_name(x::BasicSymbolic) = issym(x) ? nameof(x) : nothing
+
+function reads_binding(product, target)
+    name = binding_name(target)
+    return name === nothing || any(x -> nameof(x) === name, SymbolicUtils.search_variables(product; is_atomic = issym))
+end
+
+function invalidate_products!(state::CSEState, target)
+    isempty(state.products) || filter!(p -> !reads_binding(first(p), target), state.products)
+    return nothing
+end
+
+function invalidate_written_products!(state::CSEState, expr)
+    isempty(state.products) && return nothing
+    SymbolicUtils.query(x -> iscall(x) && operation(x) === setindex!, expr) && empty!(state.products)
+    return nothing
 end
 
 function _cse_compute(expr::BasicSymbolic{T}, state::CSEState) where {T}
@@ -1986,6 +2050,7 @@ function _cse_compute(expr::BasicSymbolic{T}, state::CSEState) where {T}
                 # in this scope resolves to the same temporary.
                 sym = newsym!(state, T, symtype(expr), shape(expr))
                 push!(state.sorted_exprs, sym ← expr)
+                invalidate_written_products!(state, expr)
                 return sym
             end
             args = copy(parent(args))
@@ -1997,14 +2062,17 @@ function _cse_compute(expr::BasicSymbolic{T}, state::CSEState) where {T}
             new_expr = Term{T}(op, args; type = symtype(expr), shape = shape(expr))
             sym = newsym!(state, T, symtype(expr), shape(expr))
             push!(state.sorted_exprs, sym ← new_expr)
+            invalidate_written_products!(state, new_expr)
             return sym
         end
     end
 end
 
 cse!(x, ::CSEState) = x
-cse!(x::Expr, ::CSEState) = x
-cse!(x::LiteralExpr, ::CSEState) = x
+function cse!(x::Union{Expr, LiteralExpr}, state::CSEState)
+    empty!(state.products)
+    return x
+end
 
 cse!(x::CodegenPrimitive, state::CSEState) = throw(MethodError(cse!, (x, state)))
 
@@ -2041,6 +2109,8 @@ function cse!(x::MakeArray, state::CSEState)
 end
 
 function cse!(x::SetArray, state::CSEState)
+    invalidate_products!(state, x.arr)
+    state = CSEState(state.sorted_exprs, state.visited, state.varid, state.products, x.arr)
     elems = x.elems
     if elems isa Vector{BasicSymbolic{SymReal}}
         return SetArray(x.inbounds, x.arr, cse!(elems, state), x.return_arr)
@@ -2089,10 +2159,12 @@ function cse!(x::Assignment, state::CSEState)
     elseif lhs isa BasicSymbolic{TreeReal}
         state.visited[lhs.id] = lhs
     end
+    invalidate_products!(state, lhs)
     return result
 end
 
 function cse!(x::DestructuredArgs, state::CSEState)
+    empty!(state.products)
     name = x.name
     if name isa BasicSymbolic{SymReal}
         return DestructuredArgs(x.elems, x.inds, cse!(name, state), x.inbounds, x.create_bindings)
@@ -2193,6 +2265,7 @@ end
 function cse!(x::SpawnFetch{T}, state::CSEState) where {T}
     # SpawnFetch is special. We want to CSE the individual functions independently, since
     # they shouldn't refer to global state. The arguments use `state`.
+    empty!(state.products)
     return SpawnFetch{T}(map(cse, x.exprs), cse!(x.args, state), x.combine)
 end
 

@@ -1410,6 +1410,14 @@ function codegen_function!(
     return codegen!(cs, expr_idx, Expr(:call, getindex, codegen_ir!(cs, product), codegen_ir!(cs, i), codegen_ir!(cs, j)))
 end
 
+function codegen_function!(
+        ::typeof(SymbolicUtils._shared_replicated_entry), cs::CodegenState{T},
+        expr::BasicSymbolic{T}, expr_idx::Integer
+    ) where {T}
+    entry = first(Graphs.outneighbors(cs.ir.dependency_graph, expr_idx))
+    return codegen!(cs, expr_idx, codegen_ir!(cs, entry))
+end
+
 function codegen_function!(@nospecialize(op), cs::CodegenState{T}, expr::BasicSymbolic{T}, expr_idx::Integer) where {T}
     # A wrapper of `broadcast` (see `is_elementwise_call`) fuses like `broadcast` itself.
     if get(cs.rewrites, FUSE_BROADCASTS_KEY, false)::Bool && is_elementwise_call(op)::Bool &&

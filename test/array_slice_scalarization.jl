@@ -1,9 +1,9 @@
 using LinearAlgebra: Diagonal
 using SparseArrays: sparse
 using SymbolicUtils, Test
-using SymbolicUtils: Const, IRStructure, IRStructureSearchBuffer, IRSubstituter, iscall, isconst, operation, scalarize, search_variables, shape,
+using SymbolicUtils: arguments, Const, IRStructure, IRStructureSearchBuffer, IRSubstituter, iscall, isconst, operation, scalarize, search_variables, shape,
     ifelse_branching, populate_ir!, replace_node!, search_variables!, Sym, SymReal, ShapeVecT, unwrap_const
-using SymbolicUtils.Code: Assignment, AtIndex, DestructuredArgs, Func, Let, MakeArray, MakeTuple, SetArray, fast_toexpr, toexpr
+using SymbolicUtils.Code: Assignment, AtIndex, DestructuredArgs, Func, Let, MakeArray, MakeTuple, SetArray, cse, fast_toexpr, toexpr, topological_sort
 
 struct WrappedFloat <: Real
     value::Float64
@@ -15,6 +15,17 @@ Base.zero(::Type{WrappedFloat}) = WrappedFloat(0.0)
 Base.:*(a::WrappedFloat, b::Float64) = WrappedFloat(a.value * b)
 Base.:+(a::WrappedFloat, b::WrappedFloat) = WrappedFloat(a.value + b.value)
 Base.muladd(a::WrappedFloat, b::Float64, c::WrappedFloat) = WrappedFloat(muladd(a.value, b, c.value))
+
+struct NamedScale <: Real
+    name::Symbol
+    value::Float64
+end
+Base.hash(a::NamedScale, h::UInt) = hash(a.value, h)
+Base.isequal(a::NamedScale, b::NamedScale) = isequal(a.value, b.value)
+Base.:(==)(a::NamedScale, b::NamedScale) = a.value == b.value
+Base.:*(a::Float64, b::NamedScale) = a * b.value
+Base.muladd(a::Float64, b::NamedScale, c::Float64) = muladd(a, b.value, c)
+Base.iszero(a::NamedScale) = iszero(a.value)
 
 struct WritingMatrix <: AbstractMatrix{Float64}
     target::Matrix{Float64}
@@ -59,12 +70,12 @@ end
     @testset "Bindings discovered from a scalar residual" begin
         function check_residual(::Type{T}, project = false) where {T}
             width = project ? 2 : 1
-            @syms X[1:2, 1:width]::T Y[1:2, 1:3]::Float64
+            @syms X[1:2, 1:width]::T Y[1:2, 1:3]::T
             column = project ? X[:, 1:1] : X
             entry = scalarize((column * ones(1, 3))[:, 2:2] - Y[:, 2:2])[1, 1]
             x = project ? [4.0 6.0; 5.0 7.0] : [4.0; 5.0;;]
             values = Dict(X[1, 1] => 4.0, X => x, Y[1, 2] => 1.0)
-            expected = T === Float64 ? Set((X[1, 1], Y[1, 2])) : Set((X, Y[1, 2]))
+            expected = Set((X[1, 1], Y[1, 2]))
             ir = IRStructure{SymReal}()
             ir_vars = empty(expected)
             search_variables!(ir_vars, ir, entry)
@@ -85,20 +96,36 @@ end
                 ir_staged = IRSubstituter{false}(ir, ir_rules)(entry)
                 @test unwrap_const(IRSubstituter{true}(ir, empty(ir_rules))(ir_staged)) === 3.0
             end
-            if T === Float64
-                inputs = [X[1, 1], X, Y[1, 2]]
-                args = [40.0, values[X], 1.0]
-                @test unwrap_const(substitute(entry, Dict(zip(inputs, args)); fold = Val(true))) === 3.0
-                f = Func([DestructuredArgs(inputs)], [], entry)
-                for generate in codegens
-                    @test Base.invokelatest(eval(generate(f)), args) === 3.0
-                end
+            inputs = [X[1, 1], X, Y[1, 2]]
+            args = [40.0, values[X], 1.0]
+            @test unwrap_const(substitute(entry, Dict(zip(inputs, args)); fold = Val(true))) === 3.0
+            f = Func([DestructuredArgs(inputs)], [], entry)
+            for generate in codegens
+                @test Base.invokelatest(eval(generate(f)), args) === 3.0
             end
         end
 
         check_residual(Float64)
-        check_residual(Real)
-        check_residual(Real, true)
+        for T in (Real, Number), project in (false, true)
+            check_residual(T, project)
+        end
+
+        @syms X[1:2, 1:1] Y[1:2, 1:3]
+        entry = scalarize((X * ones(1, 3))[:, 2:2] - Y[:, 2:2])[1, 1]
+        inputs = [X[1, 1], Y[1, 2]]
+        @test Set(search_variables(entry)) == Set(inputs)
+        row = ones(1, 3)
+        for x in (4.0, 4.0f0, 4, true, big(4.0), 2 // 1, -0.0, 1.0 - 2.0im, WrappedFloat(4.0))
+            expected = (fill(x, 1, 1) * row)[1, 2]
+            product = scalarize((X * row)[:, 2:2])[1, 1]
+            @test isequal(unwrap_const(substitute(product, Dict(X[1, 1] => x); fold = Val(true))), expected)
+            for body in (product, cse(product)), generate in codegens
+                actual = Base.invokelatest(eval(generate(Func([X[1, 1]], [], body))), x)
+                @test isequal(actual, expected) && typeof(actual) === typeof(expected)
+            end
+        end
+        f = Func(inputs, [], cse([entry]))
+        @test Base.invokelatest(eval(toexpr(f)), 4.0, 1.0) == [3.0]
     end
 
     @testset "Replication follows ordered assignments" begin
@@ -152,12 +179,45 @@ end
         @syms X[1:2, 1:1]::Float64 W[1:1, 1:1]::Float64
         entries = scalarize((X * ones(1, 3))[:, 2:3])
         result = MakeTuple((entries[1, 1], W[1, 1], entries[2, 2]))
-        f = eval(toexpr(Func([X, W], [], result)))
-        for wrap in (identity, x -> view(x, :, :))
+        for body in (result, cse(result)), wrap in (identity, x -> view(x, :, :))
+            f = eval(toexpr(Func([X, W], [], body)))
             input = [1.0; 2.0;;]
             @test Base.invokelatest(f, wrap(input), WritingMatrix(input)) === (1.0, 0.0, 4.0)
             @test input == [1.0; 4.0;;]
         end
+    end
+
+    @testset "Shared products follow writes and rebinding" begin
+        @syms X[1:2, 1:1]::Float64 Y[1:2, 1:1]::Float64 saved take_write::Bool
+        entries = scalarize((X * ones(1, 3))[:, 2:3])
+        first_entry, last_entry = entries[1, 1], entries[2, 2]
+        write = term(setindex!, X, 4.0, 2, 1; type = Matrix{Float64})
+        written = term(getindex, write, 2, 1; type = Float64)
+        rebind = Let([Assignment(X, Y)], 0.0, false)
+        choice = ifelse_branching(take_write, written, 0.0)
+        ordered(pairs...) = Let([Assignment(saved, first_entry), pairs...], [saved, last_entry], false)
+        fill_x = SetArray(false, X, [AtIndex(2, first_entry), AtIndex(1, last_entry)], true)
+        for (body, expected) in (
+                (ordered(Assignment(X, Y)), [1.0, 4.0]),
+                (ordered(Assignment(:written, write)), [1.0, 4.0]),
+                (ordered(Assignment(:written, SetArray(false, X, [AtIndex(2, 4.0)]))), [1.0, 4.0]),
+                (MakeArray([first_entry, rebind, last_entry], Array), [1.0, 0.0, 4.0]),
+                (MakeArray([first_entry + 1, choice, last_entry + 1], Array), [2.0, 4.0, 5.0]),
+                (MakeArray([first_entry + 1, written, last_entry + 1], Array), [2.0, 4.0, 5.0]),
+                (fill_x, [1.0; 1.0;;]),
+            )
+            f = eval(toexpr(Func([X, Y, take_write], [], cse(body))))
+            x, y = view([1.0; 2.0;;], :, :), view([3.0; 4.0;;], :, :)
+            @test Base.invokelatest(f, x, y, true) == expected
+        end
+
+        @test isequal(arguments(last(topological_sort(last_entry)).rhs)[1], last_entry)
+
+        lazy = cse(ifelse_branching(take_write, first_entry, 0.0))
+        f = eval(toexpr(Func([X, take_write], [], lazy)))
+        incompatible_column = view(ones(2, 2), :, :)
+        @test Base.invokelatest(f, incompatible_column, false) === 0.0
+        @test_throws DimensionMismatch Base.invokelatest(f, incompatible_column, true)
     end
 
     @testset "Bindings discovered after replacing a replication column" begin
@@ -274,10 +334,10 @@ end
     end
 
     @testset "Generated selected column allocations" begin
-        function column_allocations(generate, n, wrap)
+        function column_allocations(generate, optimize, n, wrap)
             @syms X[1:n, 1:1]::Int
             row = ones(1, n)
-            result = scalarize((X * row)[:, 2:2])
+            result = optimize(scalarize((X * row)[:, 2:2]))
             input = wrap(reshape([(-1)^i * (2^53 + i - 2) for i in 1:n], n, 1))
             expected = (input * row)[:, 2:2]
             f = eval(generate(Func([X], [], result)))
@@ -287,11 +347,23 @@ end
             return @allocated Base.invokelatest(f, input)
         end
 
-        for generate in codegens, wrap in (identity, x -> view(x, :, :))
-            small = column_allocations(generate, 48, wrap)
-            large = column_allocations(generate, 96, wrap)
-            # `toexpr` evaluates one full product per selected entry of a non-`Matrix` input.
-            if wrap === identity || generate !== toexpr
+        function fill_allocations(n)
+            @syms X[1:n, 1:1]::Float64 out[1:n, 1:1]::Float64
+            entries = scalarize((X * ones(1, n))[:, 2:2])
+            f = eval(toexpr(Func([out, X], [], cse(SetArray(false, out, entries)))))
+            input = view(reshape(collect(1.0:n), n, 1), :, :)
+            output = zeros(n, 1)
+            Base.invokelatest(f, output, input)
+            @test output == input
+            return @allocated Base.invokelatest(f, output, input)
+        end
+        @test fill_allocations(96) < 5 * fill_allocations(48)
+
+        for generate in codegens, optimize in (identity, cse), wrap in (identity, x -> view(x, :, :))
+            small = column_allocations(generate, optimize, 48, wrap)
+            large = column_allocations(generate, optimize, 96, wrap)
+            # Without `cse`, `toexpr` evaluates one product per selected entry of a non-`Matrix` input.
+            if wrap === identity || generate !== toexpr || optimize === cse
                 @test large < 5 * small
             end
             if wrap === identity
@@ -361,6 +433,16 @@ end
         @test isequal(scalarize(composed, Val(true)), composed)
         pending = substitute(composed, Dict(Z => [4.0; 9.0;;], Y => fill(0.5, 2, 3)))
         @test unwrap_const(scalarize(scalarize(pending, Val(true)), Val(true))) === 1.5
+    end
+
+    @testset "Row elements without a multiplicative identity" begin
+        @syms X[1:2, 1:1]::Float64
+        x = [4.0; 5.0;;]
+        row = fill(NamedScale(:double, 2.0), 1, 3)
+        for mode in (Val(false), Val(true))
+            entry = scalarize((X * row)[:, 2:2], mode)[1, 1]
+            @test unwrap_const(substitute(entry, Dict(X => x); fold = Val(true))) === (x * row)[1, 2] === 8.0
+        end
     end
 
     @testset "Signed zero and nonfinite singleton products" begin
@@ -515,7 +597,7 @@ end
             slice = (A[:, 1:1] * ones(1, n))[2:3, 3:3]
             bytes = @allocated result = scalarize(slice)
             @test size(result) == (2, 1)
-            expected = Set((A,))
+            expected = Set((A[2, 1], A[3, 1]))
             @test Set(search_variables(result)) == expected
             variables = empty(expected)
             ir = IRStructure{SymReal}()

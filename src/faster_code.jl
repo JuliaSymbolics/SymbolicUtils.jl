@@ -1443,7 +1443,8 @@ evaluates the whole of `A` and indexes it. The requested element's value and typ
 match eager arithmetic (up to reduction order for products). Errors from unrequested
 elements, such as `DomainError` or `InexactError`, are not raised on the element-only
 path; use `:index_elements => false` for strict eager behaviour. Complex-matrix
-products with nonfinite inputs use eager multiplication to preserve BLAS propagation.
+products whose static result is nonfinite use eager multiplication to preserve BLAS
+propagation, including when finite inputs overflow.
 """
 const INDEX_ELEMENTS_KEY = :index_elements
 
@@ -1569,9 +1570,12 @@ end
 @inline element_add_arraylike(a::Base.Broadcast.Broadcasted) = !isempty(axes(Base.Broadcast.instantiate(a)))
 @inline element_add_arraylike(a) = false
 
-# StaticArrays addition requires identical sizes, including the number of axes.
-@inline element_add_dynamic_axes(a) = !(a isa StaticArraysCore.StaticArray)
-@inline element_add_dynamic_axes(::Base.Broadcast.Broadcasted{<:StaticArraysCore.StaticArrayStyle}) = false
+# Mixed static/dynamic broadcasts can have a dynamic style yet materialize to a
+# SizedArray. Their static axes still require identical sizes for eager addition.
+@inline function element_add_dynamic_axes(a)
+    axs = a isa Base.Broadcast.Broadcasted ? axes(Base.Broadcast.instantiate(a)) : axes(a)
+    return all(ax -> ax isa Base.OneTo, axs)
+end
 
 @noinline function element_add_mismatch(args...)
     +(map(Base.materialize, args)...)
@@ -1758,12 +1762,6 @@ end
     (size(A) == AS && size(x) == XS) || return eager_matvec_operand(A, Val(RT[1])) * eager_matvec_operand(x, Val(RT[2]))
     dense || return eager_matvec_operand(A, Val(RT[1])) * eager_matvec_operand(x, Val(RT[2]))
     ok || return Array(A) * Array(x)
-    # BLAS complex multiplication can propagate nonfinite components differently
-    # from scalar complex arithmetic. Keep that dispatch for nonfinite inputs,
-    # while finite small products can still avoid materializing an output array.
-    if TA <: Complex && (!all(isfinite, A) || !all(isfinite, x))
-        return eager_matvec_operand(A, Val(RT[1])) * eager_matvec_operand(x, Val(RT[2]))
-    end
     # Promote component precision to avoid the mixed-type allocations observed in
     # full-suite codegen tests. Preserve real operands: converting them to complex
     # introduces extra zero multiplications that change Inf/NaN propagation.
@@ -1776,6 +1774,11 @@ end
     complex_x = Tx <: Complex || (TA <: Union{ComplexF32, ComplexF64} && Tx <: Real)
     Sx = SArray{Tuple{XS...}, complex_x ? Complex{R} : R}(x)
     y = SA * Sx
+    # BLAS can propagate nonfinite components differently from scalar arithmetic,
+    # including when finite inputs overflow. Check the result rather than inputs.
+    if TA <: Complex && !all(isfinite, y)
+        return eager_matvec_operand(A, Val(RT[1])) * eager_matvec_operand(x, Val(RT[2]))
+    end
     return map(v -> v + zero(v), y)
 end
 

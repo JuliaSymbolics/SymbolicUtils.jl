@@ -324,6 +324,24 @@ end
     end
 end
 
+@testset "finite complex products that overflow preserve eager results" begin
+    @syms A[1:2, 1:2] x[1:2]
+    for T in (Float32, Float64)
+        b = T === Float64 ? T(2.68e154) : T(2.0e19)
+        matrix = Complex{T}[1+1im -2+b*im; 1 1]
+        vector = T[-b, b]
+        @test all(isfinite, matrix) && all(isfinite, vector)
+        for i in 1:2
+            f = eval(:((A, x) -> $(Code.fast_toexpr((A * x)[i], Dict{Any, Any}()))))
+            eager = eval(:((A, x) -> $(Code.fast_toexpr((A * x)[i], Dict{Any, Any}(Code.INDEX_ELEMENTS_KEY => false)))))
+            actual = Base.invokelatest(f, matrix, vector)
+            expected = Base.invokelatest(eager, matrix, vector)
+            @test isequal(actual, expected)
+            @test typeof(actual) === typeof(expected)
+        end
+    end
+end
+
 @testset "static addition requires identical sizes" begin
     using StaticArrays
     @syms x[1:3] y[1:3] a
@@ -341,6 +359,21 @@ end
         @test_throws DimensionMismatch Code.element_add(xv, yv)
     end
     @test Base.invokelatest(f, sv, sv, 2.0) === 4.0
+end
+
+@testset "mixed static broadcasts retain static axes" begin
+    using StaticArrays
+    @syms x[1:3] y[1:3] z[1:3] a
+    expr = (a * ((x .+ y) + z))[1]
+    f = eval(:((x, y, z, a) -> $(Code.fast_toexpr(expr, Dict{Any, Any}()))))
+    eager = eval(:((x, y, z, a) -> $(Code.fast_toexpr(expr, Dict{Any, Any}(Code.INDEX_ELEMENTS_KEY => false)))))
+    sv = SVector(1.0, 1.0, 1.0)
+    for (xv, yv) in ((sv, ones(3)), (ones(3), sv))
+        @test_throws DimensionMismatch Base.invokelatest(eager, xv, yv, ones(3, 1), 2.0)
+        @test_throws DimensionMismatch Base.invokelatest(f, xv, yv, ones(3, 1), 2.0)
+        @test Base.invokelatest(f, xv, yv, ones(3), 2.0) === 6.0
+    end
+    @test Base.invokelatest(f, ones(3), ones(3), ones(3, 1), 2.0) === 6.0
 end
 
 @testset "nested dense addition mismatches preserve eager errors" begin

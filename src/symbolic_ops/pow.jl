@@ -172,8 +172,16 @@ function ^(a::BasicSymbolic{T}, b::Union{AbstractArray{<:Number}, Number, BasicS
                 coeff_exp = b isa Rational && isinteger(b) ? numerator(b) : b
                 # Only a positive scale can leave the power without a branch choice.
                 if _is_fractional_rational(b) && coeff isa Real && coeff > 0 && isfinite(coeff) && !_isone(coeff)
-                    rest = Mul{T}(1, dict; shape, type)
-                    return _constant_rational_power(T, coeff, b) * (rest^b)
+                    scale = _constant_rational_power(T, coeff, b)
+                    length(dict) == 1 || return scale * (Mul{T}(1, dict; shape, type)^b)
+                    factor, n = only(dict)
+                    # Rebuilding `factor^n` first would overflow machine integers on evaluation.
+                    if _isreal(factor) && n isa Real && iszero(mod(n, 2)) &&
+                       !(iscall(factor) && operation(factor) === abs)
+                        factor = term(abs, factor; vartype = T)
+                    end
+                    # `n` is an abstract `Number`; the assertion keeps `^` type stable.
+                    return scale * (factor^(n * b))::BasicSymbolic{T}
                 elseif coeff isa Real && coeff < 0 && !(coeff_exp isa Integer || safe_isinteger(b))
                     coeff = (-coeff) ^ b
                     newmul = BSImpl.AddMul{T}(-1, dict, variant; shape, type)

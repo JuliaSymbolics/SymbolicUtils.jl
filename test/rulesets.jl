@@ -1,7 +1,7 @@
 using Random: shuffle, seed!
 using TermInterface: maketerm
 using SymbolicUtils
-using SymbolicUtils: Const, getdepth, Rewriters, Sym, Term, unwrap_const
+using SymbolicUtils: Const, getdepth, Rewriters, Sym, Term, term, unwrap_const
 
 include("utils.jl")
 
@@ -103,9 +103,29 @@ end
 @testset "Scaled SafeReal square roots" begin
     s = Sym{SafeReal}(:s; type = Real)
     q = simplify((4 * s^2)^(1 // 2))
-    @test isequal(q, 2 * (s^2)^(1 // 2))
+    @test isequal(q, 2 * term(abs, s; vartype = SafeReal))
     for value in (-3, 3)
         @test unwrap_const(substitute(q, Dict(s => value); fold = Val(true))) == 6
+    end
+end
+
+@testset "Scaled powers of a single large integer factor" begin
+    for variant in (SymReal, SafeReal)
+        x = Sym{variant}(:x; type = Real)
+        square_root = (4x^2)^(1 // 2)
+        cube_root = (8x^2)^(1 // 3)
+        odd_root = (4x^3)^(1 // 2)
+        for n in (Int32(50_000), Int32(100_000)), value in (n, -n), prepare in (identity, simplify)
+            at(p) = unwrap_const(substitute(prepare(p), Dict(x => value); fold = Val(true)))
+            @test at(square_root) == 2abs(big(value))
+            @test at(cube_root) ≈ cbrt(8big(value)^2) rtol = 4eps(Float64)
+            value > 0 && @test at(odd_root) ≈ 2sqrt(big(value)^3) rtol = 4eps(Float64)
+        end
+        # an `abs` factor must not be wrapped again: `abs(abs(x))` cannot be simplified for `SafeReal`
+        nested = simplify((4 * term(abs, x; vartype = variant)^2)^(1 // 2))
+        @test unwrap_const(substitute(nested, Dict(x => -3); fold = Val(true))) == 6
+        u = Sym{variant}(:u; type = Number)
+        @test isequal((4u^2)^(1 // 2), term(^, 4, 1 // 2; vartype = variant) * u)
     end
 end
 

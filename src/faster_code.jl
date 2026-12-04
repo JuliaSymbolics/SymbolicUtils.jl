@@ -1556,10 +1556,32 @@ function element_broadcast_expr(cs::CodegenState{T}, idx::Integer, parts::Fusabl
 end
 
 # Undotted addition requires equal axes even when broadcast could expand them.
+# Eager addition allows extra trailing singleton dimensions, but no expansion
+# within existing dimensions. Keep invalid shapes non-returning so nested
+# broadcasts stay unboxed.
+@inline function element_add_axes_match(a, b)
+    return all(i -> get(a, i, Base.OneTo(1)) == get(b, i, Base.OneTo(1)), 1:max(length(a), length(b)))
+end
+
+# Scalar broadcasts materialize to numbers, which cannot be added to arrays.
+@inline element_add_arraylike(a::AbstractArray) = true
+@inline element_add_arraylike(a::Base.Broadcast.Broadcasted) = !isempty(axes(Base.Broadcast.instantiate(a)))
+@inline element_add_arraylike(a) = false
+
+@noinline function element_add_mismatch(args...)
+    +(map(Base.materialize, args)...)
+    throw(DimensionMismatch("unreachable"))
+end
+
 @inline function element_add(args...)
     if all(dense_broadcast_arg, args)
         axs = map(a -> a isa Base.Broadcast.Broadcasted ? axes(Base.Broadcast.instantiate(a)) : axes(a), args)
-        all(==(first(axs)), axs) && return Base.Broadcast.broadcasted(+, args...)
+        compatible = all(==(first(axs)), axs) || (
+            all(element_add_arraylike, args) &&
+                all(ax -> element_add_axes_match(first(axs), ax), axs)
+        )
+        compatible || element_add_mismatch(args...)
+        return Base.Broadcast.broadcasted(+, args...)
     end
     return +(map(Base.materialize, args)...)
 end
@@ -1722,7 +1744,8 @@ end
     floating(T) = T <: Union{AbstractFloat, Complex{<:AbstractFloat}}
     # Integer matrices with floating vectors also promote safely; preserve their
     # allocation-free path while mixed signed/unsigned complex arithmetic stays eager.
-    ok = TA <: Number && Tx <: Number && isconcretetype(TA) && isconcretetype(Tx) &&
+    ok = TA !== Bool && Tx !== Bool &&
+        TA <: Number && Tx <: Number && isconcretetype(TA) && isconcretetype(Tx) &&
         (
         TA === Tx || (floating(TA) && floating(Tx)) ||
             (TA <: Integer && floating(Tx))
@@ -1730,10 +1753,13 @@ end
     (size(A) == AS && size(x) == XS) || return eager_matvec_operand(A, Val(RT[1])) * eager_matvec_operand(x, Val(RT[2]))
     dense || return eager_matvec_operand(A, Val(RT[1])) * eager_matvec_operand(x, Val(RT[2]))
     ok || return Array(A) * Array(x)
-    # Promote before multiplication: StaticArrays' mixed-eltype multiplication can
-    # allocate intermediate arrays, even when only one result element is used.
-    T = promote_type(TA, Tx)
-    y = SArray{Tuple{AS...}, T}(A) * SArray{Tuple{XS...}, T}(x)
+    # Promote component precision to avoid the mixed-type allocations observed in
+    # full-suite codegen tests. Preserve real operands: converting them to complex
+    # introduces extra zero multiplications that change Inf/NaN propagation.
+    R = promote_type(TA <: Complex ? real(TA) : TA, Tx <: Complex ? real(Tx) : Tx)
+    SA = SArray{Tuple{AS...}, TA <: Complex ? Complex{R} : R}(A)
+    Sx = SArray{Tuple{XS...}, Tx <: Complex ? Complex{R} : R}(x)
+    y = SA * Sx
     return map(v -> v + zero(v), y)
 end
 

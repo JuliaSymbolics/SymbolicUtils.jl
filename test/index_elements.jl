@@ -16,10 +16,7 @@ end
         f = eval(:((x, y, a) -> $(Code.fast_toexpr(expr, Dict{Any, Any}()))))
         @test Base.invokelatest(f, xv, yv, av) ≈ val
         Base.invokelatest(allocated, f, xv, yv, av)
-        # Julia 1.10/1.11 box the nested, axes-checked Broadcasted returned by
-        # element_add. The scalar result still avoids materializing any arrays.
-        limit = VERSION < v"1.12" && expr === (a * (x - y))[2] ? 32 : 0
-        @test Base.invokelatest(allocated, f, xv, yv, av) <= limit
+        @test Base.invokelatest(allocated, f, xv, yv, av) == 0
     end
 end
 
@@ -255,6 +252,53 @@ end
     f = eval(:((x, y) -> $(Code.fast_toexpr(expr, Dict{Any, Any}()))))
     input = Real[UInt(2), -1, UInt(3)]
     @test Base.invokelatest(f, input, ones(Int, 3)) === dot(1 .* input, ones(Int, 3)) === UInt(4)
+end
+
+@testset "static product promotion preserves nonfinite arithmetic" begin
+    @syms A[1:3, 1:3] x[1:3]
+    for i in 1:3
+        expr = (A * x)[i]
+        f = eval(:((A, x) -> $(Code.fast_toexpr(expr, Dict{Any, Any}()))))
+        eager = eval(:((A, x) -> $(Code.fast_toexpr(expr, Dict{Any, Any}(Code.INDEX_ELEMENTS_KEY => false)))))
+        for matrix in (
+                Bool[1 0 1; 0 1 0; 1 1 1], ones(3, 3),
+                [Inf 0 1; 0 NaN 0; 1 1 1],
+            ),
+                vector in ([Inf, 2.0, 3.0], [NaN, 2.0, 3.0], Bool[1, 0, 1])
+            expected = Base.invokelatest(eager, matrix, vector)
+            actual = Base.invokelatest(f, matrix, vector)
+            @test isequal(actual, expected)
+            @test typeof(actual) === typeof(expected)
+        end
+        for T in (Int, Float32, Float64), vector in (
+                ComplexF64[Inf + 1im, 2, 3], ComplexF64[complex(1, Inf), 2, 3],
+            )
+            matrix = ones(T, 3, 3)
+            expected = Base.invokelatest(eager, matrix, vector)
+            actual = Base.invokelatest(f, matrix, vector)
+            @test isequal(actual, expected)
+            @test typeof(actual) === typeof(expected)
+            if T === Int || T === Float64
+                Base.invokelatest(allocated, f, matrix, vector)
+                @test Base.invokelatest(allocated, f, matrix, vector) == 0
+            end
+        end
+    end
+end
+
+@testset "nested dense addition mismatches preserve eager errors" begin
+    @syms x[1:3] y[1:3] a
+    f = eval(:((x, y, a) -> $(Code.fast_toexpr((a * (x + y))[1], Dict{Any, Any}()))))
+    @test_throws DimensionMismatch Base.invokelatest(f, ones(3), ones(2), 2.0)
+    for (xv, yv) in ((ones(3), ones(3, 1)), (ones(3, 1), ones(3, 1, 1)), (fill(1.0), ones(1)))
+        @test Base.invokelatest(f, xv, yv, 2.0) === (2.0 * (xv + yv))[1]
+    end
+    @test_throws MethodError Base.invokelatest(f, ones(1), 2.0, 2.0)
+    scalar = Base.Broadcast.broadcasted(+, 1.0, 2.0)
+    @test_throws MethodError Code.element_add(scalar, ones(1))
+    # Materialize nested operations first, preserving their error precedence.
+    bad = Base.Broadcast.broadcasted(sqrt, [-1.0, 2.0, 3.0])
+    @test_throws DomainError Code.element_add(bad, ones(2))
 end
 
 @testset "static product provenance and signed zeros" begin

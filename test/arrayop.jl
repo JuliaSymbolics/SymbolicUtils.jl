@@ -571,3 +571,27 @@ end
         @test Base.invokelatest(eval(fast), values...) == expected
     end
 end
+
+@testset "slicing an ArrayOp with a ranged reduction into a ranged output throws" begin
+    @syms A[1:3, 1:4]
+    r = @arrayop (i,) A[i, j] i in 2:3 j in 2:3
+    r2 = @arrayop (i,) A[i, j] j in 2:3
+    t = @arrayop (i, j) A[i, j] * A[i, k] j in 2:3 k in 3:4
+    @test_throws ArgumentError r[:]
+    @test_throws ArgumentError r[1:2]
+    @test_throws ArgumentError r2[2:3]
+    @test_throws ArgumentError t[2, :]
+    @test isequal(r[1], A[2, 2] + A[2, 3])
+    @test isequal(r2[2], A[2, 2] + A[2, 3])
+    @test isequal(t[2, 1], A[2, 2] * A[2, 3] + A[2, 2] * A[2, 4])
+    @test r2[:] isa SymbolicUtils.BasicSymbolic
+    @test t[:, 2] isa SymbolicUtils.BasicSymbolic
+    @test (@arrayop (i,) A[i, j] i in 2:3)[:] isa SymbolicUtils.BasicSymbolic
+    full = @arrayop (i,) A[i, j] i in 2:3 j in 1:4
+    Av = [10.0i + j for i in 1:3, j in 1:4]
+    for (expr, expected) in ((full[:], vec(sum(Av[2:3, :]; dims = 2))), (full[2:-1:1], vec(sum(Av[3:-1:2, :]; dims = 2))))
+        thunk = Func([A], [], expr)
+        @test Base.invokelatest(eval(toexpr(thunk)), Av) == expected
+        @test Base.invokelatest(eval(Code.fast_toexpr(thunk, Code.IRStructure{SymReal}(), Dict{Any, Any}())), Av) == expected
+    end
+end

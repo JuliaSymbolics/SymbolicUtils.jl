@@ -666,17 +666,15 @@ scalarization_function(::typeof(/)) = _scalarize_rdiv
 function _scalarize_rdiv(f, x::BasicSymbolic{T}, ::Val{toplevel}) where {T, toplevel}
     @nospecialize f
     args = arguments(x)
+    if is_array_shape(shape(args[2]))
+        return BasicSymbolic{T}[x[i] for i in eachindex(x)]
+    end
     num = scalarize(args[1], Val{toplevel}())
     den = scalarize(args[2], Val{toplevel}())
-    shnum = shape(num)
-    shden = shape(den)
-    if !is_array_shape(shnum) && !is_array_shape(shden)
+    if !is_array_shape(shape(num))
         return num / den
-    elseif !is_array_shape(shden)
-        return map(Base.Fix2(/, den), num)
     else
-        res = num / den
-        return BasicSymbolic{T}[res[i] for i in eachindex(res)]
+        return map(Base.Fix2(/, den), num)
     end
 end
 

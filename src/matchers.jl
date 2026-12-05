@@ -47,11 +47,11 @@ end
 function guard_continuation(success, token)
     token === nothing && return success
     function guarded(b, n)
-        rhs_calls = RULE_RHS_CALLS[]
-        before = rhs_calls[]
+        candidates = RULE_RHS_CANDIDATES[]
+        before = candidates[]
         result = success(b, n)
         result === nothing || return result
-        (rhs_calls[] == before || _comm_bt_over_budget()) && return token
+        (candidates[] == before || _comm_bt_over_budget()) && return token
         retry_mode = RULE_RETRY_MODE[]
         if retry_mode[] != 2
             retry_mode[] = 1
@@ -252,6 +252,7 @@ function term_matcher_constructor(term, acSets)
     # if we want to do commutative checks, i.e. call matcher with different order of the arguments
     elseif acSets!==nothing && (operation(term) === (+) || operation(term) === (*))
         has_segment = any([isa(unwrap_const(a),Segment) for a in arguments(term)])
+        has_retryable_child = any(arg -> pattern_may_retry(arg, acSets), arguments(term))
         op = operation(term)
         function commutative_term_matcher(success, data, bindings)
             !islist(data) && return nothing # if data is not a list, return nothing
@@ -271,6 +272,7 @@ function term_matcher_constructor(term, acSets)
                 # matches until COMM_BACKTRACK_BUDGET is spent. Otherwise the node
                 # behaves like any other term (see `guard_continuation`).
                 backtrack = !has_segment && length(data_args) <= COMM_BACKTRACK_LIMIT[]
+                defer_inner = backtrack && has_retryable_child && RULE_RETRY_MODE[][] != 2
                 tried = Ref{Union{Nothing, Set{Any}}}(nothing)
                 guarded = guard_continuation(success, token)
                 function ac_next(b, n)
@@ -291,7 +293,19 @@ function term_matcher_constructor(term, acSets)
                 for inds in acSets(eachindex(data_args), length(data_args))
                     candidate = Term{T}(f, @views data_args[inds]; type = ST)
                     _comm_bt_tick!()
-                    result = loop(candidate, bindings, matchers, ac_next)
+                    if defer_inner
+                        # Finish matching these operands before testing the enclosing continuation.
+                        local_bindings = loop(candidate, bindings, matchers, (b, _) -> b)
+                        local_bindings === nothing && continue
+                        candidates = RULE_RHS_CANDIDATES[]
+                        before = candidates[]
+                        result = ac_next(local_bindings, 1)
+                        if result === nothing && candidates[] != before
+                            RULE_RETRY_MODE[][] = 1
+                        end
+                    else
+                        result = loop(candidate, bindings, matchers, ac_next)
+                    end
                     result === token && return nothing
                     result !== nothing && return result
                 end
@@ -398,9 +412,13 @@ function defslot_term_matcher_constructor(term, acSets)
         !islist(data) && return nothing # if data is not a list, return nothing
         token = Ref{Nothing}(nothing)
         k = guard_continuation(success, token)
-        result = normal_matcher(k, data, bindings)
+        matched_explicitly = false
+        result = normal_matcher(data, bindings) do b, n
+            matched_explicitly = true
+            return k(b, n)
+        end
         result === token && return nothing
-        result !== nothing && return result
+        matched_explicitly && return result
         # if no match, match the normal part and bind the defslot to its default value
         result = other_part_matcher((b,n)->defslot_matcher(k, (defslot.defaultValue,), b), data, bindings)
         return result === token ? nothing : result

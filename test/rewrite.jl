@@ -231,15 +231,36 @@ end
     end
 end
 
-@testset "RHS call counter is scoped per Rule call" begin
+@testset "Inner fixed-arity retries preserve outer operand assignments" begin
+    @syms a b c d e f g h i j k l m n o
+    expr = a * b * c * d * e + f * g * h * i * j + k * l * m * n * o
+    for target in arguments(expr)
+        calls = Ref(0)
+        accept(z) = (calls[] += 1; isequal(z, target))
+        rule = @rule (~x1 * ~x2 * ~x3 * ~x4 * ~x5) + (~y1 * ~y2 * ~y3 * ~y4 * ~y5) + ~z =>
+            ~z where {accept(~z)}
+        @test isequal(rule(expr), target)
+        @test calls[] <= 6
+    end
+end
+
+@testset "One unique AC binding" begin
+    calls = Ref(0)
+    accept(x) = (calls[] += 1; calls[] > 1)
+    rule = @rule sin(~x) + ~~rest => ~x where {accept(~x)}
+    @test rule(sin(a) + b) === nothing
+    @test calls[] == 1
+end
+
+@testset "RHS candidate counter is scoped per Rule call" begin
     inner = @rule sin(~x) => ~x
     deltas = Int[]
     function pred_rhs(x)
-        before = SymbolicUtils.RULE_RHS_CALLS[][]
+        before = SymbolicUtils.RULE_RHS_CANDIDATES[][]
         before_mode = SymbolicUtils.RULE_RETRY_MODE[][]
         inner(sin(x))
         push!(
-            deltas, SymbolicUtils.RULE_RHS_CALLS[][] - before,
+            deltas, SymbolicUtils.RULE_RHS_CANDIDATES[][] - before,
             SymbolicUtils.RULE_RETRY_MODE[][] - before_mode
         )
         return true
@@ -345,6 +366,10 @@ end
     @test r1defslot(1/a^(b+2c)) === (a, -b-2c) # uses frankestein
     @test r1defslot(1/a^2) === (a, -2) # uses opposite_sign_matcher
     @test r1defslot(a) === (a, 1)
+
+    conditional_default = @rule (~x)^(~!n) => (~x, ~n) where {~n == 1}
+    @test isequal(conditional_default(a), (a, 1))
+    @test conditional_default(a^2) === nothing
 
     r = @rule (~x + ~y)^(~m) => (~x, ~y, ~m) # rule to match (1/...)^(...)
     res = r((1/(a+b))^3)

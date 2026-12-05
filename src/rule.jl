@@ -15,8 +15,8 @@ const COMM_BACKTRACK_LIMIT = Ref(5)
 # succeed.
 const COMM_BACKTRACK_BUDGET = Ref(2000)
 const COMM_BT_USED = TaskLocalValue{Base.RefValue{Int}}(() -> Ref(0))
-# Number of RHS evaluations in the current Rule call, scoped like COMM_BT_USED.
-const RULE_RHS_CALLS = TaskLocalValue{Base.RefValue{Int}}(() -> Ref(0))
+# Number of complete candidates, including replayed rejections, in the current Rule call.
+const RULE_RHS_CANDIDATES = TaskLocalValue{Base.RefValue{Int}}(() -> Ref(0))
 # 0: first-match pass; 1: deferred retries; 2: budgeted retry pass.
 const RULE_RETRY_MODE = TaskLocalValue{Base.RefValue{Int}}(() -> Ref(0))
 
@@ -333,29 +333,46 @@ function (r::Rule)(term)
     ref = COMM_BT_USED[]
     saved = ref[]
     ref[] = 0
-    rhs_calls = RULE_RHS_CALLS[]
-    saved_rhs_calls = rhs_calls[]
+    candidates = RULE_RHS_CANDIDATES[]
+    saved_candidates = candidates[]
     retry_mode = RULE_RETRY_MODE[]
     saved_retry_mode = retry_mode[]
     retry_mode[] = 0
     try
+        rejected = Ref{Union{Nothing, Vector{typeof(EMPTY_IMMUTABLE_DICT)}}}(nothing)
         # n == 1 means that exactly one term of the input (term,) was matched
         function success(bindings, n)
             n == 1 || return nothing
-            rhs_calls[] += 1
-            return rhs(assoc(bindings, :MATCH, term))
+            candidates[] += 1
+            result = rhs(assoc(bindings, :MATCH, term))
+            if result === nothing
+                if rejected[] === nothing
+                    rejected[] = [bindings]
+                else
+                    push!(rejected[], bindings)
+                end
+            end
+            return result
         end
         result = r.matcher(success, (term,), EMPTY_IMMUTABLE_DICT)
         if result === nothing && retry_mode[] == 1 && !_comm_bt_over_budget()
             retry_mode[] = 2
-            return r.matcher(success, (term,), EMPTY_IMMUTABLE_DICT)
+            seen = Set{Any}(ac_bindings_key(b) for b in rejected[])
+            return r.matcher((term,), EMPTY_IMMUTABLE_DICT) do bindings, n
+                n == 1 || return nothing
+                candidates[] += 1
+                key = ac_bindings_key(bindings)
+                key in seen && return nothing
+                push!(seen, key)
+                return rhs(assoc(bindings, :MATCH, term))
+            end
         end
         return result
     catch err
         throw(RuleRewriteError(r, term))
     finally
         ref[] = saved
-        rhs_calls[] = saved_rhs_calls
+        candidates[] = saved_candidates
         retry_mode[] = saved_retry_mode
     end
 end

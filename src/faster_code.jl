@@ -1476,14 +1476,15 @@ function element_parts(cs::CodegenState{T}, idx::Integer) where {T}
     end
 end
 
-# Constant Base/Core functions have independent scalar semantics for this path.
-# Symbolic/runtime callbacks and functions from other modules stay materialized.
+# Only fieldless Base/Core function types are independent callbacks for this path.
+# Wrappers can carry user callbacks despite having a Base-defined type. Keep those,
+# symbolic/runtime callbacks, and functions from other modules materialized.
 function independent_elementwise_parts(cs, idx)
     parts = elementwise_call_parts(cs, idx)
     callback = cs.ir[parts.f]
     return @match callback begin
-        BSImpl.Const(; val) => if val isa Function
-            mod = parentmodule(val)
+        BSImpl.Const(; val) => if val isa Function && fieldcount(typeof(val)) == 0
+            mod = parentmodule(typeof(val))
             while mod !== Base && mod !== Core && parentmodule(mod) !== mod
                 mod = parentmodule(mod)
             end

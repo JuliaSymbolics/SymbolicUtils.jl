@@ -722,3 +722,33 @@ end
     @test Code.static_operand_expr(cs, idx) === nothing
     @test isempty(block.args)
 end
+
+@testset "constant callable wrappers preserve broadcast callback counts" begin
+    @syms x[1:3] y[1:3]
+    wrappers = (
+        cb -> cb ∘ identity,
+        cb -> Base.Fix1(+, 0) ∘ cb,
+        cb -> Base.Fix2((v, unused) -> cb(v), 0),
+        cb -> Base.Fix1((unused, v) -> cb(v), 0),
+    )
+    for wrap in wrappers
+        calls = Ref(0)
+        cb = wrap(v -> (calls[] += 1))
+        # Keep the wrapper itself as the constant broadcast function in the IR;
+        # passing it as a runtime argument would already force materialization.
+        bc = SymbolicUtils.Term{SymReal}(
+            broadcast, [SymbolicUtils.Const{SymReal}(cb), x];
+            type = Vector{Real}, shape = SymbolicUtils.shape(x)
+        )
+        for (expr, expected) in (((bc + y)[2], 3), (dot(bc, y), 6))
+            results = []
+            for enabled in (true, false)
+                f = eval(:((x, y) -> $(Code.fast_toexpr(expr, Dict{Any, Any}(Code.INDEX_ELEMENTS_KEY => enabled)))))
+                calls[] = 0
+                push!(results, Base.invokelatest(f, ones(3), ones(Int, 3)))
+                @test calls[] == 3
+            end
+            @test results[1] == results[2] == expected
+        end
+    end
+end

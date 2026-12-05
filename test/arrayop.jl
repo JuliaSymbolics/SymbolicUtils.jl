@@ -537,3 +537,33 @@ end
     generated = eval(toexpr(Func([u], [], u[2:6][:])))
     @test Base.invokelatest(generated, uv) == uv[2:6][:]
 end
+
+@testset "codegen writes an explicit output range to one-based positions" begin
+    @syms a[1:4] b[1:6] A[1:3, 1:4]
+    av = [11.0, 22.0, 33.0, 44.0]
+    bv = 10.0 .* (1:6)
+    Av = [10.0i + j for i in 1:3, j in 1:4]
+    op = @arrayop (i,) b[i]
+    opA = @arrayop (i, j) A[i, j]
+
+    cases = (
+        ([a], [av], (@arrayop (i,) a[1 + mod(i - 1, 2)] i in 3:6)[:], [11.0, 22.0, 11.0, 22.0]),
+        ([a], [av], (@arrayop (i,) a[1 + mod(i - 1, 2)] i in 3:6), [11.0, 22.0, 11.0, 22.0]),
+        ([b], [bv], op[6:-1:1][:], reverse(bv)),
+        ([b], [bv], op[1:2:5][:], bv[1:2:5]),
+        ([b], [bv], (@arrayop (i,) b[i] i in 6:-2:2), bv[6:-2:2]),
+        ([b], [bv], op[2:6][2:3], bv[3:4]),
+        ([A], [Av], opA[3:-1:1, 2:3][:, :], Av[3:-1:1, 2:3]),
+        ([A], [Av], opA[2:3, :][:, 1], Av[2:3, 1]),
+        ([A], [Av], (@arrayop (i, 1) A[i, 2] i in 2:3), reshape(Av[2:3, 2], 2, 1)),
+        ([A], [Av], (@arrayop (i,) A[i, j] i in 2:3), vec(sum(Av[2:3, :]; dims = 2))),
+        ([A], [Av], (@arrayop (i,) A[i, j] i in 3:-1:2 j in 2:3), vec(sum(Av[3:-1:2, 2:3]; dims = 2))),
+    )
+    for (args, values, expr, expected) in cases
+        thunk = Func(args, [], expr)
+        legacy = toexpr(thunk)
+        fast = Code.fast_toexpr(thunk, Code.IRStructure{SymReal}(), Dict{Any, Any}())
+        @test Base.invokelatest(eval(legacy), values...) == expected
+        @test Base.invokelatest(eval(fast), values...) == expected
+    end
+end

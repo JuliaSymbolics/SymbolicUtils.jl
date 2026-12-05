@@ -519,6 +519,20 @@ function unidealize_indices(expr::BasicSymbolic{T}, ranges, new_ranges) where {T
     return maketerm(typeof(expr), getindex, args, nothing)
 end
 
+# The one-based position in an `ArrayOp`'s output that loop variable `idx` (symbolic, or its
+# generated `Symbol`) writes while iterating over its explicit range `r` (`nothing` if none).
+function arrayop_output_position(idx, r)
+    (idx isa Int || r === nothing || (first(r) == 1 && step(r) == 1)) && return idx
+    return _arrayop_output_position(idx, first(r), step(r))
+end
+
+function _arrayop_output_position(idx::BasicSymbolic{T}, start, stride) where {T}
+    offset = term(div, term(-, idx, start; vartype = T, type = Int), stride; vartype = T, type = Int)
+    return term(+, offset, 1; vartype = T, type = Int)
+end
+
+_arrayop_output_position(idx::Symbol, start, stride) = :($(+)($(div)($(-)($idx, $start), $stride), 1))
+
 function inplace_expr(x::BasicSymbolic{T}, outsym) where {T}
     # TODO:
     # if x.term !== nothing
@@ -537,7 +551,8 @@ function inplace_expr(x::BasicSymbolic{T}, outsym) where {T}
     loopvar_order = unique!(filter(x -> x isa BasicSymbolic{T}, vcat(reverse(x.output_idx), collect(keys(ranges)), collect(keys(new_ranges)))))
 
     if is_array_shape(sh)
-        inner_expr = SetArray(false, outsym, [AtIndex(term(CartesianIndex, x.output_idx...), term(x.reduce, term(getindex, outsym, x.output_idx...), new_expr))])
+        out_positions = map(i -> arrayop_output_position(i, get(ranges, i, nothing)), x.output_idx)
+        inner_expr = SetArray(false, outsym, [AtIndex(term(CartesianIndex, out_positions...), term(x.reduce, term(getindex, outsym, out_positions...), new_expr))])
     else
         inner_expr = Assignment(outsym, term(x.reduce, outsym, new_expr))
     end

@@ -6,27 +6,15 @@
 # 3. Callback: takes arguments Dictionary × Number of elements matched
 #
 
-# Normalize a bound value for AC backtracking deduplication.
-# Segment captures are sequences; keep their order (they may sit under a
-# non-commutative call where order matters). Single-slot values are left as-is.
-function canonicalize_ac_bind(v)
-    if v isa AbstractVector || v isa Tuple
-        isempty(v) && return ()
-        return Tuple(v)
-    else
-        return v
-    end
-end
-
 # Fingerprint of a bindings dict so identical AC local matches share one
 # continuation attempt (same slot/segment values, including segment order).
-function ac_bindings_key(binds::ImmutableDict{Symbol, Any}, value_key = canonicalize_ac_bind)
+function ac_bindings_key(binds::ImmutableDict{Symbol, Any})
     ks = Symbol[]
     vs = Any[]
     for (k, v) in binds
         k === :____ && continue
         push!(ks, k)
-        push!(vs, value_key(v))
+        push!(vs, binding_value_key(v))
     end
     p = sortperm(ks)
     return (ntuple(i -> ks[p[i]], length(ks)), ntuple(i -> vs[p[i]], length(vs)))
@@ -37,8 +25,8 @@ function typed_value_key(value)
     return (typeof(value), typeof(unwrapped), unwrapped)
 end
 
-replay_value_key(value) = typed_value_key(value)
-replay_value_key(values::Union{AbstractVector, Tuple}) =
+binding_value_key(value) = typed_value_key(value)
+binding_value_key(values::Union{AbstractVector, Tuple}) =
     (typeof(values), map(typed_value_key, Tuple(values)))
 
 @inline function _comm_bt_tick!()
@@ -53,8 +41,8 @@ end
 struct DeferredRHSRejection end
 
 # Structural failures commit to a term's first local match. RHS rejections defer
-# further local matches to a budgeted retry pass, after the first-match pass has
-# exhausted outer operand assignments.
+# further local matches to a budgeted retry pass after a shallow scan of outer
+# operand assignments.
 function guard_continuation(success, token)
     token === nothing && return success
     function guarded(b, n)
@@ -268,7 +256,10 @@ function term_matcher_constructor(term, acSets)
     # if we want to do commutative checks, i.e. call matcher with different order of the arguments
     elseif acSets!==nothing && (operation(term) === (+) || operation(term) === (*))
         has_segment = any([isa(unwrap_const(a),Segment) for a in arguments(term)])
-        has_retryable_child = any(arg -> pattern_may_retry(arg, acSets), arguments(term))
+        has_retryable_child = any(
+            arg -> !(unwrap_const(arg) isa Segment) && pattern_may_retry(arg, acSets),
+            arguments(term)
+        )
         op = operation(term)
         function commutative_term_matcher(success, data, bindings)
             !islist(data) && return nothing # if data is not a list, return nothing
@@ -288,11 +279,11 @@ function term_matcher_constructor(term, acSets)
                 # matches until COMM_BACKTRACK_BUDGET is spent. Otherwise the node
                 # behaves like any other term (see `guard_continuation`).
                 backtrack = !has_segment && length(data_args) <= COMM_BACKTRACK_LIMIT[]
-                defer_inner = backtrack && has_retryable_child && RULE_RETRY_MODE[][] != 2
+                defer_inner = (backtrack || has_segment) && has_retryable_child && RULE_RETRY_MODE[][] != 2
                 tried = Ref{Union{Nothing, Set{Any}}}(nothing)
                 guarded = guard_continuation(success, token)
                 function ac_next(b, n)
-                    backtrack || return guarded(b, n)
+                    (backtrack || defer_inner) || return guarded(b, n)
                     key = ac_bindings_key(b)
                     if tried[] === nothing
                         tried[] = Set{Any}()
@@ -300,31 +291,49 @@ function term_matcher_constructor(term, acSets)
                         return nothing
                     end
                     push!(tried[], key)
+                    backtrack || return guarded(b, n)
                     if _comm_bt_over_budget()
                         result = success(b, n)
                         return result === nothing ? token : result
                     end
                     return success(b, n)
                 end
-                for inds in acSets(eachindex(data_args), length(data_args))
-                    candidate = Term{T}(f, @views data_args[inds]; type = ST)
-                    _comm_bt_tick!()
-                    if defer_inner
-                        # Finish matching these operands before testing the enclosing continuation.
-                        local_bindings = loop(candidate, bindings, matchers, (b, _) -> b)
-                        local_bindings === nothing && continue
-                        candidates = RULE_RHS_CANDIDATES[]
-                        before = candidates[]
-                        result = ac_next(local_bindings, 1)
-                        if result === nothing && candidates[] != before
-                            RULE_RETRY_MODE[][] = 1
+                work = COMM_BT_USED[]
+                scan_limit = COMM_BT_SCAN_LIMIT[]
+                inherited_limit = scan_limit[]
+                deferred = nothing
+                try
+                    for inds in acSets(eachindex(data_args), length(data_args))
+                        work[] >= scan_limit[] && break
+                        candidate = Term{T}(f, @views data_args[inds]; type = ST)
+                        work[] += 1
+                        if defer_inner
+                            local_bindings = loop(candidate, bindings, matchers, (b, _) -> b)
+                            local_bindings === nothing && continue
+                            candidates = RULE_RHS_CANDIDATES[]
+                            before = candidates[]
+                            result = ac_next(local_bindings, 1)
+                            if result === nothing && candidates[] != before
+                                RULE_RETRY_MODE[][] = 1
+                            end
+                        else
+                            result = loop(candidate, bindings, matchers, ac_next)
                         end
-                    else
-                        result = loop(candidate, bindings, matchers, ac_next)
+                        result === token && return nothing
+                        if result isa DeferredRHSRejection && (backtrack || defer_inner)
+                            if defer_inner && deferred === nothing
+                                # Reserve half the remaining work for replay after the first local match.
+                                remaining = COMM_BACKTRACK_BUDGET[] - work[]
+                                scan_limit[] = min(inherited_limit, work[] + remaining ÷ 2)
+                                deferred = result
+                            end
+                            continue
+                        end
+                        result !== nothing && return result
                     end
-                    result === token && return nothing
-                    backtrack && result isa DeferredRHSRejection && continue
-                    result !== nothing && return result
+                    return deferred
+                finally
+                    scan_limit[] = inherited_limit
                 end
             # if data does not subtype to number, it might not be commutative
             else

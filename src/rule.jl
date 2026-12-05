@@ -7,14 +7,15 @@ const COMM_BACKTRACK_LIMIT = Ref(5)
 # `(r::Rule)(term)`): each candidate `loop` call in commutative_term_matcher
 # increments this (first-match and backtracking branches), as does every retry
 # a term makes after the rule's RHS/`where` rejected a match. Backtracking and
-# those retries stop once the count exceeds the budget; a first-match
-# enumeration in flight only counts and never stops. Nested Rule calls (e.g. predicates
+# those retries stop once the count exceeds the budget. The first-match search
+# only counts work unless it is part of a speculative outer scan. Nested Rule calls (e.g. predicates
 # or RHS that apply another rule) get their own zeroed meter and restore the
 # outer count in `finally`. Value tuned so fixed+segment failing matches stay
 # within ~3× of master on the segcont probes while depth-2 #586 cases still
 # succeed.
 const COMM_BACKTRACK_BUDGET = Ref(2000)
 const COMM_BT_USED = TaskLocalValue{Base.RefValue{Int}}(() -> Ref(0))
+const COMM_BT_SCAN_LIMIT = TaskLocalValue{Base.RefValue{Int}}(() -> Ref(typemax(Int)))
 # Number of complete candidates, including replayed rejections, in the current Rule call.
 const RULE_RHS_CANDIDATES = TaskLocalValue{Base.RefValue{Int}}(() -> Ref(0))
 # 0: first-match pass; 1: deferred retries; 2: budgeted retry pass.
@@ -333,6 +334,9 @@ function (r::Rule)(term)
     ref = COMM_BT_USED[]
     saved = ref[]
     ref[] = 0
+    scan_limit = COMM_BT_SCAN_LIMIT[]
+    saved_scan_limit = scan_limit[]
+    scan_limit[] = typemax(Int)
     candidates = RULE_RHS_CANDIDATES[]
     saved_candidates = candidates[]
     retry_mode = RULE_RETRY_MODE[]
@@ -358,11 +362,11 @@ function (r::Rule)(term)
         result isa DeferredRHSRejection && (result = nothing)
         if result === nothing && retry_mode[] == 1 && !_comm_bt_over_budget()
             retry_mode[] = 2
-            seen = Set{Any}(ac_bindings_key(b, replay_value_key) for b in rejected[])
+            seen = Set{Any}(ac_bindings_key(b) for b in rejected[])
             return r.matcher((term,), EMPTY_IMMUTABLE_DICT) do bindings, n
                 n == 1 || return nothing
                 candidates[] += 1
-                key = ac_bindings_key(bindings, replay_value_key)
+                key = ac_bindings_key(bindings)
                 key in seen && return nothing
                 push!(seen, key)
                 return rhs(assoc(bindings, :MATCH, term))
@@ -373,6 +377,7 @@ function (r::Rule)(term)
         throw(RuleRewriteError(r, term))
     finally
         ref[] = saved
+        scan_limit[] = saved_scan_limit
         candidates[] = saved_candidates
         retry_mode[] = saved_retry_mode
     end

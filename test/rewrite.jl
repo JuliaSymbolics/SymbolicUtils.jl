@@ -247,7 +247,20 @@ end
             ~z where {accept(~z)}
         @test isequal(wrapped(sin(expr)), target)
         @test calls[] <= 6
+
+        calls[] = 0
+        segmented = @rule sin((~x1 * ~x2 * ~x3 * ~x4 * ~x5) + (~y1 * ~y2 * ~y3 * ~y4 * ~y5) + ~z + ~~rest) =>
+            ~z where {accept(~z)}
+        @test isequal(segmented(sin(expr)), target)
     end
+end
+
+@testset "Expensive outer operand scans leave room for inner retries" begin
+    @syms a b c d e f g h i j k l m n o
+    input = sin(term(+, a * b * c, d * e * f * g * h * i, j * k * l * m * n * o; type = Real))
+    accept(x) = isequal(x, b)
+    rule = @rule sin((a * ~x * ~~rest) + ~z + ~w) => ~x where {accept(~x)}
+    @test rule(input) === b
 end
 
 @testset "One unique AC binding" begin
@@ -273,6 +286,11 @@ end
     empty!(calls)
     segment = @rule sin(a + ~~rest) => Tuple(unwrap_const.(~~rest)) where {accept(unwrap_const.(~~rest)...)}
     @test segment(sin(term(+, a, 1, 1.0; type = Real))) === (1.0, 1)
+    @test calls == [(Int, Float64), (Float64, Int)]
+
+    empty!(calls)
+    fixed = @rule sin(a + (~x::isnum) + (~y::isnum)) => (~x, ~y) where {accept(~x, ~y)}
+    @test fixed(sin(term(+, a, 1, 1.0; type = Real))) === (1.0, 1)
     @test calls == [(Int, Float64), (Float64, Int)]
 end
 

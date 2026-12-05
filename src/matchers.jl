@@ -39,13 +39,14 @@ end
 end
 
 struct DeferredRHSRejection end
+struct ACScanExhausted end
 
 # Structural failures commit to a term's first local match. RHS rejections defer
 # further local matches to a budgeted retry pass after a shallow scan of outer
 # operand assignments.
 function guard_continuation(success, token)
     token === nothing && return success
-    function guarded(b, n)
+    return function guarded(b, n)
         candidates = RULE_RHS_CANDIDATES[]
         before = candidates[]
         result = success(b, n)
@@ -213,6 +214,7 @@ function term_matcher_constructor(term, acSets)
             end
             result = loop(data, bindings, matchers, direct_continuation)
             result === token && return nothing
+            result isa ACScanExhausted && return result
             matched_directly && return result
 
             frankestein = nothing
@@ -301,15 +303,17 @@ function term_matcher_constructor(term, acSets)
                 work = COMM_BT_USED[]
                 scan_limit = COMM_BT_SCAN_LIMIT[]
                 inherited_limit = scan_limit[]
+                scan_exhausted(deferred) = scan_limit[] < inherited_limit ? deferred : ACScanExhausted()
                 deferred = nothing
                 try
                     for inds in acSets(eachindex(data_args), length(data_args))
-                        work[] >= scan_limit[] && break
+                        work[] >= scan_limit[] && return scan_exhausted(deferred)
                         candidate = Term{T}(f, @views data_args[inds]; type = ST)
                         work[] += 1
                         if defer_inner
                             local_bindings = loop(candidate, bindings, matchers, (b, _) -> b)
                             local_bindings === nothing && continue
+                            local_bindings isa ACScanExhausted && return scan_exhausted(deferred)
                             candidates = RULE_RHS_CANDIDATES[]
                             before = candidates[]
                             result = ac_next(local_bindings, 1)
@@ -319,12 +323,12 @@ function term_matcher_constructor(term, acSets)
                         else
                             result = loop(candidate, bindings, matchers, ac_next)
                         end
+                        result isa ACScanExhausted && return scan_exhausted(deferred)
                         result === token && return nothing
                         if result isa DeferredRHSRejection && (backtrack || defer_inner)
                             if defer_inner && deferred === nothing
-                                # Reserve half the remaining work for replay after the first local match.
-                                remaining = COMM_BACKTRACK_BUDGET[] - work[]
-                                scan_limit[] = min(inherited_limit, work[] + remaining ÷ 2)
+                                # Replay must repeat the structural work that reached the first rejection.
+                                scan_limit[] = min(inherited_limit, (COMM_BACKTRACK_BUDGET[] - work[]) ÷ 2)
                                 deferred = result
                             end
                             continue
@@ -444,9 +448,10 @@ function defslot_term_matcher_constructor(term, acSets)
             return k(b, n)
         end
         result === token && return nothing
+        result isa ACScanExhausted && return result
         matched_explicitly && return result
         # if no match, match the normal part and bind the defslot to its default value
-        result = other_part_matcher((b,n)->defslot_matcher(k, (defslot.defaultValue,), b), data, bindings)
+        result = other_part_matcher((b, n) -> defslot_matcher(k, (defslot.defaultValue,), b), data, bindings)
         return result === token ? nothing : result
     end
 end

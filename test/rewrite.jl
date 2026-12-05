@@ -185,36 +185,36 @@ end
 end
 
 @testset "where condition backtracks over AC matches (#776)" begin
-    r = @rule (~x)^(~m)*(~y)^(~n) => (~m, ~n) where (~m)^(~n) == 8
-    @test r(a^2*b^3) == (2, 3)
-    @test r(b^2*a^3) == (2, 3)
-    @test r(a^3*b^2) == (2, 3)
-    @test r(a^3*b^3) === nothing
+    r = @rule (~x)^(~m) * (~y)^(~n) => (~m, ~n) where {(~m)^(~n) == 8}
+    @test r(a^2 * b^3) == (2, 3)
+    @test r(b^2 * a^3) == (2, 3)
+    @test r(a^3 * b^2) == (2, 3)
+    @test r(a^3 * b^3) === nothing
 
-    r3 = @rule (~x)*(~y)*(~z) => (~x, ~y, ~z) where (~x === c && ~z === a)
-    @eqtest r3(a*b*c) == (c, b, a)
+    r3 = @rule (~x) * (~y) * (~z) => (~x, ~y, ~z) where {(~x === c && ~z === a)}
+    @eqtest r3(a * b * c) == (c, b, a)
 
-    rsin = @rule sin((~x)^(~m)*(~y)^(~n)) => (~m, ~n) where (~m)^(~n) == 8
-    @test rsin(sin(a^3*b^2)) == (2, 3)
-    @test rsin(sin(a^2*b^3)) == (2, 3)
+    rsin = @rule sin((~x)^(~m) * (~y)^(~n)) => (~m, ~n) where {(~m)^(~n) == 8}
+    @test rsin(sin(a^3 * b^2)) == (2, 3)
+    @test rsin(sin(a^2 * b^3)) == (2, 3)
 
-    rsum = @rule sin((~x)^(~m)*(~y)^(~n)) + ~w => (~m, ~n) where (~m)^(~n) == 8
-    @test rsum(sin(a^3*b^2) + c) == (2, 3)
-    @test rsum(sin(a^2*b^3) + c) == (2, 3)
+    rsum = @rule sin((~x)^(~m) * (~y)^(~n)) + ~w => (~m, ~n) where {(~m)^(~n) == 8}
+    @test rsum(sin(a^3 * b^2) + c) == (2, 3)
+    @test rsum(sin(a^2 * b^3) + c) == (2, 3)
 
     # the condition depends on a slot matched after the commutative subterm
-    rmod = @rule mod((~x)^(~m)*(~y)^(~n), ~k) => (~m, ~n) where (~m)^(~n) == ~k
-    @test rmod(mod(a^3*b^2, 8)) == (2, 3)
-    @test rmod(mod(a^2*b^3, 8)) == (2, 3)
-    @test rmod(mod(a^2*b^3, 9)) == (3, 2)
+    rmod = @rule mod((~x)^(~m) * (~y)^(~n), ~k) => (~m, ~n) where {(~m)^(~n) == ~k}
+    @test rmod(mod(a^3 * b^2, 8)) == (2, 3)
+    @test rmod(mod(a^2 * b^3, 8)) == (2, 3)
+    @test rmod(mod(a^2 * b^3, 9)) == (3, 2)
 
     for k in (2, 3, 4)
-        rk = @rule (~x)^(~m) + (~~rest) => ~m where ~m == k
+        rk = @rule (~x)^(~m) + (~~rest) => ~m where {~m == k}
         @test rk(a^2 + b^3 + c^4 + d) == k
     end
     for v in (a, b, c)
-        rv = @rule (~x)*(~~rest) => ~x where ~x === v
-        @eqtest rv(a*b*c) == v
+        rv = @rule (~x) * (~~rest) => ~x where {~x === v}
+        @eqtest rv(a * b * c) == v
     end
 end
 
@@ -263,6 +263,36 @@ end
     @test rule(input) === b
 end
 
+@testset "Scan cutoff preserves explicit default-slot operands" begin
+    @syms F(..)::Real a b c d e f g h t
+    left = term(*, a, t; type = Real)
+    right = term(*, b, c, d, e, f, g, h; type = Real)
+    # A late product binding can leave no ticks to inspect the wrapped sum.
+    for (ordering, wrapper_first) in (((b, g, c, f, e, h, d), false), ((c, e, d, b, h, f, g), true))
+        ordered(xs) = isequal(Tuple(xs), (a, t)) || isequal(Tuple(xs), ordering)
+        function input(y)
+            operands = wrapper_first ? (F(y), left, right) : (left, F(y), right)
+            return sin(term(+, operands...; type = Real))
+        end
+        segmented = @rule sin(*(~~tail::ordered) + F(~x + ~!y) + ~~rest) =>
+            (~x, ~y) where {isequal(~y, 0)}
+        fixed = @rule sin(*(~~tail::ordered) + F(~x + ~!y) + ~z) =>
+            (~x, ~y) where {isequal(~y, 0)}
+        for rule in (segmented, fixed)
+            @test rule(input(a + 2)) === nothing
+            @test isequal(rule(input(a)), (a, 0))
+        end
+    end
+end
+
+@testset "Replay reaches an inner binding after an expensive first match" begin
+    @syms a b c d e f g h i j k l m
+    good = term(*, d, a, b, c, e, f, g; type = Real)
+    bad = term(*, h, i, j, k, l, m; type = Real)
+    rule = @rule sin((a * ~x * ~~tail) + ~~rest) => ~x where {isequal(~x, b)}
+    @test rule(sin(term(+, good, bad; type = Real))) === b
+end
+
 @testset "One unique AC binding" begin
     calls = Ref(0)
     accept(x) = (calls[] += 1; calls[] > 1)
@@ -307,8 +337,8 @@ end
         )
         return true
     end
-    r = @rule (~x::pred_rhs)*(~~rest) => ~x where false
-    @test r(a*b*c) === nothing
+    r = @rule (~x::pred_rhs) * (~~rest) => ~x where {false}
+    @test r(a * b * c) === nothing
     @test !isempty(deltas)
     @test all(iszero, deltas)
 end
@@ -324,7 +354,7 @@ end
     @test Base.invokelatest(r, ex) === nothing
     @test calls[] <= 2n
     calls[] = 0
-    rw = @eval @rule $F($(pats...), ~z) => 1 where $reject(~z)
+    rw = @eval @rule $F($(pats...), ~z) => 1 where {$reject(~z)}
     @test Base.invokelatest(rw, ex) === nothing
     @test calls[] <= SymbolicUtils.COMM_BACKTRACK_BUDGET[] + 1
 end

@@ -240,7 +240,8 @@ end
 end
 
 @testset "Scalarization of array division" begin
-    @syms x y[1:2, 1:2] z[1:2]
+    @syms x s y[1:2, 1:2] z[1:2]
+    @test isequal(scalarize(s / x), s / x)
     expr = (y * z) / x
     scal = SymbolicUtils.scalarize(expr)
     @test scal isa Vector
@@ -253,6 +254,16 @@ end
     @test scal isa Vector
     @test length(scal) == 2
     @test isequal(scal, truth)
+end
+
+@testset "Scalarization of matrix right division" begin
+    @syms A[1:2, 1:2] B[1:2, 1:2] C[1:2, 1:2]
+    quotient = B / A
+    expected = [quotient[i, j] for i in 1:2, j in 1:2]
+    @test isequal(scalarize(quotient), expected)
+    @test isequal(scalarize(quotient[1, 2]), expected[1, 2])
+    product = scalarize(quotient * C)
+    @test isequal(product, [sum(expected[i, k] * C[k, j] for k in 1:2) for i in 1:2, j in 1:2])
 end
 
 @testset "Scalarization of ldiv" begin

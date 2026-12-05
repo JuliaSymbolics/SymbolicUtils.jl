@@ -327,8 +327,9 @@ function term_matcher_constructor(term, acSets)
                         result === token && return nothing
                         if result isa DeferredRHSRejection && (backtrack || defer_inner)
                             if defer_inner && deferred === nothing
-                                # Replay must repeat the structural work that reached the first rejection.
-                                scan_limit[] = min(inherited_limit, (COMM_BACKTRACK_BUDGET[] - work[]) ÷ 2)
+                                # The replay in `(r::Rule)(term)` gets a fresh budget, so the
+                                # speculative scan may spend the rest of this one.
+                                scan_limit[] = min(inherited_limit, COMM_BACKTRACK_BUDGET[])
                                 deferred = result
                             end
                             continue

@@ -8,7 +8,9 @@ const COMM_BACKTRACK_LIMIT = Ref(5)
 # increments this (first-match and backtracking branches), as does every retry
 # a term makes after the rule's RHS/`where` rejected a match. Backtracking and
 # those retries stop once the count exceeds the budget. The first-match search
-# only counts work unless it is part of a speculative outer scan. Nested Rule calls (e.g. predicates
+# only counts work unless it is part of a speculative outer scan. The replay pass
+# after a deferred RHS rejection starts from a zeroed meter, so one Rule call
+# spends at most two budgets on retries. Nested Rule calls (e.g. predicates
 # or RHS that apply another rule) get their own zeroed meter and restore the
 # outer count in `finally`. Value tuned so fixed+segment failing matches stay
 # within ~3× of master on the segcont probes while depth-2 #586 cases still
@@ -360,8 +362,10 @@ function (r::Rule)(term)
         end
         result = r.matcher(success, (term,), EMPTY_IMMUTABLE_DICT)
         result isa DeferredRHSRejection && (result = nothing)
-        if result === nothing && retry_mode[] == 1 && !_comm_bt_over_budget()
+        if result === nothing && retry_mode[] == 1
             retry_mode[] = 2
+            ref[] = 0
+            scan_limit[] = typemax(Int)
             seen = Set{Any}(ac_bindings_key(b) for b in rejected[])
             return r.matcher((term,), EMPTY_IMMUTABLE_DICT) do bindings, n
                 n == 1 || return nothing

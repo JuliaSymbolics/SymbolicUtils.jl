@@ -293,6 +293,19 @@ end
     @test rule(sin(term(+, good, bad; type = Real))) === b
 end
 
+@testset "Expensive rejected outer assignment leaves work for the next one" begin
+    @syms F(..)::Real a b c d e f g h i
+    slow = F(fill(term(*, b, c, d, e, a; type = Real), 7)...)
+    fast = F(fill(term(*, a, f, g, h, i; type = Real), 7)...)
+    patterns = [
+        Expr(:call, :*, :a, [:(~$(Symbol(:x, j, :_, k))) for k in 1:4]...)
+            for j in 1:7
+    ]
+    rule = @eval @rule sin($F($(patterns...)) + ~z) => ~z where {isequal(~z, $slow)}
+    @test isequal(rule(sin(term(+, slow, fast; type = Real))), slow)
+    @test isequal(rule(sin(term(+, fast, slow; type = Real))), slow)
+end
+
 @testset "One unique AC binding" begin
     calls = Ref(0)
     accept(x) = (calls[] += 1; calls[] > 1)

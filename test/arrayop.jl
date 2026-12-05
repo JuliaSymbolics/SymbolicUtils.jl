@@ -545,6 +545,8 @@ end
     Av = [10.0i + j for i in 1:3, j in 1:4]
     op = @arrayop (i,) b[i]
     opA = @arrayop (i, j) A[i, j]
+    wide = typemin(Int):typemax(Int):typemax(Int)
+    wide_reversed = typemax(Int):-typemax(Int):typemin(Int)
 
     cases = (
         ([a], [av], (@arrayop (i,) a[1 + mod(i - 1, 2)] i in 3:6)[:], [11.0, 22.0, 11.0, 22.0]),
@@ -558,6 +560,8 @@ end
         ([A], [Av], (@arrayop (i, 1) A[i, 2] i in 2:3), reshape(Av[2:3, 2], 2, 1)),
         ([A], [Av], (@arrayop (i,) A[i, j] i in 2:3), vec(sum(Av[2:3, :]; dims = 2))),
         ([A], [Av], (@arrayop (i,) A[i, j] i in 3:-1:2 j in 2:3), vec(sum(Av[3:-1:2, 2:3]; dims = 2))),
+        ([a], [av], (@arrayop (i,) a[1 + mod(i, 2)] i in wide), [av[1 + mod(i, 2)] for i in wide]),
+        ([a], [av], (@arrayop (i,) a[1 + mod(i, 2)] i in wide_reversed), [av[1 + mod(i, 2)] for i in wide_reversed]),
     )
     for (args, values, expr, expected) in cases
         thunk = Func(args, [], expr)

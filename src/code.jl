@@ -527,11 +527,16 @@ function arrayop_output_position(idx, r)
 end
 
 function _arrayop_output_position(idx::BasicSymbolic{T}, start, stride) where {T}
-    offset = term(div, term(-, idx, start; vartype = T, type = Int), stride; vartype = T, type = Int)
-    return term(+, offset, 1; vartype = T, type = Int)
+    return term(range_position, idx, start, stride; vartype = T, type = Int, shape = ShapeVecT())
 end
 
-_arrayop_output_position(idx::Symbol, start, stride) = :($(+)($(div)($(-)($idx, $start), $stride), 1))
+_arrayop_output_position(idx::Symbol, start, stride) = :($range_position($idx, $start, $stride))
+
+# `i - start` can overflow `Int`, but its true value has the sign of `stride` and fits in `UInt`.
+function range_position(i::Int, start::Int, stride::Int)
+    offset = stride > 0 ? (i - start) % UInt : (start - i) % UInt
+    return div(offset, abs(stride) % UInt) % Int + 1
+end
 
 function inplace_expr(x::BasicSymbolic{T}, outsym) where {T}
     # TODO:

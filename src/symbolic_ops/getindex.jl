@@ -318,7 +318,7 @@ function __stable_getindex(arr::BasicSymbolic{T}, sidxs::StableIndex{I}) where {
     type = eltype(symtype(arr))::TypeT
     newshape = ShapeVecT()
     @match arr begin
-        BSImpl.ArrayOp(; output_idx, expr, ranges, reduce, term) => begin
+        BSImpl.ArrayOp(; output_idx, expr, ranges, reduce, term) && if !any(((newidx, outidx),) -> unwrap_const(newidx) isa BasicSymbolic{T} && haskey(ranges, outidx), zip(idxs, output_idx)) end => begin
             subrules = Dict{BasicSymbolic{T}, Union{BasicSymbolic{T}, Int}}()
             empty!(subrules)
             idxsym_idx = 1
@@ -326,7 +326,7 @@ function __stable_getindex(arr::BasicSymbolic{T}, sidxs::StableIndex{I}) where {
             for (i, (newidx, outidx)) in enumerate(zip(idxs, output_idx))
                 if outidx isa BasicSymbolic{T}
                     if haskey(ranges, outidx)
-                        subrules[outidx] = ranges[outidx][newidx]
+                        subrules[outidx] = ranges[outidx][unwrap_const(newidx)]
                     else
                         subrules[outidx] = newidx
                     end
@@ -482,7 +482,8 @@ function _getindex(::Type{T}, arr::BasicSymbolic{T}, idxs::Union{BasicSymbolic{T
                 return result
             else
                 is_reduced = k -> !any(isequal(k), output_idx)
-                if !isempty(new_ranges) && any(is_reduced, keys(ranges))
+                is_empty_slice = newshape isa ShapeVecT && any(isempty, newshape)
+                if !is_empty_slice && !isempty(new_ranges) && any(is_reduced, keys(ranges))
                     default_ranges = RangesT{T}()
                     dropped = Code.unidealize_indices(expr, filter(((k, _),) -> !is_reduced(k), ranges), default_ranges)
                     if !isequal(dropped, Code.unidealize_indices(expr, ranges, RangesT{T}())) ||

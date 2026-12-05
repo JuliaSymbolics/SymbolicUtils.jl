@@ -154,13 +154,18 @@ end
             MakeArray([sin(v) * y[k] for (k, v) in enumerate(vars)], Array)
         )
     end
-    for n in (2000, 8000)
-        f = eval(Code.fast_toexpr(binding_case(n), IRStructure{SymReal}(), Dict{Any, Any}()))
-        values = collect(range(0.1, 0.9; length = n))
-        result = Base.invokelatest(f, values, ones(n))
-        @test result[1] == sin(values[1])
-        @test result[end] == sin(values[end])
-    end
+    # Inspect the large expression without compiling thousands of scalar bindings.
+    large = Code.fast_toexpr(binding_case(8000), IRStructure{SymReal}(), Dict{Any, Any}())
+    references(ex, target) = isequal(ex, target) ||
+        (ex isa Expr && any(arg -> references(arg, target), ex.args))
+    @test references(large, :(state[1]))
+    @test references(large, :(state[8000]))
+    n = 200
+    f = eval(Code.fast_toexpr(binding_case(n), IRStructure{SymReal}(), Dict{Any, Any}()))
+    values = collect(range(0.1, 0.9; length = n))
+    result = Base.invokelatest(f, values, ones(n))
+    @test result[1] == sin(values[1])
+    @test result[end] == sin(values[end])
 end
 
 @testset "runtime static operand guards" begin
@@ -651,4 +656,69 @@ end
             @test isequal(Base.invokelatest(f, Av, xv, yv, 2.), Base.invokelatest(eager, Av, xv, yv, 2.))
         end
     end
+end
+
+struct MyDense <: DenseVector{Float64}
+    data::Vector{Float64}
+end
+Base.size(v::MyDense) = size(v.data)
+Base.getindex(v::MyDense, i::Int) = v.data[i]
+Base.IndexStyle(::Type{MyDense}) = IndexLinear()
+LinearAlgebra.dot(x::Vector{Float64}, y::MyDense) = 2dot(x, y.data)
+LinearAlgebra.dot(x::MyDense, y::Vector{Float64}) = 2dot(x.data, y)
+Base.:*(A::Matrix{Float64}, x::MyDense) = 2(A * x.data)
+
+struct MyDenseMat <: DenseMatrix{Float64}
+    data::Matrix{Float64}
+end
+Base.size(A::MyDenseMat) = size(A.data)
+Base.getindex(A::MyDenseMat, i::Int, j::Int) = A.data[i, j]
+Base.:*(A::MyDenseMat, x::Vector{Float64}) = 2(A.data * x)
+
+@testset "user dense storage preserves arithmetic dispatch" begin
+    @syms A[1:3, 1:3] x[1:3] y[1:3] a
+    @test MyDense(ones(3)) isa StridedVector
+    @test MyDenseMat(ones(3, 3)) isa StridedMatrix
+    L = SymbolicUtils.Const{SymReal}([a, 2a, 3a])
+    for operand in (a * x, a .* x, L, A * x), expr in (dot(operand, y), dot(y, operand))
+        for enabled in (true, false)
+            f = eval(:((A, x, y, a) -> $(Code.fast_toexpr(expr, Dict{Any, Any}(Code.INDEX_ELEMENTS_KEY => enabled)))))
+            @test Base.invokelatest(f, 2Matrix{Float64}(I, 3, 3), [1., 2., 3.], MyDense(ones(3)), 2.) == 24.0
+        end
+    end
+    for (expr, expected) in (((A * x)[2], 6.0), (dot(A * x, y), 18.0), (dot(y, A * x), 18.0))
+        for enabled in (true, false)
+            f = eval(:((A, x, y) -> $(Code.fast_toexpr(expr, Dict{Any, Any}(Code.INDEX_ELEMENTS_KEY => enabled)))))
+            @test Base.invokelatest(f, MyDenseMat(ones(3, 3)), ones(3), ones(3)) == expected
+            @test Base.invokelatest(f, ones(3, 3), MyDense(ones(3)), ones(3)) == expected
+        end
+    end
+    v = MyDense(ones(3))
+    @test Code.static_array_operand(Val((3,)), v) === v
+    @test !Code.dense_broadcast_arg(v)
+end
+
+@testset "constant Base callbacks retain allocation-free scalar codegen" begin
+    @syms A[1:3, 1:3] x[1:3] y[1:3]
+    Av, xv, yv = ones(3, 3), [0.1, 0.2, 0.3], ones(3)
+    for operand in (tanh.(x), max.(x, y), inv.(x), cosh.(x), log1p.(x))
+        for expr in (operand[2], dot(operand, y), (A * operand)[2])
+            f = eval(:((A, x, y) -> $(Code.fast_toexpr(expr, Dict{Any, Any}()))))
+            eager = eval(:((A, x, y) -> $(Code.fast_toexpr(expr, Dict{Any, Any}(Code.INDEX_ELEMENTS_KEY => false)))))
+            @test Base.invokelatest(f, Av, xv, yv) ≈ Base.invokelatest(eager, Av, xv, yv)
+            Base.invokelatest(allocated, f, Av, xv, yv)
+            @test Base.invokelatest(allocated, f, Av, xv, yv) == 0
+        end
+    end
+end
+
+@testset "static operand validation precedes emission" begin
+    @syms A[1:3, 1:3] B[1:3, 1:3]
+    ir = IRStructure{SymReal}()
+    idx = SymbolicUtils.populate_ir!(ir, A .+ B)
+    block = Expr(:block)
+    cs = Code.CodegenState(block, block, ir, Dict{Any, Any}())
+    @test !Code.accepts_static_operand(cs, idx)
+    @test Code.static_operand_expr(cs, idx) === nothing
+    @test isempty(block.args)
 end

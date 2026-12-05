@@ -1,4 +1,5 @@
 # Run in the package test environment; this is an optional broad validation battery.
+# Set SYMBOLICUTILS_DIFFERENTIAL_CASES=20000 for the shorter review battery.
 using SymbolicUtils, SymbolicUtils.Code, LinearAlgebra, Random, Test
 @syms A[1:3,1:3] x[1:3] y[1:3] a
 expressions = ((A*x)[2], dot(A*x,y), dot(y,A*x), (a*x)[2], dot(a*x,y), dot(y,a*x), (x+y)[2], dot(x.^2,y))
@@ -30,9 +31,11 @@ function values(T,sz)
     end
     rand(rng,pool,sz...)
 end
+cases = parse(Int, get(ENV, "SYMBOLICUTILS_DIFFERENTIAL_CASES", "160000"))
+@assert cases > 0 && cases % length(pairs) == 0
 count=0
 @testset "randomized fast/eager differential" begin
-    for i in 1:20000
+    for i in 1:div(cases, length(pairs))
         TA,TX,TY=rand(rng,types,3)
         Av,xv,yv=values(TA,(3,3)),values(TX,(3,)),values(TY,(3,))
         if i % 3 == 0

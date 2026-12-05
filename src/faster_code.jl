@@ -1476,11 +1476,23 @@ function element_parts(cs::CodegenState{T}, idx::Integer) where {T}
     end
 end
 
-# Only callbacks with known independent scalar semantics may skip elements.
+# Constant Base/Core functions have independent scalar semantics for this path.
+# Symbolic/runtime callbacks and functions from other modules stay materialized.
 function independent_elementwise_parts(cs, idx)
     parts = elementwise_call_parts(cs, idx)
-    f = unwrap_const(cs.ir[parts.f])
-    return any(g -> f === g, (+, -, *, /, ^, sin, cos, tan, exp, log, sqrt, abs, abs2, conj, real, imag, identity)) ? parts : nothing
+    callback = cs.ir[parts.f]
+    return @match callback begin
+        BSImpl.Const(; val) => if val isa Function
+            mod = parentmodule(val)
+            while mod !== Base && mod !== Core && parentmodule(mod) !== mod
+                mod = parentmodule(mod)
+            end
+            mod === Base || mod === Core ? parts : nothing
+        else
+            nothing
+        end
+        _ => nothing
+    end
 end
 
 # `A / c` of an array `A` and a scalar `c` at `idx`.
@@ -1650,7 +1662,8 @@ function accepts_static_operand(cs, idx)
             all(ax -> first(ax) == 1, sh)
     ) || return false
     (is_materialized(cs, sym, idx) || !iscall(sym)) && return true
-    length(sh) == 1 && element_parts(cs, idx) !== nothing && return true
+    parts = element_parts(cs, idx)
+    parts === nothing || return length(sh) == 1
     if operation(sym) === SymbolicUtils.array_literal
         ns = Graphs.outneighbors(cs.ir.dependency_graph, idx)
         isempty(ns) && return false
@@ -1701,10 +1714,16 @@ function static_operand_expr(cs::CodegenState{T}, idx::Integer) where {T}
     return lit === nothing ? nothing : (lit, sz, false)
 end
 
-@inline static_array_operand(::Val{SZ}, a) where {SZ} = a
-@inline static_array_operand(::Val{SZ}, a::StridedArray) where {SZ} = size(a) == SZ ? SArray{Tuple{SZ...}}(a) : a
+# DenseArray is an extension point: only Base-owned storage is known to preserve
+# eager arithmetic dispatch. Synthetic SArrays are handled separately by callers.
+@inline base_strided_storage(a) = false
+@inline base_strided_storage(a::Array) = true
+@inline base_strided_storage(a::SubArray{T, N, P}) where {T, N, P <: Array} = a isa StridedArray
 
-@inline dense_broadcast_arg(a) = a isa Union{Number, Base.RefValue, StridedArray, SArray}
+@inline static_array_operand(::Val{SZ}, a) where {SZ} = a
+@inline static_array_operand(::Val{SZ}, a::StridedArray) where {SZ} = base_strided_storage(a) && size(a) == SZ ? SArray{Tuple{SZ...}}(a) : a
+
+@inline dense_broadcast_arg(a) = (a isa Number || a isa Base.RefValue || a isa SArray || base_strided_storage(a))
 @inline dense_broadcast_arg(bc::Base.Broadcast.Broadcasted) = all(dense_broadcast_arg, bc.args)
 
 @inline function broadcast_sarray(bc::Base.Broadcast.Broadcasted, ::Val{N}) where {N}
@@ -1767,7 +1786,7 @@ end
 # Synthetic operands represent eager arrays. Restore those types before dispatch
 # whenever either runtime operand is outside the known dense reduction family.
 @inline function static_dot(x, y, ::Val{RT}) where {RT}
-    compatible(a, runtime) = a isa StridedVector || (!runtime && a isa SArray)
+    compatible(a, runtime) = (a isa AbstractVector && base_strided_storage(a)) || (!runtime && a isa SArray)
     if compatible(x, RT[1]) && compatible(y, RT[2])
         result = @inline LinearAlgebra.dot(x, y)
         # BLAS dot has different nonfinite propagation from scalar
@@ -1787,8 +1806,8 @@ end
 @inline static_matvec(::Val, ::Val, A, x, ::Val{RT}) where {RT} = eager_matvec_operand(A, Val(RT[1])) * eager_matvec_operand(x, Val(RT[2]))
 
 @inline function static_matvec(::Val{AS}, ::Val{XS}, A::AbstractMatrix{TA}, x::AbstractVector{Tx}, ::Val{RT}) where {AS, XS, TA, Tx, RT}
-    dense = (A isa StridedArray || (!RT[1] && A isa SArray)) &&
-        (x isa StridedArray || (!RT[2] && x isa SArray))
+    dense = (base_strided_storage(A) || (!RT[1] && A isa SArray)) &&
+        (base_strided_storage(x) || (!RT[2] && x isa SArray))
     floating(T) = T <: Union{AbstractFloat, Complex{<:AbstractFloat}}
     # Integer matrices with floating vectors also promote safely; preserve their
     # allocation-free path while mixed signed/unsigned complex arithmetic stays eager.

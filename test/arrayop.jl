@@ -581,6 +581,11 @@ end
     @test_throws ArgumentError r[1:2]
     @test_throws ArgumentError r2[2:3]
     @test_throws ArgumentError t[2, :]
+    @syms O[1:3, 0:3]
+    idx = SymbolicUtils.idxs_for_arrayop(SymReal)
+    shifted = SymbolicUtils.ArrayOp{SymReal}([idx[1]], O[idx[1], idx[2] - 1], +, nothing, Dict(idx[1] => 2:3, idx[2] => 1:4))
+    @test_throws ArgumentError shifted[:]
+    @test isequal(shifted[1], sum(O[2, j] for j in 0:3))
     @test isequal(r[1], A[2, 2] + A[2, 3])
     @test isequal(r2[2], A[2, 2] + A[2, 3])
     @test isequal(t[2, 1], A[2, 2] * A[2, 3] + A[2, 2] * A[2, 4])

@@ -1442,7 +1442,8 @@ codegen of indexed array expressions (see [`indexed_element_expr`](@ref)): `A[i]
 evaluates the whole of `A` and indexes it. The requested element's value and type
 match eager arithmetic (up to reduction order for products). Errors from unrequested
 elements, such as `DomainError` or `InexactError`, are not raised on the element-only
-path; use `:index_elements => false` for strict eager behaviour. Complex-matrix
+path; broadcasts with opaque or runtime callbacks are materialized to preserve their
+evaluation order. Use `:index_elements => false` for strict eager behaviour. Complex-matrix
 products whose static result is nonfinite use eager multiplication to preserve BLAS
 propagation, including when finite inputs overflow.
 """
@@ -1452,8 +1453,9 @@ const INDEX_ELEMENTS_KEY = :index_elements
     $TYPEDSIGNATURES
 
 The [`FusableParts`](@ref) of the array expression at `idx` if each element can be computed
-alone, as eager codegen computes it: what [`fusable_parts`](@ref) accepts, regardless of
-[`FUSE_BROADCASTS_KEY`](@ref), or an array divided by a scalar. `nothing` otherwise.
+alone, as eager codegen computes it: supported independent element operations, regardless
+of [`FUSE_BROADCASTS_KEY`](@ref), or an array divided by a scalar. Broadcasts with
+opaque or runtime callbacks return `nothing` and are materialized.
 """
 function element_parts(cs::CodegenState{T}, idx::Integer) where {T}
     sym = cs.ir[idx]
@@ -1461,17 +1463,24 @@ function element_parts(cs::CodegenState{T}, idx::Integer) where {T}
         # An `ArrayOp` whose term is a `broadcast` is generated as that `broadcast`, with the
         # node's arguments in the graph (see `codegen_ir!`).
         BSImpl.ArrayOp(; term) => if term isa BasicSymbolic{T} && is_elementwise_call(operation(term))::Bool
-            elementwise_call_parts(cs, idx)
+            independent_elementwise_parts(cs, idx)
         else
             nothing
         end
-        BSImpl.Term(; f) && if is_elementwise_call(f)::Bool end => elementwise_call_parts(cs, idx)
+        BSImpl.Term(; f) && if is_elementwise_call(f)::Bool end => independent_elementwise_parts(cs, idx)
         BSImpl.AddMul() => elementwise_addmul_parts(cs, sym, idx)
         BSImpl.Term(; f) && if f === (+) || f === (*) end => elementwise_addmul_parts(cs, sym, idx)
         BSImpl.Div() => elementwise_div_parts(cs, sym, idx)
         BSImpl.Term(; f) && if f === (/) end => elementwise_div_parts(cs, sym, idx)
         _ => nothing
     end
+end
+
+# Only callbacks with known independent scalar semantics may skip elements.
+function independent_elementwise_parts(cs, idx)
+    parts = elementwise_call_parts(cs, idx)
+    f = unwrap_const(cs.ir[parts.f])
+    return any(g -> f === g, (+, -, *, /, ^, sin, cos, tan, exp, log, sqrt, abs, abs2, conj, real, imag, identity)) ? parts : nothing
 end
 
 # `A / c` of an array `A` and a scalar `c` at `idx`.
@@ -1492,6 +1501,7 @@ For an `array_literal` of at most [`STATIC_ARRAY_LIMIT`](@ref) elements at `idx`
 array as an `SArray` expression. `nothing` otherwise.
 """
 function static_literal_expr(cs::CodegenState{T}, idx::Integer) where {T}
+    haskey(cs.rewrites, ALLOCATOR_REWRITES_KEY) && return nothing
     sym = cs.ir[idx]
     iscall(sym) && operation(sym) === SymbolicUtils.array_literal || return nothing
     nbors = Graphs.outneighbors(cs.ir.dependency_graph, idx)
@@ -1632,6 +1642,7 @@ The element of the lazy broadcast `bc` at the indices `I`, computed alone: the s
 function accepts_static_operand(cs, idx)
     sym = cs.ir[idx]
     has_symbolic_rewrite(cs, sym) && return false
+    haskey(cs.rewrites, ALLOCATOR_REWRITES_KEY) && return false
     sh = shape(sym)
     sh isa ShapeVecT || return false
     (
@@ -1647,6 +1658,7 @@ function accepts_static_operand(cs, idx)
         return sz isa Tuple && all(x -> x isa Int, sz) &&
             0 < length(ns) - 1 <= STATIC_ARRAY_LIMIT && length(ns) - 1 == prod(sz)
     end
+    is_elementwise_call(operation(sym)) && return true
     return accepts_static_matvec(cs, idx)
 end
 
@@ -1682,6 +1694,9 @@ function static_operand_expr(cs::CodegenState{T}, idx::Integer) where {T}
     if length(sz) == 1 && parts !== nothing
         return Expr(:call, broadcast_sarray, element_broadcast_expr(cs, idx, parts), Val(sz[1])), sz, false
     end
+    if iscall(sym) && is_elementwise_call(operation(sym)) && parts === nothing
+        return cs(sym), sz, true
+    end
     lit = @something(static_literal_expr(cs, idx), _static_matvec_expr(cs, idx), Some(nothing))
     return lit === nothing ? nothing : (lit, sz, false)
 end
@@ -1715,12 +1730,12 @@ fast_elements_enabled(cs) = get(cs.rewrites, INDEX_ELEMENTS_KEY, true)::Bool
 
 function dot_operand_expr(cs::CodegenState{T}, i::Integer) where {T}
     sym = cs.ir[i]
-    (is_materialized(cs, sym, i) || !iscall(sym)) && return cs(sym), false
+    (is_materialized(cs, sym, i) || !iscall(sym)) && return cs(sym), false, true
     operand = static_operand_expr(cs, i)
     operand === nothing && return nothing
-    ex, sz, _ = operand
+    ex, sz, runtime = operand
     length(sz::Union{Tuple{Int}, NTuple{2, Int}}) == 1 || return nothing
-    return ex, true
+    return ex, true, runtime
 end
 
 function static_dot_expr(cs::CodegenState{T}, idx::Integer) where {T}
@@ -1746,7 +1761,26 @@ function static_dot_expr(cs::CodegenState{T}, idx::Integer) where {T}
     y === nothing && return nothing
     xs = x[2] ? declare!(cs, get_misc_identifier(cs), x[1]) : x[1]
     ys = nbors[2] == nbors[1] ? xs : y[2] ? declare!(cs, get_misc_identifier(cs), y[1]) : y[1]
-    return Expr(:call, LinearAlgebra.dot, xs, ys)
+    return Expr(:call, static_dot, xs, ys, Val((x[3], y[3])))
+end
+
+# Synthetic operands represent eager arrays. Restore those types before dispatch
+# whenever either runtime operand is outside the known dense reduction family.
+@inline function static_dot(x, y, ::Val{RT}) where {RT}
+    compatible(a, runtime) = a isa StridedVector || (!runtime && a isa SArray)
+    if compatible(x, RT[1]) && compatible(y, RT[2])
+        result = @inline LinearAlgebra.dot(x, y)
+        # BLAS dot has different nonfinite propagation from scalar
+        # reduction, including finite operands whose products overflow.
+        if !((result isa AbstractFloat || (result isa Complex && real(result) isa AbstractFloat)) && !isfinite(result))
+            return result
+        end
+    end
+    return eager_static_dot(x, y, Val(RT))
+end
+
+@noinline function eager_static_dot(x, y, ::Val{RT}) where {RT}
+    return LinearAlgebra.dot(eager_matvec_operand(x, Val(RT[1])), eager_matvec_operand(y, Val(RT[2])))
 end
 
 @inline static_matvec(as::Val, xs::Val, A, x) = static_matvec(as, xs, A, x, Val((true, true)))
@@ -1766,7 +1800,10 @@ end
     )
     (size(A) == AS && size(x) == XS) || return eager_matvec_operand(A, Val(RT[1])) * eager_matvec_operand(x, Val(RT[2]))
     dense || return eager_matvec_operand(A, Val(RT[1])) * eager_matvec_operand(x, Val(RT[2]))
-    ok || return Array(A) * Array(x)
+    all(ax -> ax isa Base.OneTo || first(ax) == 1, axes(A)) &&
+        all(ax -> ax isa Base.OneTo || first(ax) == 1, axes(x)) ||
+        return eager_matvec_operand(A, Val(RT[1])) * eager_matvec_operand(x, Val(RT[2]))
+    ok || return eager_matvec_operand(A, Val(RT[1])) * eager_matvec_operand(x, Val(RT[2]))
     # Promote component precision to avoid the mixed-type allocations observed in
     # full-suite codegen tests. Preserve real operands: converting them to complex
     # introduces extra zero multiplications that change Inf/NaN propagation.
@@ -1779,9 +1816,32 @@ end
     complex_x = Tx <: Complex || (TA <: Union{ComplexF32, ComplexF64} && Tx <: Real)
     Sx = SArray{Tuple{XS...}, complex_x ? Complex{R} : R}(x)
     y = SA * Sx
+    if TA <: Real && Tx <: Complex && !all(isfinite, y)
+        risky = any(v -> !isfinite(v), A) || any(1:AS[2]) do j
+            any(1:AS[1]) do i
+                isfinite(A[i, j]) && isfinite(x[j]) && !isfinite(A[i, j] * x[j])
+            end
+        end
+        risky && return eager_matvec_operand(A, Val(RT[1])) * eager_matvec_operand(x, Val(RT[2]))
+    end
+    # StaticArrays may fuse multiply-adds. For real matrices and complex
+    # vectors the eager column accumulation rounds each product first.
+    generic_real_complex = TA <: Real && Tx <: Complex &&
+        !(TA in (Float32, Float64) && real(Tx) === TA &&
+            (!(A isa StridedArray) || stride(A, 1) == 1))
+    if generic_real_complex && !all(isfinite, y)
+        y = SArray{Tuple{AS[1]}}(ntuple(Val(AS[1])) do i
+            firstterm = A[i, 1] * x[1]
+            v = zero(firstterm + firstterm)
+            for j in 1:AS[2]
+                v = v + A[i, j] * x[j]
+            end
+            v
+        end)
+    end
     # BLAS can propagate nonfinite components differently from scalar arithmetic,
     # including when finite inputs overflow. Check the result rather than inputs.
-    if TA <: Complex && !all(isfinite, y)
+    if (TA <: Complex || (TA <: Real && Tx <: Real)) && !all(isfinite, y)
         return eager_matvec_operand(A, Val(RT[1])) * eager_matvec_operand(x, Val(RT[2]))
     end
     return map(v -> v + zero(v), y)
@@ -1822,7 +1882,8 @@ For `A[I...]` with arguments at `args_idxs`, one integer index per dimension and
 materialized, the expression of that element alone, or `nothing` to index `A` as usual. An
 elementwise `A` (see [`element_parts`](@ref)) gives the requested element's eager value
 and type; errors from unrequested elements (`DomainError`, `InexactError`, etc.) are
-not raised. Use `:index_elements => false` for strict eager behaviour. A small
+not raised. Opaque or runtime broadcast callbacks are materialized to preserve
+evaluation order. Use `:index_elements => false` for strict eager behaviour. A small
 `array_literal` or matrix-vector product can use an `SArray`. Reduction order differs
 from eager (possibly BLAS) array arithmetic for any float type; results agree to rounding
 on the scale of the summands, and cancellation can make the relative difference of the

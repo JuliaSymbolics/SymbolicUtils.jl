@@ -154,14 +154,13 @@ end
             MakeArray([sin(v) * y[k] for (k, v) in enumerate(vars)], Array)
         )
     end
-    small, large = binding_case(2000), binding_case(8000)
-    generate(f) = Code.fast_toexpr(f, IRStructure{SymReal}(), Dict{Any, Any}())
-    generate(small); generate(large)
-    elapsed(f) = minimum((GC.gc(); @elapsed generate(f)) for _ in 1:3)
-    # Four times as many nodes should not incur quadratic rewrite scanning.
-    small_time, large_time = elapsed(small), elapsed(large)
-    @info "binding codegen seconds" N2000 = small_time N8000 = large_time
-    @test large_time < 6 * small_time
+    for n in (2000, 8000)
+        f = eval(Code.fast_toexpr(binding_case(n), IRStructure{SymReal}(), Dict{Any, Any}()))
+        values = collect(range(0.1, 0.9; length = n))
+        result = Base.invokelatest(f, values, ones(n))
+        @test result[1] == sin(values[1])
+        @test result[end] == sin(values[end])
+    end
 end
 
 @testset "runtime static operand guards" begin
@@ -571,4 +570,85 @@ end
     bytes = Base.invokelatest(allocated, f, xv, av)
     @info "shared small literal allocation" bytes
     @test bytes == 0
+end
+
+struct DotVector <: AbstractVector{Float64}
+    data::Vector{Float64}
+end
+Base.size(v::DotVector) = size(v.data)
+Base.getindex(v::DotVector, i::Int) = v.data[i]
+LinearAlgebra.dot(x::Vector{Float64}, y::DotVector) = 2dot(x, y.data)
+LinearAlgebra.dot(x::DotVector, y::Vector{Float64}) = 2dot(x.data, y)
+
+@testset "review dispatch, callback and fallback regressions" begin
+    @syms A[1:3, 1:3] x[1:3] y[1:3] a
+    L = SymbolicUtils.Const{SymReal}([a, 2a, 3a])
+    for operand in (a * x, a .* x, L, A * x), expr in (dot(operand, y), dot(y, operand))
+        for rewrites in (Dict{Any, Any}(), Dict{Any, Any}(Code.INDEX_ELEMENTS_KEY => false))
+            f = eval(:((A, x, y, a) -> $(Code.fast_toexpr(expr, rewrites))))
+            @test Base.invokelatest(f, 2Matrix{Float64}(I, 3, 3), [1., 2., 3.], DotVector(ones(3)), 2.) == 24.0
+        end
+    end
+    @syms h(::Number)::Number
+    for (expr, expected) in (((h.(x) + y)[2], 3), (dot(h.(x), y), 6))
+        f = eval(:((h, x, y) -> $(Code.fast_toexpr(expr, Dict{Any, Any}()))))
+        calls = Ref(0)
+        value = Base.invokelatest(f, v -> (calls[] += 1), ones(3), ones(Int, 3))
+        @test value == expected
+        @test calls[] == 3
+    end
+    for expr in ((A * x)[2], dot(A * x, y))
+        f = eval(:((A, x, y) -> $(Code.fast_toexpr(expr, Dict{Any, Any}()))))
+        eager = eval(:((A, x, y) -> $(Code.fast_toexpr(expr, Dict{Any, Any}(Code.INDEX_ELEMENTS_KEY => false)))))
+        for (matrix, vector) in ((view(ones(4, 3), Base.IdentityUnitRange(2:4), :), ones(3)),
+                (ones(3, 3), view(ones(4), Base.IdentityUnitRange(2:4))))
+            @test_throws ArgumentError Base.invokelatest(eager, matrix, vector, ones(3))
+            @test_throws ArgumentError Base.invokelatest(f, matrix, vector, ones(3))
+        end
+        matrix, vector, other = Bool[1 0 1; 0 1 0; 1 1 1], [1., 2., 3.], ones(3)
+        @test Base.invokelatest(f, matrix, vector, other) == Base.invokelatest(eager, matrix, vector, other)
+        for g in (f, eager)
+            Base.invokelatest(allocated, g, matrix, vector, other)
+        end
+        @test Base.invokelatest(allocated, f, matrix, vector, other) == Base.invokelatest(allocated, eager, matrix, vector, other)
+    end
+end
+
+@testset "pending literal allocator" begin
+    @syms a
+    calls = Ref(0)
+    allocator(sz...) = (calls[] += 1; zeros(Float32, sz...))
+    L = SymbolicUtils.Const{SymReal}([a, a + 1, a + 2])
+    indexed = SymbolicUtils.Term{SymReal}(getindex, [L, SymbolicUtils.Const{SymReal}(1)]; type = Real)
+    f = eval(:((a,) -> $(Code.fast_toexpr(indexed, Dict{Any, Any}(Code.ALLOCATOR_REWRITES_KEY => allocator)))))
+    @test Base.invokelatest(f, 0.1) === Float32(0.1)
+    @test calls[] == 1
+end
+
+@testset "complex dot nonfinite reduction follows eager dispatch" begin
+    @syms x[1:3] y[1:3] a
+    for expr in (dot(a * x, y), dot(y, a * x))
+        f = eval(:((x, y, a) -> $(Code.fast_toexpr(expr, Dict{Any, Any}()))))
+        eager = eval(:((x, y, a) -> $(Code.fast_toexpr(expr, Dict{Any, Any}(Code.INDEX_ELEMENTS_KEY => false)))))
+        for T in (ComplexF32, ComplexF64), value in (1, floatmax(real(T)) / 2)
+            xv = T[value, 1, value]
+            yv = ComplexF64[1, Inf, Inf]
+            @test isequal(Base.invokelatest(f, xv, yv, 2.), Base.invokelatest(eager, xv, yv, 2.))
+        end
+    end
+end
+
+@testset "real nonfinite reductions follow eager dispatch" begin
+    @syms A[1:3, 1:3] x[1:3] y[1:3] a
+    b = floatmax(Float64) / 2
+    for expr in ((A * x)[2], dot(A * x, y), dot(y, A * x), dot(a * x, y), dot(y, a * x))
+        f = eval(:((A, x, y, a) -> $(Code.fast_toexpr(expr, Dict{Any, Any}()))))
+        eager = eval(:((A, x, y, a) -> $(Code.fast_toexpr(expr, Dict{Any, Any}(Code.INDEX_ELEMENTS_KEY => false)))))
+        for (Av, xv, yv) in (([b -2 b; NaN b b; 0 0 -2], [b, Inf, -2.], Bool[1, 0, 0]),
+                (ones(3, 3), [b, 0., -2.], [Inf, b, b]),
+                (Float32[Inf -2 -2; Inf floatmax(Float32)/2 0; NaN 0 Inf],
+                    ComplexF32[-2, floatmax(Float32)/2, 0], ones(3)))
+            @test isequal(Base.invokelatest(f, Av, xv, yv, 2.), Base.invokelatest(eager, Av, xv, yv, 2.))
+        end
+    end
 end

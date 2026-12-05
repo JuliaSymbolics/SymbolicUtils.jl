@@ -355,13 +355,14 @@ function (r::Rule)(term)
             return result
         end
         result = r.matcher(success, (term,), EMPTY_IMMUTABLE_DICT)
+        result isa DeferredRHSRejection && (result = nothing)
         if result === nothing && retry_mode[] == 1 && !_comm_bt_over_budget()
             retry_mode[] = 2
-            seen = Set{Any}(ac_bindings_key(b) for b in rejected[])
+            seen = Set{Any}(ac_bindings_key(b, replay_value_key) for b in rejected[])
             return r.matcher((term,), EMPTY_IMMUTABLE_DICT) do bindings, n
                 n == 1 || return nothing
                 candidates[] += 1
-                key = ac_bindings_key(bindings)
+                key = ac_bindings_key(bindings, replay_value_key)
                 key in seen && return nothing
                 push!(seen, key)
                 return rhs(assoc(bindings, :MATCH, term))

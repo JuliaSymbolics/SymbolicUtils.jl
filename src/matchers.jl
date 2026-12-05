@@ -20,17 +20,26 @@ end
 
 # Fingerprint of a bindings dict so identical AC local matches share one
 # continuation attempt (same slot/segment values, including segment order).
-function ac_bindings_key(binds::ImmutableDict{Symbol, Any})
+function ac_bindings_key(binds::ImmutableDict{Symbol, Any}, value_key = canonicalize_ac_bind)
     ks = Symbol[]
     vs = Any[]
     for (k, v) in binds
         k === :____ && continue
         push!(ks, k)
-        push!(vs, canonicalize_ac_bind(v))
+        push!(vs, value_key(v))
     end
     p = sortperm(ks)
     return (ntuple(i -> ks[p[i]], length(ks)), ntuple(i -> vs[p[i]], length(vs)))
 end
+
+function typed_value_key(value)
+    unwrapped = unwrap_const(value)
+    return (typeof(value), typeof(unwrapped), unwrapped)
+end
+
+replay_value_key(value) = typed_value_key(value)
+replay_value_key(values::Union{AbstractVector, Tuple}) =
+    (typeof(values), map(typed_value_key, Tuple(values)))
 
 @inline function _comm_bt_tick!()
     COMM_BT_USED[][] += 1
@@ -40,6 +49,8 @@ end
 @inline function _comm_bt_over_budget()
     COMM_BT_USED[][] > COMM_BACKTRACK_BUDGET[]
 end
+
+struct DeferredRHSRejection end
 
 # Structural failures commit to a term's first local match. RHS rejections defer
 # further local matches to a budgeted retry pass, after the first-match pass has
@@ -55,7 +66,7 @@ function guard_continuation(success, token)
         retry_mode = RULE_RETRY_MODE[]
         if retry_mode[] != 2
             retry_mode[] = 1
-            return token
+            return DeferredRHSRejection()
         end
         _comm_bt_tick!()
         return nothing
@@ -207,9 +218,14 @@ function term_matcher_constructor(term, acSets)
 
             token = needs_guard ? Ref{Nothing}(nothing) : nothing
             k = guard_continuation(success, token)
-            result = loop(data, bindings, matchers, k)
+            matched_directly = false
+            function direct_continuation(b, n)
+                matched_directly = true
+                return k(b, n)
+            end
+            result = loop(data, bindings, matchers, direct_continuation)
             result === token && return nothing
-            result !== nothing && return result
+            matched_directly && return result
 
             frankestein = nothing
             if (operation(data) === ^) && iscall(arguments(data)[1]) && (operation(arguments(data)[1]) === /) && _isone(arguments(arguments(data)[1])[1])
@@ -307,6 +323,7 @@ function term_matcher_constructor(term, acSets)
                         result = loop(candidate, bindings, matchers, ac_next)
                     end
                     result === token && return nothing
+                    backtrack && result isa DeferredRHSRejection && continue
                     result !== nothing && return result
                 end
             # if data does not subtype to number, it might not be commutative

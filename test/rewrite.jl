@@ -241,6 +241,12 @@ end
             ~z where {accept(~z)}
         @test isequal(rule(expr), target)
         @test calls[] <= 6
+
+        calls[] = 0
+        wrapped = @rule sin((~x1 * ~x2 * ~x3 * ~x4 * ~x5) + (~y1 * ~y2 * ~y3 * ~y4 * ~y5) + ~z) =>
+            ~z where {accept(~z)}
+        @test isequal(wrapped(sin(expr)), target)
+        @test calls[] <= 6
     end
 end
 
@@ -250,6 +256,24 @@ end
     rule = @rule sin(~x) + ~~rest => ~x where {accept(~x)}
     @test rule(sin(a) + b) === nothing
     @test calls[] == 1
+end
+
+@testset "AC replay preserves typed bindings" begin
+    input = sin(term(+, 1, 1.0, a; type = Real))
+    isnum(x) = x isa Number
+    calls = Tuple{DataType, DataType}[]
+    function accept(x, y)
+        push!(calls, (typeof(x), typeof(y)))
+        return x isa Float64 && y isa Int
+    end
+    rule = @rule sin((~x::isnum) + (~y::isnum) + ~~rest) => (~x, ~y) where {accept(~x, ~y)}
+    @test rule(input) === (1.0, 1)
+    @test calls == [(Int, Float64), (Float64, Int)]
+
+    empty!(calls)
+    segment = @rule sin(a + ~~rest) => Tuple(unwrap_const.(~~rest)) where {accept(unwrap_const.(~~rest)...)}
+    @test segment(sin(term(+, a, 1, 1.0; type = Real))) === (1.0, 1)
+    @test calls == [(Int, Float64), (Float64, Int)]
 end
 
 @testset "RHS candidate counter is scoped per Rule call" begin
@@ -390,6 +414,13 @@ end
     r3 = @rule (~x + (~y)^(~m)) => ~m===2 ? (~) : ~x
     @test isa(r3(a + b^2), Base.ImmutableDict)
     @test r3(a + b^3)===a
+end
+
+@testset "Direct power binding stays explicit after RHS rejection" begin
+    rule = @rule (~x)^(~n) => (~x, ~n) where {~n < 0}
+    explicit = term(^, term(/, 1, a; type = Real), 2; type = Real)
+    @test rule(explicit) === nothing
+    @test rule(1 / a^2) === (a, -2)
 end
 
 @testset "special power matches" begin

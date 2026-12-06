@@ -5,7 +5,7 @@ using Test
 # ── helpers ────────────────────────────────────────────────────────────────────
 
 # Build a graph from a list of (src, dst) pairs and return it.
-function make_graph(n::Int, edges::Pair{Int,Int}...)
+function make_graph(n::Int, edges::Pair{Int, Int}...)
     g = OrderedDiGraph{Int}(n)
     for (s, d) in edges
         add_edge!(g, s, d)
@@ -68,7 +68,7 @@ end
     end
 
     @testset "copy constructor" begin
-        g = make_graph(3, 1=>2, 1=>3, 2=>3)
+        g = make_graph(3, 1 => 2, 1 => 3, 2 => 3)
         h = OrderedDiGraph(g)
         @test g == h
         # Mutating the copy does not affect the original
@@ -78,7 +78,7 @@ end
     end
 
     @testset "type-converting copy constructor" begin
-        g = make_graph(3, 1=>2, 2=>3)
+        g = make_graph(3, 1 => 2, 2 => 3)
         h = OrderedDiGraph{Int32}(g)
         @test eltype(h) == Int32
         @test nv(h) == 3 && ne(h) == 2
@@ -102,7 +102,7 @@ end
         g = zero(OrderedDiGraph{Int})
         @test nv(g) == 0 && ne(g) == 0
 
-        g2 = make_graph(3, 1=>2)
+        g2 = make_graph(3, 1 => 2)
         @test zero(g2) == zero(OrderedDiGraph{Int})
     end
 end
@@ -110,7 +110,7 @@ end
 # ── Graphs.jl interface ────────────────────────────────────────────────────────
 
 @testset "Graphs.jl interface" begin
-    g = make_graph(4, 1=>2, 1=>3, 2=>4, 3=>4)
+    g = make_graph(4, 1 => 2, 1 => 3, 2 => 4, 3 => 4)
 
     @testset "basic queries" begin
         @test nv(g) == 4
@@ -144,7 +144,7 @@ end
     @testset "outneighbors / inneighbors types" begin
         # both always return AdjView{T}
         @test outneighbors(g, 1) isa AdjView{Int}
-        @test inneighbors(g, 4)  isa AdjView{Int}
+        @test inneighbors(g, 4) isa AdjView{Int}
     end
 
     @testset "indegree / outdegree" begin
@@ -332,10 +332,10 @@ end
 @testset "add_edge!" begin
     @testset "returns true on success, false for out-of-range vertices" begin
         g = OrderedDiGraph{Int}(3)
-        @test add_edge!(g, 1, 2)           == true
-        @test add_edge!(g, 1, 2)           == true   # multi-edge allowed
-        @test add_edge!(g, 0, 1)           == false  # src out of range
-        @test add_edge!(g, 1, 4)           == false  # dst out of range
+        @test add_edge!(g, 1, 2) == true
+        @test add_edge!(g, 1, 2) == true   # multi-edge allowed
+        @test add_edge!(g, 0, 1) == false  # src out of range
+        @test add_edge!(g, 1, 4) == false  # dst out of range
         @test ne(g) == 2
     end
 
@@ -390,7 +390,7 @@ end
     end
 
     @testset "has_edge returns true with multi-edges" begin
-        g = make_graph(2, 1=>2)
+        g = make_graph(2, 1 => 2)
         add_edge!(g, 1, 2)
         @test has_edge(g, 1, 2)
         @test ne(g) == 2
@@ -444,21 +444,21 @@ end
 
 @testset "rem_outedges!" begin
     @testset "returns true on success, false for invalid vertex" begin
-        g = make_graph(3, 1=>2, 1=>3)
+        g = make_graph(3, 1 => 2, 1 => 3)
         @test rem_outedges!(g, 1) == true
         @test rem_outedges!(g, 0) == false
         @test rem_outedges!(g, 4) == false
     end
 
     @testset "empty vertex: returns true without changing ne" begin
-        g = make_graph(3, 2=>3)
+        g = make_graph(3, 2 => 3)
         @test rem_outedges!(g, 1) == true
         @test ne(g) == 1
         @test isempty(outneighbors(g, 1))
     end
 
     @testset "NTuple backing: 1 out-edge" begin
-        g = make_graph(2, 1=>2)
+        g = make_graph(2, 1 => 2)
         @test rem_outedges!(g, 1) == true
         @test ne(g) == 0
         @test isempty(outneighbors(g, 1))
@@ -466,7 +466,7 @@ end
     end
 
     @testset "NTuple backing: 2 out-edges" begin
-        g = make_graph(3, 1=>2, 1=>3)
+        g = make_graph(3, 1 => 2, 1 => 3)
         @test rem_outedges!(g, 1) == true
         @test ne(g) == 0
         @test isempty(outneighbors(g, 1))
@@ -475,7 +475,7 @@ end
     end
 
     @testset "Vector backing: 3+ out-edges" begin
-        g = make_graph(5, 1=>2, 1=>3, 1=>4, 1=>5)
+        g = make_graph(5, 1 => 2, 1 => 3, 1 => 4, 1 => 5)
         @test rem_outedges!(g, 1) == true
         @test ne(g) == 0
         @test isempty(outneighbors(g, 1))
@@ -486,7 +486,7 @@ end
 
     @testset "destination with Set-backed badjlist" begin
         # vertex 5 acquires 4 in-edges, so its badjlist transitions to Set
-        g = make_graph(5, 1=>5, 2=>5, 3=>5, 4=>5)
+        g = make_graph(5, 1 => 5, 2 => 5, 3 => 5, 4 => 5)
         @test g.badjlist[5] isa Set{Int}
         @test rem_outedges!(g, 1) == true
         @test ne(g) == 3
@@ -497,7 +497,7 @@ end
     end
 
     @testset "unrelated edges are unaffected" begin
-        g = make_graph(4, 1=>2, 1=>3, 4=>2)
+        g = make_graph(4, 1 => 2, 1 => 3, 4 => 2)
         rem_outedges!(g, 1)
         @test ne(g) == 1
         @test has_edge(g, 4, 2)
@@ -505,7 +505,7 @@ end
     end
 
     @testset "internal consistency after rem_outedges!" begin
-        g = make_graph(5, 1=>2, 1=>3, 1=>4, 2=>3, 3=>5)
+        g = make_graph(5, 1 => 2, 1 => 3, 1 => 4, 2 => 3, 3 => 5)
         rem_outedges!(g, 1)
         for v in vertices(g)
             for u in outneighbors(g, v)
@@ -515,24 +515,24 @@ end
                 @test v in outneighbors(g, u)
             end
         end
-        @test ne(g) == sum(outdegree(g, v) for v in vertices(g); init=0)
+        @test ne(g) == sum(outdegree(g, v) for v in vertices(g); init = 0)
     end
 end
 
 # ── rem_vertex! / rem_vertices! ───────────────────────────────────────────────
 
 @testset "rem_vertex! and rem_vertices! are unsupported" begin
-    g = make_graph(3, 1=>2, 2=>3)
+    g = make_graph(3, 1 => 2, 2 => 3)
     @test_throws ErrorException rem_vertex!(g, 1)
     @test_throws ErrorException rem_vertex!(g, 3)
     @test_throws ErrorException rem_vertices!(g, [1, 2])
-    @test_throws ErrorException rem_vertices!(g, Int[]; keep_order=true)
+    @test_throws ErrorException rem_vertices!(g, Int[]; keep_order = true)
 end
 
 # ── edges iterator ─────────────────────────────────────────────────────────────
 
 @testset "edges iterator" begin
-    g = make_graph(3, 1=>3, 1=>2, 2=>3)
+    g = make_graph(3, 1 => 3, 1 => 2, 2 => 3)
 
     @testset "length" begin
         @test length(edges(g)) == ne(g)
@@ -569,7 +569,7 @@ end
 
     @testset "iteration order follows fadjlist" begin
         # Edges from vertex 1 should appear in insertion order
-        g2 = make_graph(4, 1=>4, 1=>2, 1=>3, 2=>4)
+        g2 = make_graph(4, 1 => 4, 1 => 2, 1 => 3, 2 => 4)
         collected = collect(edges(g2))
         from1 = [e for e in collected if src(e) == 1]
         @test dst.(from1) == [4, 2, 3]
@@ -579,7 +579,7 @@ end
 # ── copy and equality ──────────────────────────────────────────────────────────
 
 @testset "copy and ==" begin
-    g = make_graph(3, 1=>2, 2=>3)
+    g = make_graph(3, 1 => 2, 2 => 3)
 
     @testset "copy is equal to original" begin
         h = copy(g)
@@ -602,14 +602,14 @@ end
     end
 
     @testset "inequality on different structure" begin
-        g1 = make_graph(3, 1=>2)
-        g2 = make_graph(3, 2=>1)
+        g1 = make_graph(3, 1 => 2)
+        g2 = make_graph(3, 2 => 1)
         @test g1 != g2
     end
 
     @testset "inequality on different vertex count" begin
-        g1 = make_graph(3, 1=>2)
-        g2 = make_graph(4, 1=>2)
+        g1 = make_graph(3, 1 => 2)
+        g2 = make_graph(4, 1 => 2)
         @test g1 != g2
     end
 end
@@ -618,7 +618,7 @@ end
 
 @testset "Graphs.jl algorithm compatibility" begin
     @testset "topological_sort_by_dfs on DAG" begin
-        g = make_graph(4, 1=>2, 1=>3, 2=>4, 3=>4)
+        g = make_graph(4, 1 => 2, 1 => 3, 2 => 4, 3 => 4)
         topo = topological_sort_by_dfs(g)
         # In a valid topological order every src comes before its dst
         pos = Dict(v => i for (i, v) in enumerate(topo))
@@ -628,13 +628,13 @@ end
     end
 
     @testset "topological_sort on linear chain" begin
-        g = make_graph(5, 1=>2, 2=>3, 3=>4, 4=>5)
+        g = make_graph(5, 1 => 2, 2 => 3, 3 => 4, 4 => 5)
         topo = topological_sort_by_dfs(g)
         @test topo == [1, 2, 3, 4, 5]
     end
 
     @testset "indegree / outdegree" begin
-        g = make_graph(4, 1=>2, 1=>3, 2=>4, 3=>4)
+        g = make_graph(4, 1 => 2, 1 => 3, 2 => 4, 3 => 4)
         @test indegree(g, 1) == 0
         @test outdegree(g, 1) == 2
         @test indegree(g, 4) == 2
@@ -642,7 +642,7 @@ end
     end
 
     @testset "neighbors / all_neighbors" begin
-        g = make_graph(3, 1=>2, 3=>1)
+        g = make_graph(3, 1 => 2, 3 => 1)
         @test Set(all_neighbors(g, 1)) == Set([2, 3])
     end
 end
@@ -650,7 +650,7 @@ end
 # ── show ───────────────────────────────────────────────────────────────────────
 
 @testset "show" begin
-    g = make_graph(3, 1=>2, 2=>3)
+    g = make_graph(3, 1 => 2, 2 => 3)
     s = sprint(show, g)
     @test occursin("directed ordered", s)
     @test occursin("3", s)   # nv
@@ -663,7 +663,7 @@ end
     g32 = OrderedDiGraph{Int32}(3)
     add_edge!(g32, 1, 2); add_edge!(g32, 1, 3)
     @test collect(outneighbors(g32, 1)) == Int32[2, 3]
-    @test inneighbors(g32, 2)  isa AdjView{Int32}
+    @test inneighbors(g32, 2) isa AdjView{Int32}
     @test has_edge(g32, 1, 2)
 
     g8 = OrderedDiGraph{UInt8}(4)
@@ -685,11 +685,11 @@ end
             end
         end
         # ne matches sum of out-degrees
-        @test ne(g) == sum(outdegree(g, v) for v in vertices(g); init=0)
+        @test ne(g) == sum(outdegree(g, v) for v in vertices(g); init = 0)
     end
 
     @testset "after insertions" begin
-        g = make_graph(5, 1=>2, 1=>3, 2=>4, 3=>4, 4=>5, 2=>5)
+        g = make_graph(5, 1 => 2, 1 => 3, 2 => 4, 3 => 4, 4 => 5, 2 => 5)
         check_consistent(g)
     end
 
@@ -706,14 +706,14 @@ end
     # ── AdjView primitives ────────────────────────────────────────────────────
     ntup0 = AdjView{Int}((0, 0))
     ntup2 = AdjView{Int}((3, 7))
-    vec3  = AdjView{Int}([4, 5, 6])
-    set3  = AdjView{Int}(Set([4, 5, 6]))
+    vec3 = AdjView{Int}([4, 5, 6])
+    set3 = AdjView{Int}(Set([4, 5, 6]))
 
     # length → Int
     @test @inferred(length(ntup0)) === 0
     @test @inferred(length(ntup2)) === 2
-    @test @inferred(length(vec3))  === 3
-    @test @inferred(length(set3))  === 3
+    @test @inferred(length(vec3)) === 3
+    @test @inferred(length(set3)) === 3
 
     # in → Bool
     @test  @inferred(3 in ntup2)
@@ -725,7 +725,7 @@ end
     # getindex → T (ordered backing only)
     @test @inferred(ntup2[1]) === 3
     @test @inferred(ntup2[2]) === 7
-    @test @inferred(vec3[2])  === 5
+    @test @inferred(vec3[2]) === 5
 
     # ── AdjView loop helpers ──────────────────────────────────────────────────
     # outneighbors / inneighbors return the single concrete type AdjView{T}.
@@ -736,17 +736,17 @@ end
     add_edge!(g, 2, 1); add_edge!(g, 3, 1); add_edge!(g, 5, 1)  # Set in-adj for v=1
 
     @test @inferred(_sum_outneighbors(g, 1)) == 7        # 3 + 4
-    @test @inferred(_sum_inneighbors(g, 1))  == 10       # 2 + 3 + 5
+    @test @inferred(_sum_inneighbors(g, 1)) == 10       # 2 + 3 + 5
     @test @inferred(_has_any_outneighbor(g, 1, 3))
 
-    g2 = make_graph(4, 1=>2, 1=>3, 1=>4)                # Vector out-adj for v=1
+    g2 = make_graph(4, 1 => 2, 1 => 3, 1 => 4)                # Vector out-adj for v=1
     @test @inferred(_sum_outneighbors(g2, 1)) == 9       # 2 + 3 + 4
 
     # ── Graphs.jl API: basic queries ──────────────────────────────────────────
-    @test @inferred(nv(g))           === 5
-    @test @inferred(ne(g))           === 5
-    @test @inferred(vertices(g))     === Base.OneTo(5)
-    @test @inferred(is_directed(g))  === true
+    @test @inferred(nv(g)) === 5
+    @test @inferred(ne(g)) === 5
+    @test @inferred(vertices(g)) === Base.OneTo(5)
+    @test @inferred(is_directed(g)) === true
     @test @inferred(is_directed(OrderedDiGraph{Int})) === true
     @test @inferred(has_vertex(g, 1)) === true
     @test @inferred(has_vertex(g, 6)) === false
@@ -755,22 +755,22 @@ end
 
     # outneighbors / inneighbors return the single concrete type AdjView{T}
     @test @inferred(outneighbors(g, 1)) isa AdjView{Int}
-    @test @inferred(inneighbors(g, 1))  isa AdjView{Int}
+    @test @inferred(inneighbors(g, 1)) isa AdjView{Int}
 
     # ── Graphs.jl API: edges iterator ─────────────────────────────────────────
-    @test @inferred(edges(g))          isa OrderedDiGraphEdgeIter{Int}
-    @test @inferred(length(edges(g)))  === 5
+    @test @inferred(edges(g)) isa OrderedDiGraphEdgeIter{Int}
+    @test @inferred(length(edges(g))) === 5
     @test @inferred(Graphs.Edge(1, 3) in edges(g)) === true
 
     # ── Graphs.jl API: mutation ───────────────────────────────────────────────
     gm = OrderedDiGraph{Int}(4)
     add_edge!(gm, 1, 2)
-    @test @inferred(add_vertex!(gm))        === true
-    @test @inferred(add_edge!(gm, 2, 3))    === true
-    @test @inferred(rem_outedges!(gm, 1))   === true
+    @test @inferred(add_vertex!(gm)) === true
+    @test @inferred(add_edge!(gm, 2, 3)) === true
+    @test @inferred(rem_outedges!(gm, 1)) === true
 
     # ── copy / zero / == ──────────────────────────────────────────────────────
-    @test @inferred(copy(g))                   isa OrderedDiGraph{Int}
+    @test @inferred(copy(g)) isa OrderedDiGraph{Int}
     @test @inferred(zero(OrderedDiGraph{Int})) isa OrderedDiGraph{Int}
     h = copy(g)
     @test @inferred(g == h) === true

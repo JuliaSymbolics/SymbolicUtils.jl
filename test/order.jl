@@ -17,9 +17,9 @@ function istotal(x, y)
     end
 end
 
-@test istotal(a,a)
-@test istotal(a,b)
-@test istotal(2,a)
+@test istotal(a, a)
+@test istotal(a, b)
+@test istotal(2, a)
 @test 2 <ₑ Const{SymReal}(2)
 @test Const{SymReal}(2) <ₑ Const{SymReal}(3)
 @test Const{SymReal}(2) <ₑ a
@@ -28,11 +28,11 @@ end
 @test a <ₑ b
 @test istotal(a, 2a)
 @test a <ₑ 2a
-@test istotal(b*a, a)
-@test istotal(a, b*a)
-@test !(b*a <ₑ b+a)
-@test Term{SymReal}(^, [1,-1]) <ₑ a
-@test istotal(a, Term{SymReal}(^, [1,-1]))
+@test istotal(b * a, a)
+@test istotal(a, b * a)
+@test !(b * a <ₑ b + a)
+@test Term{SymReal}(^, [1, -1]) <ₑ a
+@test istotal(a, Term{SymReal}(^, [1, -1]))
 
 @testset "operator order" begin
     fs = (*, -, +)
@@ -49,9 +49,9 @@ end
         @test !(f(2, b) <ₑ f(1, b))
         @test istotal(f(1, b), f(2, b))
         @test istotal(f(2, b), f(1, b))
-        @test b <ₑ f(2,b) && !(f(2,b) <ₑ b)
+        @test b <ₑ f(2, b) && !(f(2, b) <ₑ b)
 
-        for j in i+1:length(fs)
+        for j in (i + 1):length(fs)
             g = fs[j]
             @test istotal(f(a, b), g(a, b))
         end
@@ -85,10 +85,10 @@ end
 @testset "transitivity" begin
     # issue #160
     @syms σ x y z
-    expr = σ*sin(x + -1y)*(sin(z)^2)*(-1x + y)
+    expr = σ * sin(x + -1y) * (sin(z)^2) * (-1x + y)
     # Note that arguments(expr) no more uses <ₑ
-    args = sort(arguments(expr), lt=<ₑ)
-    @test all(((a, b), )->a <ₑ b,  combinations(args, 2))
+    args = sort(arguments(expr), lt = <ₑ)
+    @test all(((a, b),) -> a <ₑ b, combinations(args, 2))
 end
 
 @testset "ordering of array-valued constants" begin

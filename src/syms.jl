@@ -328,7 +328,7 @@ function shape_from_type(type::Union{Expr, Symbol}, default)
 end
 
 function shape_from_type(t::Type, default)
-    if t <: AbstractArray
+    return if t <: AbstractArray
         if hasmethod(ndims, Tuple{t})
             Unknown(ndims(t))
         else
@@ -364,10 +364,10 @@ end
 end
 
 @inline function Base.getindex(::Type{BS}, xs...)
-    BasicSymbolic{vartype_from_literal(xs...)}[xs...]
+    return BasicSymbolic{vartype_from_literal(xs...)}[xs...]
 end
 @inline function Base.getindex(::Type{BS{T}}, xs...) where {T}
-    BasicSymbolic{T}[xs...]
+    return BasicSymbolic{T}[xs...]
 end
 @inline function Base.typed_vcat(::Type{BS}, xs...)
     return _typed_cat(Base.typed_vcat, BS, xs...)
@@ -433,14 +433,14 @@ end
     _typed_cat(Base.typed_hvcat, BS{T}, dims, xs...)
 
 @inline function Base.typed_hvncat(::Type{BS}, dims::Base.Dims, rf::Bool, xs...)
-    Base.typed_hvncat(BasicSymbolic{vartype_from_literal(xs...)}, dims, rf, xs...)
+    return Base.typed_hvncat(BasicSymbolic{vartype_from_literal(xs...)}, dims, rf, xs...)
 end
 @inline function Base.typed_hvncat(::Type{BS{T}}, dims::Base.Dims, rf::Bool, xs...) where {T}
-    Base.typed_hvncat(BasicSymbolic{T}, dims, rf, xs...)
+    return Base.typed_hvncat(BasicSymbolic{T}, dims, rf, xs...)
 end
 @inline function Base.typed_hvncat(::Type{BS}, dim::Int, xs...)
-    Base.typed_hvncat(BasicSymbolic{vartype_from_literal(xs...)}, dim, xs...)
+    return Base.typed_hvncat(BasicSymbolic{vartype_from_literal(xs...)}, dim, xs...)
 end
 @inline function Base.typed_hvncat(::Type{BS{T}}, dim::Int, xs...) where {T}
-    Base.typed_hvncat(BasicSymbolic{T}, dim, xs...)
+    return Base.typed_hvncat(BasicSymbolic{T}, dim, xs...)
 end

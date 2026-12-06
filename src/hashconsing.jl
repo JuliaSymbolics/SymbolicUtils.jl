@@ -129,7 +129,7 @@ function isequal_addmuldict(d1::ACDict{T}, d2::ACDict{T}, full::Bool) where {T}
             # it reaches a BasicSymbolic. Identical keys skip the call entirely,
             # so the restore happens only for non-interned keys.
             ok = isequal_somescalar(v, v2) && typeof(v) === typeof(v2) &&
-                 (k === k2 || @manually_scope(COMPARE_FULL => full, isequal_bsimpl(k, k2, true)))
+                (k === k2 || @manually_scope(COMPARE_FULL => full, isequal_bsimpl(k, k2, true)))
             ok || return false
         end
     end
@@ -157,7 +157,7 @@ function isequal_rangesdict(d1::RangesT{T}, d2::RangesT{T}, full) where {T}
             @inbounds k2 = d2.keys[idx]
             @inbounds v2 = d2.vals[idx]
             ok = isequal(v, v2) &&
-                 (k === k2 || @manually_scope(COMPARE_FULL => full, isequal_bsimpl(k, k2, true)))
+                (k === k2 || @manually_scope(COMPARE_FULL => full, isequal_bsimpl(k, k2, true)))
             ok || return false
         end
     end

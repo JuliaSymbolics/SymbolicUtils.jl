@@ -16,16 +16,16 @@ This helper is part of the developer indexing interface used by
 
 function promote_symtype(::typeof(getindex), ::Type{T}, Ts::Vararg{Any, N}) where {N, eT, T <: AbstractArray{eT, N}}
     nD = _indexed_ndims(Ts...)
-    nD == 0 ? eT : Array{eT, nD}
+    return nD == 0 ? eT : Array{eT, nD}
 end
 
 function promote_symtype(::typeof(getindex), ::Type{T}, Ts...) where {eT, T <: AbstractArray{eT}}
     nD = _indexed_ndims(Ts...)
-    nD == 0 ? eT : Array{eT, nD}
+    return nD == 0 ? eT : Array{eT, nD}
 end
 
 function promote_symtype(::typeof(getindex), ::Type{T}) where {T <: Number}
-    T
+    return T
 end
 
 promote_symtype(::typeof(getindex), ::Type{Symbol}, Ts...) = Any
@@ -88,7 +88,7 @@ function Base.getindex(arr::BasicSymbolic{T}, idxs::Union{BasicSymbolic{T}, Int,
     elseif T === SafeReal
         return _getindex_2(arr, idxs...)
     end
-    _unreachable()
+    return _unreachable()
 end
 
 @cache function _getindex_1(arr::BasicSymbolic{SymReal}, idxs::Union{BasicSymbolic{SymReal}, Int, AbstractRange{Int}, Colon}...)::BasicSymbolic{SymReal}
@@ -152,7 +152,7 @@ integers.
 """
 function StableIndex{Int}(sym::BasicSymbolic{T}) where {T}
     idxs = SmallV{Int}()
-    @match sym begin
+    return @match sym begin
         BSImpl.Term(; f, args) && if f === getindex end => begin
             sizehint!(idxs, length(args) - 1)
             for i in 2:length(args)
@@ -212,14 +212,14 @@ end
 
 # To act as a function barrier
 function scalar_index(@nospecialize(val), idx::Int)
-    vec(val)[idx]
+    return vec(val)[idx]
 end
 
 function Base.getindex(arr::BasicSymbolic{SymReal}, idxs::StableIndex)
-    _stable_getindex_1(arr, idxs)
+    return _stable_getindex_1(arr, idxs)
 end
 function Base.getindex(arr::BasicSymbolic{SafeReal}, idxs::StableIndex)
-    _stable_getindex_2(arr, idxs)
+    return _stable_getindex_2(arr, idxs)
 end
 
 @cache function _stable_getindex_1(arr::BasicSymbolic{SymReal}, sidxs::StableIndex{Int})::BasicSymbolic{SymReal}
@@ -229,10 +229,10 @@ end
     __stable_getindex(arr, sidxs)
 end
 function _stable_getindex_1(arr::BasicSymbolic{SymReal}, sidxs::StableIndex)
-    __stable_getindex(arr, sidxs)
+    return __stable_getindex(arr, sidxs)
 end
 function _stable_getindex_2(arr::BasicSymbolic{SafeReal}, sidxs::StableIndex)
-    __stable_getindex(arr, sidxs)
+    return __stable_getindex(arr, sidxs)
 end
 
 function _throw_arraymaker_out_of_range(x::BasicSymbolic, idx)
@@ -317,7 +317,7 @@ function __stable_getindex(arr::BasicSymbolic{T}, sidxs::StableIndex{I}) where {
     end
     type = eltype(symtype(arr))::TypeT
     newshape = ShapeVecT()
-    @match arr begin
+    return @match arr begin
         BSImpl.ArrayOp(; output_idx, expr, ranges, reduce, term) => begin
             subrules = Dict{BasicSymbolic{T}, Union{BasicSymbolic{T}, Int}}()
             empty!(subrules)
@@ -428,7 +428,7 @@ function _getindex(::Type{T}, arr::BasicSymbolic{T}, idxs::Union{BasicSymbolic{T
             checkindex(Bool, ax, idx) || throw(BoundsError(arr, idxs))
         end
     end
-    @match arr begin
+    return @match arr begin
         BSImpl.ArrayOp(; output_idx, expr, ranges, reduce, term) => begin
             subrules = Dict{BasicSymbolic{T}, Union{BasicSymbolic{T}, Int}}()
             empty!(subrules)
@@ -485,7 +485,7 @@ function _getindex(::Type{T}, arr::BasicSymbolic{T}, idxs::Union{BasicSymbolic{T
                 return BSImpl.ArrayOp{T}(new_output_idx, new_expr, reduce, term, new_ranges; type, shape = newshape)
             end
         end
-        BSImpl.ArrayMaker(;) && if all(Base.Fix2(isa, Int), idxs) end => begin
+        BSImpl.ArrayMaker() && if all(Base.Fix2(isa, Int), idxs) end => begin
             return getindex(arr, StableIndex(SmallV{Int}(idxs)))
         end
         _ => begin
@@ -518,7 +518,7 @@ function _getindex(::Type{T}, arr::BasicSymbolic{T}, idxs::Union{BasicSymbolic{T
                 new_expr = BSImpl.Term{T}(getindex, expr_args; type = eltype(type), shape = ShapeVecT())
                 new_term = BSImpl.Term{T}(getindex, term_args; type, shape = newshape)
                 return BSImpl.ArrayOp{T}(new_output_idx, new_expr, +, new_term, ranges; type, shape = newshape)
-            # `shape` cannot distinguish a 0-dim array from a scalar; `symtype` can.
+                # `shape` cannot distinguish a 0-dim array from a scalar; `symtype` can.
             elseif is_array_shape(sh) || symtype(arr) <: AbstractArray{<:Any, 0}
                 return BSImpl.Term{T}(getindex, ArgsT{T}((arr, Const{T}.(idxs)...)); type, shape = newshape)
             else

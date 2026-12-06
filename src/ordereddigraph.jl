@@ -72,7 +72,7 @@ end
 # Remove s from badjlist[d]. Assumes the edge s→d exists.
 @inline function _rem_badjlist_entry!(g::OrderedDiGraph{T}, d::T, s::T) where {T}
     @inbounds bentry = g.badjlist[d]
-    if bentry isa Set{T}
+    return if bentry isa Set{T}
         delete!(bentry, s)
     else
         a, b = bentry
@@ -114,7 +114,7 @@ Base.eltype(::Type{AdjView{T}}) where {T} = T
 # getindex: valid only for ordered backing (NTuple / Vector).
 Base.@propagate_inbounds function Base.getindex(v::AdjView, i::Int)
     @boundscheck 1 <= i <= length(v)
-    _fget(v.entry, i)
+    return _fget(v.entry, i)
 end
 
 # --- iterate: manual union-split on entry type ---

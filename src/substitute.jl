@@ -262,6 +262,8 @@ substitute any subexpression that matches a key in `dict` with
 the corresponding value. If `fold=Val(false)`,
 expressions which can be evaluated won't be evaluated.
 
+Folding functions and filters must be stateless.
+
 ```julia-repl
 julia> substitute(1+sqrt(y), Dict(y => 2), fold=Val(true))
 2.414213562373095
@@ -275,6 +277,10 @@ function substitute(expr, dict; fold::Val{Fold}=Val{false}(), filterer=default_s
     d = dict isa AbstractDict ? dict : OrderedDict(dict)
     isempty(d) && !Fold && return expr
     VT = infer_vartype(d)
+    # If the rules don't determine the vartype, take it from the expression.
+    if VT === Nothing && expr isa BasicSymbolic
+        VT = vartype(expr)
+    end
     if VT === Nothing
         sub = DefaultSubstituter{Fold, typeof(d), typeof(filterer), Nothing}(d, filterer, nothing)
     else

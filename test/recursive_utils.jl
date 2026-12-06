@@ -154,6 +154,45 @@ end
     @test unwrap_const(result) ≈ sin(2.0)
 end
 
+@testset "folding visits shared terms per occurrence" begin
+    calls = Ref(0)
+    counter() = (calls[] += 1)
+    shared = term(counter; type = Int)
+    expr = term(tuple, shared, shared; type = Tuple{Int, Int})
+    @syms x
+    for run in (
+            ex -> evaluate(ex),
+            ex -> substitute(ex, Dict{Any, Any}(); fold = Val(true)),
+            ex -> substitute(ex, Dict{Any, Any}(x => 1); fold = Val(true)),
+        )
+        calls[] = 0
+        @test unwrap_const(run(expr)) == (1, 2)
+        @test calls[] == 2
+    end
+    r = term(Ref, 1; type = Base.RefValue{Int})
+    @test unwrap_const(evaluate(term(===, r, r; type = Bool))) === false
+end
+
+@testset "custom filter visits shared terms per occurrence" begin
+    @syms x y
+    child = sin(x)
+    shared = cos(child)
+    expr = term(tuple, shared, shared; type = Tuple{Real, Real})
+    visits = Ref(0)
+    filterer = function (ex)
+        if ex === child
+            visits[] += 1
+            return visits[] == 1
+        end
+        return default_substitute_filter(ex)
+    end
+    result = substitute(expr, Dict{Any, Any}(x => y); filterer)
+    args = arguments(result)
+    @test visits[] == 2
+    @test isequal(args[1], cos(sin(y)))
+    @test args[2] === shared
+end
+
 @testset "scalarize with AbstractArray" begin
     @syms x[1:2]
     arr = [x]

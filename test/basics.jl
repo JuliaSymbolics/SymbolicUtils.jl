@@ -906,24 +906,20 @@ end
 @testset "`substitute` with untyped rules caches shared subexpressions" begin
     for T in (SymReal, SafeReal, TreeReal)
         a, b, c = Sym{T}(:a; type = Number), Sym{T}(:b; type = Number), Sym{T}(:c; type = Number)
-        for fold in (Val(false), Val(true)), filterer in (
-                SymbolicUtils.default_substitute_filter,
-                ex -> SymbolicUtils.default_substitute_filter(ex))
-            counts = Int[]
-            for depth in (4, 8)
-                ex, expected = a, b
-                for _ in 1:depth
-                    ex = Term{T}(sin, [ex]) * Term{T}(cos, [ex]) + c
-                    expected = Term{T}(sin, [expected]) * Term{T}(cos, [expected]) + c
-                end
-                rules = CountingSubstitutionDict(Dict{Any, Any}(a => b), Ref(0))
-                @test isequal(substitute(ex, rules; fold, filterer), expected)
-                @test isequal(substitute(ex, Dict(a => b); fold, filterer), expected)
-                push!(counts, rules.lookups[])
+        counts = Int[]
+        for depth in (4, 8)
+            ex, expected = a, b
+            for _ in 1:depth
+                ex = Term{T}(sin, [ex]) * Term{T}(cos, [ex]) + c
+                expected = Term{T}(sin, [expected]) * Term{T}(cos, [expected]) + c
             end
-            # Doubling the depth must grow with the distinct nodes, not the expanded tree.
-            @test 0 < counts[1] < counts[2] <= 2 * counts[1]
+            rules = CountingSubstitutionDict(Dict{Any, Any}(a => b), Ref(0))
+            @test isequal(substitute(ex, rules), expected)
+            @test isequal(substitute(ex, Dict(a => b)), expected)
+            push!(counts, rules.lookups[])
         end
+        # Doubling the depth must grow with the distinct nodes, not the expanded tree.
+        @test 0 < counts[1] < counts[2] <= 2 * counts[1]
     end
 end
 

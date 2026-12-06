@@ -220,6 +220,35 @@ end
         @test_throws DimensionMismatch Base.invokelatest(f, incompatible_column, true)
     end
 
+    @testset "Repeated CSE keeps shared entries" begin
+        @syms X[1:2, 1:1]::Float64
+        row = ones(1, 3)
+        entries = scalarize((X * row)[:, 2:3])
+        input = view([1.0; 2.0;;], :, :)
+        native = input * row
+        for (result, expected) in (
+                (entries[1, 1], native[1, 2]),
+                ([entries[1, 1], entries[2, 2]], [native[1, 2], native[2, 3]]),
+            )
+            f = Func([X], [], cse(cse(result)))
+            for generate in codegens
+                actual = Base.invokelatest(eval(generate(f)), input)
+                @test actual == expected
+                @test typeof(actual) === typeof(expected)
+            end
+        end
+    end
+
+    @testset "CSE keeps stores through an aliased view ordered" begin
+        @syms X[1:2, 1:1]::Float64 O[1:2, 1:1]::Float64
+        entries = scalarize((X * ones(1, 3))[:, 2:3])
+        writes = SetArray(false, O, [AtIndex(2, entries[1, 1]), AtIndex(1, entries[2, 2])], true)
+        f = eval(toexpr(Func([O, X], [], cse(writes))))
+        backing = [1.0; 2.0;;]
+        @test Base.invokelatest(f, backing, view(backing, :, :)) == [1.0; 1.0;;]
+        @test backing == [1.0; 1.0;;]
+    end
+
     @testset "Bindings discovered after replacing a replication column" begin
         for (width, T, replace_selector) in ((1, Real, false), (2, Real, false), (2, Float64, false), (2, Float64, true))
             @syms X[1:2, 1:width]::Float64 S[1:2, 1:width]::T Y[1:2, 1:3]::Float64
@@ -347,18 +376,6 @@ end
             return @allocated Base.invokelatest(f, input)
         end
 
-        function fill_allocations(n)
-            @syms X[1:n, 1:1]::Float64 out[1:n, 1:1]::Float64
-            entries = scalarize((X * ones(1, n))[:, 2:2])
-            f = eval(toexpr(Func([out, X], [], cse(SetArray(false, out, entries)))))
-            input = view(reshape(collect(1.0:n), n, 1), :, :)
-            output = zeros(n, 1)
-            Base.invokelatest(f, output, input)
-            @test output == input
-            return @allocated Base.invokelatest(f, output, input)
-        end
-        @test fill_allocations(96) < 5 * fill_allocations(48)
-
         for generate in codegens, optimize in (identity, cse), wrap in (identity, x -> view(x, :, :))
             small = column_allocations(generate, optimize, 48, wrap)
             large = column_allocations(generate, optimize, 96, wrap)
@@ -370,6 +387,15 @@ end
                 @test large < sizeof(Float64) * 96^2
             end
         end
+
+        n = 192
+        @syms X[1:n, 1:1]::Float64
+        row = ones(1, n)
+        input = view(reshape(collect(1.0:n), n, 1), :, :)
+        f = eval(toexpr(Func([X], [], cse(scalarize((X * row)[:, 2:2])))))
+        @test Base.invokelatest(f, input) == (input * row)[:, 2:2]
+        # One materialized product: an `n`-by-`n` matrix.
+        @test (@allocated Base.invokelatest(f, input)) < 2 * sizeof(Float64) * n^2
     end
 end
 

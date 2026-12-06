@@ -263,7 +263,7 @@ Core ADT for symbolic expressions.
         const den::BasicSymbolicImpl.Type{T}
         # TODO: Keep or remove?
         # Flag for whether this div is in the most simplified form we can compute.
-        # This being false doesn't mean no elimination is performed. Trivials such as
+        # This being false doesn't mean no elimination is performed. Trivial cases such as
         # constant factors can be eliminated. However, polynomial elimination may not
         # have been performed yet. Typically used as an early-exit for simplification
         # algorithms to not try to eliminate more.

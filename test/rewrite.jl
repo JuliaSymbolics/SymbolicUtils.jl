@@ -306,6 +306,23 @@ end
     @test isequal(rule(sin(term(+, fast, slow; type = Real))), slow)
 end
 
+@testset "Replay after a late rejected AC binding stays within its budget" begin
+    @syms a b c d e f g h i z
+    lhs_calls = Ref(0)
+    rhs_calls = Ref(0)
+    is_a(x) = (lhs_calls[] += 1; isequal(x, a))
+    reject(x) = (rhs_calls[] += 1; false)
+    input = sin(term(+, term(*, a, b, c, d, e, f, g, h, i; type = Real), z; type = Real))
+    # Both orders reach the rejected binding within one budget of operand orders.
+    for order in ((b, d, i, g, e, c, h, f), (b, d, f, h, e, i, g, c))
+        rule = @eval @rule sin(*(~x::$is_a, $(order...)) + ~other) => ~x where {$reject(~x)}
+        lhs_calls[] = rhs_calls[] = 0
+        @test Base.invokelatest(rule, input) === nothing
+        @test rhs_calls[] == 1
+        @test lhs_calls[] <= 2 * SymbolicUtils.COMM_BACKTRACK_BUDGET[] + 2
+    end
+end
+
 @testset "One unique AC binding" begin
     calls = Ref(0)
     accept(x) = (calls[] += 1; calls[] > 1)

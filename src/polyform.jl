@@ -335,18 +335,19 @@ end
 
 # `MP.gcd` decides "approximately zero" with an absolute tolerance, so float
 # polynomials are rescaled by a power of two (exact) to unit magnitude first.
+# Returns the rescaled polynomial and the factor applied.
 function _scale_for_gcd(p)
     cs = MP.coefficients(p)
     T = eltype(cs)
-    T <: Union{AbstractFloat, Complex{<:AbstractFloat}} || return p
+    T <: Union{AbstractFloat, Complex{<:AbstractFloat}} || return p, true
     m = maximum(abs, cs; init = zero(real(T)))
-    (iszero(m) || !isfinite(m)) && return p
+    (iszero(m) || !isfinite(m)) && return p, true
     s = ldexp(one(real(T)), -exponent(m))
-    (iszero(s) || !isfinite(s)) && return p
-    return DP.Polynomial(cs .* s, MP.monomials(p))
+    (iszero(s) || !isfinite(s)) && return p, true
+    return DP.Polynomial(cs .* s, MP.monomials(p)), s
 end
 
-_gcd_operand(p::PolynomialT) = _scale_for_gcd(poly_to_gcd_form(p))
+_gcd_operand(p::PolynomialT) = first(_scale_for_gcd(poly_to_gcd_form(p)))
 
 function safe_gcd(p1::Union{PolyVarT, PolynomialT}, p2::Union{PolyVarT, PolynomialT})
     if p1 isa PolyVarT && p2 isa PolyVarT
@@ -356,7 +357,13 @@ function safe_gcd(p1::Union{PolyVarT, PolynomialT}, p2::Union{PolyVarT, Polynomi
     elseif p1 isa PolynomialT && p2 isa PolyVarT
         return gcd(_gcd_operand(p1), p2)
     elseif p1 isa PolynomialT && p2 isa PolynomialT
-        return gcd(_gcd_operand(p1), _gcd_operand(p2))
+        a, s1 = _scale_for_gcd(poly_to_gcd_form(p1))
+        b, s2 = _scale_for_gcd(poly_to_gcd_form(p2))
+        g = gcd(a, b)
+        # Undo the denominator's scaling so that a denominator which divides the
+        # numerator cancels to 1, unless the quotient would then leave float range.
+        keep = iszero(MP.maxdegree(g)) || !isfinite(s1 / s2) || !isfinite(s2 / s1)
+        return keep || isone(s2) ? g : g * inv(s2)
     end
 end
 
@@ -372,18 +379,20 @@ end
 
 Whether `p == q * g`, so that cancelling the candidate gcd `g` is valid.
 Exact coefficients must give a zero residual, checked in `BigInt` arithmetic so
-that Int64 wrap-around cannot hide a remainder. Float coefficients may leave a
-residual of at most `eps^(3/4)` (about `2e-12` for `Float64`) relative to the
-largest coefficient of `p`: the cancellation is then exact for coefficients
-perturbed by that relative amount, at any scale. Other coefficient types are not
-checked and always return `true`.
+that Int64 wrap-around cannot hide a remainder. Each float residual may be at
+most `eps^(3/4)` (about `2e-12` for `Float64`) relative to the coefficient of `p`
+on the same monomial: the cancellation is then exact for a `p` whose nonzero
+coefficients are each perturbed by that relative amount. Other coefficient types
+are not checked and always return `true`.
 """
 function _is_multiple(p, g, q)
     T = promote_type(map(x -> eltype(MP.coefficients(MP.polynomial(x))), (p, g, q))...)
     if T <: Union{AbstractFloat, Complex{<:AbstractFloat}}
         p = MP.polynomial(p)
-        tol = eps(real(T))^(3 // 4) * maximum(abs, MP.coefficients(p); init = zero(real(T)))
-        return all(c -> abs(c) <= tol, MP.coefficients(p - q * g))
+        rtol = eps(real(T))^(3 // 4)
+        return all(MP.terms(p - q * g)) do t
+            abs(MP.coefficient(t)) <= rtol * abs(MP.coefficient(p, MP.monomial(t)))
+        end
     end
     T <: _ExactCoeff || return true
     return iszero(_big_exact_poly(p) - _big_exact_poly(q) * _big_exact_poly(g))

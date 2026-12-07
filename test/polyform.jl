@@ -291,6 +291,27 @@ end
     @test val(s, Dict(x => 0.3, y => 0.2)) ≈ 0.3 + 1 / D + 0.1 rtol = 1.0e-14
 end
 
+@testset "float cancellation does not drop small coefficients (#1050)" begin
+    @syms x::Real
+    for (a, c) in ((1.0e20, 1.5), (2.0^30 + 0.5, 1.0e-4), (1.0e300, 1.5))
+        e = (a * x^2 + a * x + c) / (x + 1)
+        @test _val(simplify(e), Dict(x => 0)) == c
+    end
+end
+
+@testset "float cancellation leaves no constant denominator" begin
+    @syms x::Real y::Real
+    @test isequal(simplify((x^2 - 6.25) / (x - 2.5)), x + 2.5)
+    @test isequal(simplify((x^2 - 4.5x + 3.5) / (x - 3.5)), x - 1.0)
+    @test isequal(simplify((x^2 * y - 6.25y) / (x * y - 2.5y)), x + 2.5)
+
+    # The fully reduced quotient has coefficients near 1e400.
+    e = (1.0e200 * x^2 + 3.0e200 * x + 2.0e200) / (1.0e-200 * x + 1.0e-200)
+    s = simplify(e)
+    @test !isequal(s, e)
+    @test _val(s, Dict(x => big"0.3")) ≈ _val(e, Dict(x => big"0.3")) rtol = 1.0e-12
+end
+
 @testset "exact gcd cancellation survives Int64 overflow (#1139)" begin
     @syms x::Real
     val(ex, d) = unwrap_const(substitute(ex, d))

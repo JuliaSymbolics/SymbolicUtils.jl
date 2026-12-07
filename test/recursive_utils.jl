@@ -273,10 +273,16 @@ end
         @test isequal(scalarize(D[i, j]), D[i, j])
     end
 
-    @syms k v[1:2]
-    vals = Dict(k => 2.0, v[1] => 3.0, v[2] => 2.0)
-    scal = substitute(scalarize(k / v), vals; fold = Val(true))
-    @test SymbolicUtils.unwrap_const.(scal) ≈ 2.0 / [3.0, 2.0]
+    @syms k v[1:2] a b c
+    row = a / [b, c]
+    entries = Dict(k => a, v[1] => b, v[2] => c)
+    @test isequal(substitute(scalarize(k / v), entries), [row[1, 1] row[1, 2]])
+    # `Number / Vector` has no method in Julia 1.10
+    if VERSION >= v"1.11"
+        vals = Dict(k => 2.0, v[1] => 3.0, v[2] => 2.0)
+        scal = substitute(scalarize(k / v), vals; fold = Val(true))
+        @test SymbolicUtils.unwrap_const.(scal) ≈ 2.0 / [3.0, 2.0]
+    end
 end
 
 @testset "Scalarization of ldiv" begin

@@ -137,7 +137,7 @@ end
             @test Base.invokelatest(f, Matrix{Int}(I, 3, 3), input, yv) ==
                 Base.invokelatest(eager, Matrix{Int}(I, 3, 3), input, yv)
         end
-        for matrix in (Matrix{Float64}(I, 3, 3), Matrix{Int}(I, 3, 3))
+        for matrix in (Matrix{Float64}(I, 3, 3), Matrix{Float32}(I, 3, 3), Matrix{Int}(I, 3, 3))
             Base.invokelatest(allocated, f, matrix, xv, yv)
             @test Base.invokelatest(allocated, f, matrix, xv, yv) == 0
         end

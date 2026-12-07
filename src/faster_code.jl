@@ -1806,17 +1806,20 @@ end
 @inline static_matvec(as::Val, xs::Val, A, x) = static_matvec(as, xs, A, x, Val((true, true)))
 @inline static_matvec(::Val, ::Val, A, x, ::Val{RT}) where {RT} = eager_matvec_operand(A, Val(RT[1])) * eager_matvec_operand(x, Val(RT[2]))
 
+# Specialize on the type itself, and avoid constructing a UnionAll at runtime
+# when coverage instrumentation prevents constant folding of a local predicate.
+@inline floating_matvec_type(::Type{T}) where {T} = T <: AbstractFloat || (T <: Complex && real(T) <: AbstractFloat)
+
 @inline function static_matvec(::Val{AS}, ::Val{XS}, A::AbstractMatrix{TA}, x::AbstractVector{Tx}, ::Val{RT}) where {AS, XS, TA, Tx, RT}
     dense = (base_strided_storage(A) || (!RT[1] && A isa SArray)) &&
         (base_strided_storage(x) || (!RT[2] && x isa SArray))
-    floating(T) = T <: Union{AbstractFloat, Complex{<:AbstractFloat}}
     # Integer matrices with floating vectors also promote safely; preserve their
     # allocation-free path while mixed signed/unsigned complex arithmetic stays eager.
     ok = TA !== Bool && Tx !== Bool &&
         TA <: Number && Tx <: Number && isconcretetype(TA) && isconcretetype(Tx) &&
         (
-        TA === Tx || (floating(TA) && floating(Tx)) ||
-            (TA <: Integer && floating(Tx))
+        TA === Tx || (floating_matvec_type(TA) && floating_matvec_type(Tx)) ||
+            (TA <: Integer && floating_matvec_type(Tx))
     )
     (size(A) == AS && size(x) == XS) || return eager_matvec_operand(A, Val(RT[1])) * eager_matvec_operand(x, Val(RT[2]))
     dense || return eager_matvec_operand(A, Val(RT[1])) * eager_matvec_operand(x, Val(RT[2]))

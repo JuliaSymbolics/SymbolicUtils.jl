@@ -264,6 +264,19 @@ end
     @test isequal(scalarize(quotient[1, 2]), expected[1, 2])
     product = scalarize(quotient * C)
     @test isequal(product, [sum(expected[i, k] * C[k, j] for k in 1:2) for i in 1:2, j in 1:2])
+
+    @syms D[2:3, 1:2]
+    offset_quotient = D / A
+    @test isequal(scalarize(offset_quotient)[1, 1], offset_quotient[2, 1])
+    for i in 2:3, j in 1:2
+        @test isequal(scalarize(offset_quotient[i, j]), offset_quotient[i, j])
+        @test isequal(scalarize(D[i, j]), D[i, j])
+    end
+
+    @syms k v[1:2]
+    vals = Dict(k => 2.0, v[1] => 3.0, v[2] => 2.0)
+    scal = substitute(scalarize(k / v), vals; fold = Val(true))
+    @test SymbolicUtils.unwrap_const.(scal) ≈ 2.0 / [3.0, 2.0]
 end
 
 @testset "Scalarization of ldiv" begin

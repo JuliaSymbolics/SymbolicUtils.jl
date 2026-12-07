@@ -1844,7 +1844,13 @@ CSEState() = CSEState(Union{Assignment, DestructuredArgs}[], IdDict(), Ref(1))
 is_replicated_entry(x) = x isa BasicSymbolic && iscall(x) && operation(x) === SymbolicUtils._replicated_column_entry
 
 is_replicated_result(result) = is_replicated_entry(result)
-is_replicated_result(result::Union{AbstractArray, Tuple}) = !isempty(result) && all(is_replicated_entry, result)
+is_replicated_result(result::Tuple) = !isempty(result) && all(is_replicated_entry, result)
+function is_replicated_result(result::AbstractArray)
+    ux = unwrap(result)
+    ux === result || return is_replicated_result(ux)
+    return !isempty(result) && all(is_replicated_entry, result)
+end
+is_replicated_result(::AbstractSparseArray) = false
 is_replicated_result(result::Union{MakeArray, MakeTuple}) = is_replicated_result(result.elems)
 
 # Any other operation in the result could write to a product's operands between its reads.

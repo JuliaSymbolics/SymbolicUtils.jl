@@ -116,6 +116,9 @@ struct Errored
     err
 end
 
+# Generated code refers to e.g. `SpecialFunctions`, so evaluate it where that is imported.
+compile_generated(str) = include_string(@__MODULE__, str)
+
 function fuzz_test(ntrials, spec, simplify=simplify;kwargs...)
     inputs = Set()
     @static if isdefined(Random, :getstate)
@@ -141,8 +144,8 @@ function fuzz_test(ntrials, spec, simplify=simplify;kwargs...)
         $(sprint(io->show(io, simplify(expr))))
     end
     """
-    f = include_string(Main, unsimplifiedstr)
-    g = include_string(Main, simplifiedstr)
+    f = compile_generated(unsimplifiedstr)
+    g = compile_generated(simplifiedstr)
 
     for i=1:ntrials
         args = [spec.input(i) for i in inputs]

@@ -3,16 +3,26 @@
 end
 
 @noinline function throw_vecdiv(x, y)
-    throw(ArgumentError(LazyString(
-        "When dividing a vector, the denominator must be a scalar,",
-        " vector or column matrix.",
-        " Found arguments with shapes ", x, " and ", y, ".")))
+    throw(
+        ArgumentError(
+            LazyString(
+                "When dividing a vector, the denominator must be a scalar,",
+                " vector or column matrix.",
+                " Found arguments with shapes ", x, " and ", y, "."
+            )
+        )
+    )
 end
 
 @noinline function throw_scalardiv(x, y)
-    throw(ArgumentError(LazyString(
-        "When dividing a scalar, the denominator must be a scalar or vector.",
-        " Found arguments with shapes ", x, " and ", y, ".")))
+    throw(
+        ArgumentError(
+            LazyString(
+                "When dividing a scalar, the denominator must be a scalar or vector.",
+                " Found arguments with shapes ", x, " and ", y, "."
+            )
+        )
+    )
 end
 
 # S = Scalar, * = Any, V = Vector, M = Matrix
@@ -63,7 +73,7 @@ function promote_shape(::typeof(/), sha::ShapeT, shb::ShapeT)
             return ShapeVecT((sha[1], shb[1]))
         end
     end
-    _unreachable()
+    return _unreachable()
 end
 
 function _fslash_worker(::Type{T}, a, b) where {T}
@@ -72,69 +82,84 @@ function _fslash_worker(::Type{T}, a, b) where {T}
     end
     type = promote_symtype(/, symtype(a), symtype(b))
     newshape = promote_shape(/, shape(a), shape(b))
-    Div{T}(a, b, false; type, shape = newshape)
+    return Div{T}(a, b, false; type, shape = newshape)
 end
 
-function /(a::Union{S,Number,AbstractArray{<:Number}}, b::S) where {S <: NonTreeSym}
-    _fslash_worker(vartype(S), a, b)
+function /(a::Union{S, Number, AbstractArray{<:Number}}, b::S) where {S <: NonTreeSym}
+    return _fslash_worker(vartype(S), a, b)
 end
 function /(a::AbstractArray{S}, b::S) where {S <: NonTreeSym}
-    _fslash_worker(vartype(S), Const{vartype(S)}(a), b)
+    return _fslash_worker(vartype(S), Const{vartype(S)}(a), b)
 end
 
-function /(a::S, b::Union{Number,AbstractArray{<:Number}}) where {S <: NonTreeSym}
-    _fslash_worker(vartype(S), a, b)
+function /(a::S, b::Union{Number, AbstractArray{<:Number}}) where {S <: NonTreeSym}
+    return _fslash_worker(vartype(S), a, b)
 end
 function /(a::S, b::AbstractArray{S}) where {S <: NonTreeSym}
-    _fslash_worker(vartype(S), a, Const{vartype(S)}(b))
+    return _fslash_worker(vartype(S), a, Const{vartype(S)}(b))
 end
 
-function //(a::Union{S,Number,AbstractArray{<:Number}}, b::S) where {S <: NonTreeSym}
+function //(a::Union{S, Number, AbstractArray{<:Number}}, b::S) where {S <: NonTreeSym}
     if !_rational_or_arrrational_symtype(a) || !_rational_or_arrrational_symtype(b)
         throw(MethodError(//, (a, b)))
     end
-    _fslash_worker(vartype(S), a, b)
+    return _fslash_worker(vartype(S), a, b)
 end
 function //(a::AbstractArray{S}, b::S) where {S <: NonTreeSym}
     a = Const{vartype(S)}(a)
     if !_rational_or_arrrational_symtype(a) || !_rational_or_arrrational_symtype(b)
         throw(MethodError(//, (a, b)))
     end
-    _fslash_worker(vartype(S), a, b)
+    return _fslash_worker(vartype(S), a, b)
 end
 
-function //(a::S, b::Union{Number,AbstractArray{<:Number}}) where {S <: NonTreeSym}
+function //(a::S, b::Union{Number, AbstractArray{<:Number}}) where {S <: NonTreeSym}
     if !_rational_or_arrrational_symtype(a) || !_rational_or_arrrational_symtype(b)
         throw(MethodError(//, (a, b)))
     end
-    _fslash_worker(vartype(S), a, b)
+    return _fslash_worker(vartype(S), a, b)
 end
 function //(a::S, b::AbstractArray{S}) where {S <: NonTreeSym}
     b = Const{vartype(S)}(b)
     if !_rational_or_arrrational_symtype(a) || !_rational_or_arrrational_symtype(b)
         throw(MethodError(//, (a, b)))
     end
-    _fslash_worker(vartype(S), a, b)
+    return _fslash_worker(vartype(S), a, b)
 end
 
 @noinline function throw_bad_dims(x, y)
-    throw(ArgumentError(LazyString(
-        "Both arguments to \\ must have <= 2 dimensions.",
-        " Found arguments with shapes ", x, " and ", y, ".")))
+    throw(
+        ArgumentError(
+            LazyString(
+                "Both arguments to \\ must have <= 2 dimensions.",
+                " Found arguments with shapes ", x, " and ", y, "."
+            )
+        )
+    )
 end
 
 @noinline function throw_scalar_rhs(x, y)
-    throw(ArgumentError(LazyString(
-        "The second argument to \\ cannot be a scalar",
-        " if the first argument is an array.",
-        " Found arguments with shapes ", x, " and ", y, ".")))
+    throw(
+        ArgumentError(
+            LazyString(
+                "The second argument to \\ cannot be a scalar",
+                " if the first argument is an array.",
+                " Found arguments with shapes ", x, " and ", y, "."
+            )
+        )
+    )
 end
 
 @noinline function throw_first_dim_different(x, y)
-    throw(ArgumentError(LazyString(
-        "The length of the first dimension of both arguments",
-        " to \\ must be identical.",
-        " Found arguments with shapes ", x, " and ", y, ".")))
+    throw(
+        ArgumentError(
+            LazyString(
+                "The length of the first dimension of both arguments",
+                " to \\ must be identical.",
+                " Found arguments with shapes ", x, " and ", y, "."
+            )
+        )
+    )
 end
 
 # S = Scalar, * = Any, V = Vector, M = Matrix
@@ -192,7 +217,7 @@ function promote_shape(::typeof(\), sha::ShapeT, shb::ShapeT)
         end
         _unreachable()
     end
-    _unreachable()
+    return _unreachable()
 end
 
 function _bslash_worker(::Type{T}, a, b) where {T}
@@ -213,18 +238,17 @@ function _bslash_worker(::Type{T}, a, b) where {T}
     end
 end
 
-function \(a::Union{S,Number,AbstractArray{<:Number}}, b::S) where {S <: NonTreeSym}
-    _bslash_worker(vartype(S), a, b)
+function \(a::Union{S, Number, AbstractArray{<:Number}}, b::S) where {S <: NonTreeSym}
+    return _bslash_worker(vartype(S), a, b)
 end
 function \(a::T, b::Union{Number, <:AbstractArray{<:Number}}) where {T <: NonTreeSym}
-    _bslash_worker(vartype(T), a, b)
+    return _bslash_worker(vartype(T), a, b)
 end
 function \(a::AbstractArray{S}, b::S) where {S <: NonTreeSym}
     a = Const{vartype(S)}(a)
-    _bslash_worker(vartype(S), a, b)
+    return _bslash_worker(vartype(S), a, b)
 end
 function \(a::T, b::AbstractArray{T}) where {T <: NonTreeSym}
     b = Const{vartype(T)}(b)
-    _bslash_worker(vartype(T), a, b)
+    return _bslash_worker(vartype(T), a, b)
 end
-

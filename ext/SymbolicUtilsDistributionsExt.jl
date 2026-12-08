@@ -2,27 +2,39 @@ module SymbolicUtilsDistributionsExt
 
 using SymbolicUtils
 using SymbolicUtils: BasicSymbolic, BSImpl, ArgsT, Const, ShapeT, ShapeVecT,
-                     promote_symtype, promote_shape, shape, symtype
+    promote_symtype, promote_shape, shape, symtype
 using Distributions: pdf, logpdf, cdf, logcdf, quantile
 import Distributions
 
 for f in [pdf, logpdf, cdf, logcdf, quantile]
-    @eval function SymbolicUtils.promote_symtype(::$(typeof(f)), ::Type{T},
-                                   ::Type{S}) where {T <: Distributions.Distribution,
-                                                     S <: Number}
-        S
+    @eval function SymbolicUtils.promote_symtype(
+            ::$(typeof(f)), ::Type{T},
+            ::Type{S}
+        ) where {
+            T <: Distributions.Distribution,
+            S <: Number,
+        }
+        return S
     end
-    @eval function SymbolicUtils.promote_symtype(::$(typeof(f)), ::Type{T},
-                                   ::Type{S}) where {T <: Distributions.Distribution,
-                                                     eS <: Number, S <: AbstractArray{eS}}
-        S
+    @eval function SymbolicUtils.promote_symtype(
+            ::$(typeof(f)), ::Type{T},
+            ::Type{S}
+        ) where {
+            T <: Distributions.Distribution,
+            eS <: Number, S <: AbstractArray{eS},
+        }
+        return S
     end
-    @eval function SymbolicUtils.promote_symtype(::$(typeof(f)), ::Type{T},
-                                   ::Type{S}) where {T <: Distributions.Distribution, S}
+    @eval function SymbolicUtils.promote_symtype(
+            ::$(typeof(f)), ::Type{T},
+            ::Type{S}
+        ) where {T <: Distributions.Distribution, S}
         error("Distributions can only be sampled with numbers or arrays of numbers.")
     end
-    @eval function SymbolicUtils.promote_symtype(::$(typeof(f)), ::Type{T},
-                                   ::Type{S}) where {T, S}
+    @eval function SymbolicUtils.promote_symtype(
+            ::$(typeof(f)), ::Type{T},
+            ::Type{S}
+        ) where {T, S}
         error("Distributions.jl sample functions require a distribution as the first argument.")
     end
     @eval function SymbolicUtils.promote_shape(::$(typeof(f)), sh::ShapeT)
@@ -42,7 +54,7 @@ end
 
 for f in [Distributions.Uniform, Distributions.Normal]
     @eval function SymbolicUtils.promote_symtype(::Type{$f}, ::Type{T}, ::Type{S}) where {T <: Real, S <: Real}
-        $f{promote_type(T, S)}
+        return $f{promote_type(T, S)}
     end
     @eval function SymbolicUtils.promote_shape(::Type{$f}, sha::ShapeT, shb::ShapeT)
         @nospecialize sha shb
@@ -57,7 +69,7 @@ for f in [Distributions.Uniform, Distributions.Normal]
         @eval function (::Type{$f})(a::$T1, b::$T2) where {T}
             type = promote_symtype($f, symtype(a), symtype(b))
             sh = promote_shape($f, shape(a), shape(b))
-            BSImpl.Term{T}($f, ArgsT{T}((Const{T}(a), Const{T}(b))); type, shape = sh)
+            return BSImpl.Term{T}($f, ArgsT{T}((Const{T}(a), Const{T}(b))); type, shape = sh)
         end
     end
 end

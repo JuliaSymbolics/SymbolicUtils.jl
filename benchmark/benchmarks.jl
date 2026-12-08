@@ -1,6 +1,6 @@
 using BenchmarkTools, SymbolicUtils
 using SymbolicUtils: is_literal_number, @rule, ArrayMaker, IRStructure, populate_ir!, BasicSymbolic,
-                     search_variables!
+    search_variables!
 
 using Random
 
@@ -19,7 +19,7 @@ _symtype_param(::BasicSymbolic{T}) where {T} = T
 @syms _ma_xs[1:400]::Real _ma_ys[1:400]::Real _ma_zs[1:400]::Real
 
 function make_bench_makearray(n::Int; seed::Int = 42)
-    T   = _symtype_param(_ma_xs[1])
+    T = _symtype_param(_ma_xs[1])
     rng = Random.MersenneTwister(seed)
 
     n_regions = clamp(
@@ -27,10 +27,10 @@ function make_bench_makearray(n::Int; seed::Int = 42)
         4, n ÷ 2
     )
 
-    split_pts = sort(Random.shuffle!(rng, collect(2:n))[1:n_regions - 1])
-    starts    = [1; split_pts]
-    stops     = [split_pts .- 1; n]
-    regions   = [(starts[i]:stops[i],) for i in 1:n_regions]
+    split_pts = sort(Random.shuffle!(rng, collect(2:n))[1:(n_regions - 1)])
+    starts = [1; split_pts]
+    stops = [split_pts .- 1; n]
+    regions = [(starts[i]:stops[i],) for i in 1:n_regions]
 
     values = map(1:n_regions) do i
         start, stop = starts[i], stops[i]
@@ -58,7 +58,7 @@ function _make_chain_expr(atoms, n)
     return hypot(_make_chain_expr(atoms, n - 1), atoms[mod1(n, length(atoms))])
 end
 
-function random_term(len; atoms, funs, fallback_atom=1)
+function random_term(len; atoms, funs, fallback_atom = 1)
     xs = rand(atoms, len)
     while length(xs) > 1
         xs = map(Iterators.partition(xs, 2)) do xy
@@ -66,7 +66,7 @@ function random_term(len; atoms, funs, fallback_atom=1)
             rand(funs)(x, y)
         end
     end
-    xs[]
+    return xs[]
 end
 
 function build_deep_expr(vars, depth)
@@ -84,7 +84,7 @@ _bench_sym(i) = SymbolicUtils.Sym{SymbolicUtils.SymReal}(Symbol("_bx", i); type 
 
 # An n-term canonical sum of distinct symbols.
 function bench_bigsum(i0, i1)
-    SymbolicUtils.add_worker(SymbolicUtils.SymReal, [_bench_sym(i) for i in i0:i1])
+    return SymbolicUtils.add_worker(SymbolicUtils.SymReal, [_bench_sym(i) for i in i0:i1])
 end
 
 # p <- R(θ_k) p + t_k with a fresh symbolic angle θ_k and fresh translation
@@ -98,9 +98,9 @@ function bench_affine_chain(k)
         u = SymbolicUtils.Sym{SymbolicUtils.SymReal}(Symbol("_btx", i); type = Real)
         v = SymbolicUtils.Sym{SymbolicUtils.SymReal}(Symbol("_bty", i); type = Real)
         x, y = SymbolicUtils.expand(cos(θ) * x - sin(θ) * y + u),
-               SymbolicUtils.expand(sin(θ) * x + cos(θ) * y + v)
+            SymbolicUtils.expand(sin(θ) * x + cos(θ) * y + v)
     end
-    x
+    return x
 end
 
 function batch_isequal(xs, ys, reps)
@@ -113,9 +113,9 @@ function batch_isequal(xs, ys, reps)
 end
 
 let r = @rule(~x => ~x), rs = RuleSet([r]),
-    acr = @rule(~x::is_literal_number + ~y => ~y)
+        acr = @rule(~x::is_literal_number + ~y => ~y)
 
-    overhead = SUITE["overhead"]  = BenchmarkGroup()
+    overhead = SUITE["overhead"] = BenchmarkGroup()
 
     iseq = overhead["isequal"] = BenchmarkGroup()
     exprs1 = [build_deep_expr([a, b, c, d], 300) for _ in 1:16]
@@ -123,36 +123,36 @@ let r = @rule(~x => ~x), rs = RuleSet([r]),
     iseq["identical"] = @benchmarkable batch_isequal($exprs1, $exprs1, 2000)
     iseq["different"] = @benchmarkable batch_isequal($exprs1, $exprs2, 2000)
 
-    overhead["rule"]  = BenchmarkGroup()
+    overhead["rule"] = BenchmarkGroup()
 
-    overhead["rule"]["noop:Int"]  = @benchmarkable $r(1)
-    overhead["rule"]["noop:Sym"]  = @benchmarkable $r($a)
-    overhead["rule"]["noop:Term"] = @benchmarkable $r($(a+2))
+    overhead["rule"]["noop:Int"] = @benchmarkable $r(1)
+    overhead["rule"]["noop:Sym"] = @benchmarkable $r($a)
+    overhead["rule"]["noop:Term"] = @benchmarkable $r($(a + 2))
 
-    overhead["acrule"]  = BenchmarkGroup()
-    overhead["acrule"]["noop:Int"]  = @benchmarkable $acr(1)
-    overhead["acrule"]["noop:Sym"]  = @benchmarkable $acr($a)
-    overhead["acrule"]["a+2"] = @benchmarkable $acr($(a+2))
-    overhead["acrule"]["a+b"] = @benchmarkable $acr($(a+b))
-    overhead["acrule"]["a+2+b"] = @benchmarkable $acr($(a+2+b))
+    overhead["acrule"] = BenchmarkGroup()
+    overhead["acrule"]["noop:Int"] = @benchmarkable $acr(1)
+    overhead["acrule"]["noop:Sym"] = @benchmarkable $acr($a)
+    overhead["acrule"]["a+2"] = @benchmarkable $acr($(a + 2))
+    overhead["acrule"]["a+b"] = @benchmarkable $acr($(a + b))
+    overhead["acrule"]["a+2+b"] = @benchmarkable $acr($(a + 2 + b))
 
-    overhead["ruleset"]  = BenchmarkGroup()
-    overhead["ruleset"]["noop:Int"]  = @benchmarkable $rs(1)
-    overhead["ruleset"]["noop:Sym"]  = @benchmarkable $rs($a)
-    overhead["ruleset"]["noop:Term"] = @benchmarkable $rs($(a+2))
+    overhead["ruleset"] = BenchmarkGroup()
+    overhead["ruleset"]["noop:Int"] = @benchmarkable $rs(1)
+    overhead["ruleset"]["noop:Sym"] = @benchmarkable $rs($a)
+    overhead["ruleset"]["noop:Term"] = @benchmarkable $rs($(a + 2))
 
-    overhead["simplify"]  = BenchmarkGroup()
-    overhead["simplify"]["noop:Int"]  = @benchmarkable simplify(1)
-    overhead["simplify"]["noop:Sym"]  = @benchmarkable simplify($a)
-    overhead["simplify"]["noop:Term"] = @benchmarkable simplify($(a+2))
+    overhead["simplify"] = BenchmarkGroup()
+    overhead["simplify"]["noop:Int"] = @benchmarkable simplify(1)
+    overhead["simplify"]["noop:Sym"] = @benchmarkable simplify($a)
+    overhead["simplify"]["noop:Term"] = @benchmarkable simplify($(a + 2))
 
-    ex1 = random_term(1000, atoms=[a, b, c, d, a^(-1), b^(-1), 1, 2.0], funs=[+, *])
-    ex2 = random_term(1000, atoms=[a, b, c, d, a^(-1), b^(-1), 1, 2.0], funs=[/, *])
+    ex1 = random_term(1000, atoms = [a, b, c, d, a^(-1), b^(-1), 1, 2.0], funs = [+, *])
+    ex2 = random_term(1000, atoms = [a, b, c, d, a^(-1), b^(-1), 1, 2.0], funs = [/, *])
 
-    overhead["simplify"]["randterm (+, *):serial"] = @benchmarkable simplify($ex1, simplify_fractions=false, threaded=false)
-    overhead["simplify"]["randterm (/, *):serial"] = @benchmarkable simplify($ex2, simplify_fractions=false, threaded=false)
-    overhead["simplify"]["randterm (+, *):thread"] = @benchmarkable simplify($ex1, simplify_fractions=false, threaded=true)
-    overhead["simplify"]["randterm (/, *):thread"] = @benchmarkable simplify($ex2, simplify_fractions=false, threaded=true)
+    overhead["simplify"]["randterm (+, *):serial"] = @benchmarkable simplify($ex1, simplify_fractions = false, threaded = false)
+    overhead["simplify"]["randterm (/, *):serial"] = @benchmarkable simplify($ex2, simplify_fractions = false, threaded = false)
+    overhead["simplify"]["randterm (+, *):thread"] = @benchmarkable simplify($ex1, simplify_fractions = false, threaded = true)
+    overhead["simplify"]["randterm (/, *):thread"] = @benchmarkable simplify($ex2, simplify_fractions = false, threaded = true)
 
     overhead["substitute"] = BenchmarkGroup()
 
@@ -160,50 +160,56 @@ let r = @rule(~x => ~x), rs = RuleSet([r]),
     # we use `fold = false` since otherwise it dynamic dispatches to `sin`/`cos` whenever
     # both arguments in the contained addition are substituted.
 
-    overhead["substitute"]["a"] = @benchmarkable substitute(subs_expr, $(Dict(a=>1))) setup=begin
-        subs_expr = (sin(a+b) + cos(b+c)) * (sin(b+c) + cos(c+a)) * (sin(c+a) + cos(a+b))
+    overhead["substitute"]["a"] = @benchmarkable substitute(subs_expr, $(Dict(a => 1))) setup = begin
+        subs_expr = (sin(a + b) + cos(b + c)) * (sin(b + c) + cos(c + a)) * (sin(c + a) + cos(a + b))
     end
 
-    overhead["substitute"]["a,b"] = @benchmarkable substitute(subs_expr, $(Dict(a=>1, b=>2))) setup=begin
-        subs_expr = (sin(a+b) + cos(b+c)) * (sin(b+c) + cos(c+a)) * (sin(c+a) + cos(a+b))
+    overhead["substitute"]["a,b"] = @benchmarkable substitute(subs_expr, $(Dict(a => 1, b => 2))) setup = begin
+        subs_expr = (sin(a + b) + cos(b + c)) * (sin(b + c) + cos(c + a)) * (sin(c + a) + cos(a + b))
     end
 
-    overhead["substitute"]["a,b,c"] = @benchmarkable substitute(subs_expr, $(Dict(a=>1, b=>2, c=>3))) setup=begin
-        subs_expr = (sin(a+b) + cos(b+c)) * (sin(b+c) + cos(c+a)) * (sin(c+a) + cos(a+b))
+    overhead["substitute"]["a,b,c"] = @benchmarkable substitute(subs_expr, $(Dict(a => 1, b => 2, c => 3))) setup = begin
+        subs_expr = (sin(a + b) + cos(b + c)) * (sin(b + c) + cos(c + a)) * (sin(c + a) + cos(a + b))
     end
 
     overhead["get_degrees"] = BenchmarkGroup()
 
-    let y1 = term(getindex, y, 1, type=Number),
-        y2 = term(getindex, y, 2, type=Number),
-        y3 = term(getindex, y, 3, type=Number),
-        z11 = term(getindex, z, 1, 1, type=Number),
-        z12 = term(getindex, z, 1, 2, type=Number),
-        z23 = term(getindex, z, 2, 3, type=Number)
+    let y1 = term(getindex, y, 1, type = Number),
+            y2 = term(getindex, y, 2, type = Number),
+            y3 = term(getindex, y, 3, type = Number),
+            z11 = term(getindex, z, 1, 1, type = Number),
+            z12 = term(getindex, z, 1, 2, type = Number),
+            z23 = term(getindex, z, 2, 3, type = Number)
 
         # create a relatively large polynomial
-        large_poly = SymbolicUtils.expand((x^2 + 2y1 + 3z12 + y2*z23 + x*y1*z12 - x^2*z12 + x*z11 + y3 + y2 + z23 + 1)^8)
+        large_poly = SymbolicUtils.expand((x^2 + 2y1 + 3z12 + y2 * z23 + x * y1 * z12 - x^2 * z12 + x * z11 + y3 + y2 + z23 + 1)^8)
         overhead["get_degrees"]["large_poly"] = @benchmarkable SymbolicUtils.get_degrees($large_poly)
         SUITE["printing"]["large_poly"] = @benchmarkable show(devnull, $large_poly)
     end
 end
 
 let
-    pform = SUITE["polyform"]  = BenchmarkGroup()
+    pform = SUITE["polyform"] = BenchmarkGroup()
     @syms a b c d e f g h i
-    ex = (f + ((((g*(c^2)*(e^2)) / d - e*h*(c^2)) / b + (-c*e*f*g) / d + c*e*i) /
-              (i + ((c*e*g) / d - c*h) / b + (-f*g) / d) - c*e) / b +
-         ((g*(f^2)) / d + ((-c*e*f*g) / d + c*f*h) / b - f*i) /
-         (i + ((c*e*g) / d - c*h) / b + (-f*g) / d)) / d
+    ex = (
+        f + (
+            (((g * (c^2) * (e^2)) / d - e * h * (c^2)) / b + (-c * e * f * g) / d + c * e * i) /
+                (i + ((c * e * g) / d - c * h) / b + (-f * g) / d) - c * e
+        ) / b +
+            ((g * (f^2)) / d + ((-c * e * f * g) / d + c * f * h) / b - f * i) /
+            (i + ((c * e * g) / d - c * h) / b + (-f * g) / d)
+    ) / d
 
-    o = (d + (e*((c*(g + (-d*g) / d)) / (i + (-c*(h + (-e*g) / d)) / b + (-f*g) / d))) / b +
-         (-f*(g + (-d*g) / d)) / (i + (-c*(h + (-e*g) / d)) / b + (-f*g) / d)) / d
+    o = (
+        d + (e * ((c * (g + (-d * g) / d)) / (i + (-c * (h + (-e * g) / d)) / b + (-f * g) / d))) / b +
+            (-f * (g + (-d * g) / d)) / (i + (-c * (h + (-e * g) / d)) / b + (-f * g) / d)
+    ) / d
     pform["simplify_fractions"] = @benchmarkable simplify_fractions($ex)
     pform["iszero"] = @benchmarkable SymbolicUtils.fraction_iszero($ex)
     pform["isone"] = @benchmarkable SymbolicUtils.fraction_isone($ex)
     pform["isone:noop"] = @benchmarkable SymbolicUtils.fraction_isone($o)
     pform["iszero:noop"] = @benchmarkable SymbolicUtils.fraction_iszero($o)
-    pform["easy_iszero"] = @benchmarkable SymbolicUtils.fraction_iszero($((b*(h + (-e*g) / d)) / b + (e*g) / d - h))
+    pform["easy_iszero"] = @benchmarkable SymbolicUtils.fraction_iszero($((b * (h + (-e * g) / d)) / b + (e * g) / d - h))
 end
 
 let
@@ -256,7 +262,7 @@ end
 
 function bench_sub(subber, ex)
     SymbolicUtils.clear_cache!(subber)
-    subber(ex)
+    return subber(ex)
 end
 
 let
@@ -286,49 +292,53 @@ let
     sv = SUITE["irstructure"]["search_variables"] = BenchmarkGroup()
 
     atoms_sv = [a, b, c, d, a^2, b^2, a^1.5, (b + c), b^c, 1, 2.0]
-    funs_sv  = [+, *, hypot, (x, y) -> abs(x), (x, y) -> exp(x)]
+    funs_sv = [+, *, hypot, (x, y) -> abs(x), (x, y) -> exp(x)]
 
     # Common structure: 10 expressions all containing a large shared subtree.
     # hypot wraps base_expr as a direct child, preventing AC-flattening that would
     # eliminate the shared node.
-    base_expr    = random_term(5000; atoms=atoms_sv, funs=funs_sv)
+    base_expr = random_term(5000; atoms = atoms_sv, funs = funs_sv)
     exprs_common = [hypot(base_expr, _poly_x + i) for i in 1:10]
-    ir_common    = IRStructure{SymReal}()
-    for e in exprs_common; populate_ir!(ir_common, e); end
+    ir_common = IRStructure{SymReal}()
+    for e in exprs_common
+        populate_ir!(ir_common, e)
+    end
 
     buf_common = Set{BasicSymbolic{SymReal}}()
-    sv["common:reference"]   = @benchmarkable search_variables!($buf_common, $exprs_common) setup=(empty!($buf_common))
+    sv["common:reference"] = @benchmarkable search_variables!($buf_common, $exprs_common) setup = (empty!($buf_common))
     sv["common:IRStructure"] = @benchmarkable begin
         for e in $exprs_common
             search_variables!($buf_common, $ir_common, e)
         end
-    end setup=(empty!($buf_common))
+    end setup = (empty!($buf_common))
 
     # Dissimilar structure: 10 independently-generated expressions with no intentional
     # shared subtrees.
-    exprs_dissimilar = [random_term(1000; atoms=atoms_sv, funs=funs_sv) for _ in 1:10]
-    ir_dissimilar    = IRStructure{SymReal}()
-    for e in exprs_dissimilar; populate_ir!(ir_dissimilar, e); end
+    exprs_dissimilar = [random_term(1000; atoms = atoms_sv, funs = funs_sv) for _ in 1:10]
+    ir_dissimilar = IRStructure{SymReal}()
+    for e in exprs_dissimilar
+        populate_ir!(ir_dissimilar, e)
+    end
 
     buf_dissimilar = Set{BasicSymbolic{SymReal}}()
-    sv["dissimilar:reference"]   = @benchmarkable search_variables!($buf_dissimilar, $exprs_dissimilar) setup=(empty!($buf_dissimilar))
+    sv["dissimilar:reference"] = @benchmarkable search_variables!($buf_dissimilar, $exprs_dissimilar) setup = (empty!($buf_dissimilar))
     sv["dissimilar:IRStructure"] = @benchmarkable begin
         for e in $exprs_dissimilar
             search_variables!($buf_dissimilar, $ir_dissimilar, e)
         end
-    end setup=(empty!($buf_dissimilar))
+    end setup = (empty!($buf_dissimilar))
 end
 
 let
     si = SUITE["irstructure"]["subset_ir"] = BenchmarkGroup()
 
-    n_chains    = 20
+    n_chains = 20
     chain_depth = 500
 
     # Build n_chains disjoint chains of chain_depth hypot nodes each using non-overlapping
     # slices of _wide_xs so that no node is shared across chains.
     # Max recursion depth = chain_depth, which is safe for populate_ir!.
-    chains_si = [_make_chain_expr(_wide_xs[5i-4:5i], chain_depth) for i in 1:n_chains]
+    chains_si = [_make_chain_expr(_wide_xs[(5i - 4):5i], chain_depth) for i in 1:n_chains]
 
     rules = Dict(a => 2sin(b))
     ir_si = IRStructure{SymReal}()
@@ -351,47 +361,47 @@ let
 
     codegen["wide_poly"] = BenchmarkGroup()
     for n_terms in (25, 50, 100)
-        expr     = sum(_wide_xs[i] * _wide_ys[i] for i in 1:n_terms)
+        expr = sum(_wide_xs[i] * _wide_ys[i] for i in 1:n_terms)
         cse_expr = SymbolicUtils.Code.cse(expr)
-        ir       = _make_bench_ir(expr)
-        codegen["wide_poly"]["n=$n_terms:toexpr"]      = @benchmarkable SymbolicUtils.Code.toexpr($cse_expr)
-        codegen["wide_poly"]["n=$n_terms:fast_toexpr"] = @benchmarkable SymbolicUtils.Code.fast_toexpr($expr, $ir, Dict{Any,Any}())
+        ir = _make_bench_ir(expr)
+        codegen["wide_poly"]["n=$n_terms:toexpr"] = @benchmarkable SymbolicUtils.Code.toexpr($cse_expr)
+        codegen["wide_poly"]["n=$n_terms:fast_toexpr"] = @benchmarkable SymbolicUtils.Code.fast_toexpr($expr, $ir, Dict{Any, Any}())
     end
 
     codegen["deep_poly"] = BenchmarkGroup()
     for deg in (6, 10, 14)
-        expr     = SymbolicUtils.expand((_poly_x + _poly_y + _poly_z)^deg)
+        expr = SymbolicUtils.expand((_poly_x + _poly_y + _poly_z)^deg)
         cse_expr = SymbolicUtils.Code.cse(expr)
-        ir       = _make_bench_ir(expr)
-        codegen["deep_poly"]["deg=$deg:toexpr"]      = @benchmarkable SymbolicUtils.Code.toexpr($cse_expr)
-        codegen["deep_poly"]["deg=$deg:fast_toexpr"] = @benchmarkable SymbolicUtils.Code.fast_toexpr($expr, $ir, Dict{Any,Any}())
+        ir = _make_bench_ir(expr)
+        codegen["deep_poly"]["deg=$deg:toexpr"] = @benchmarkable SymbolicUtils.Code.toexpr($cse_expr)
+        codegen["deep_poly"]["deg=$deg:fast_toexpr"] = @benchmarkable SymbolicUtils.Code.fast_toexpr($expr, $ir, Dict{Any, Any}())
     end
 
     let
-        expr     = SymbolicUtils.expand((_poly_x + _poly_y + _poly_z + _poly_w)^12)
+        expr = SymbolicUtils.expand((_poly_x + _poly_y + _poly_z + _poly_w)^12)
         cse_expr = SymbolicUtils.Code.cse(expr)
-        ir       = _make_bench_ir(expr)
+        ir = _make_bench_ir(expr)
         codegen["wide_deep_poly"] = BenchmarkGroup()
-        codegen["wide_deep_poly"]["toexpr"]      = @benchmarkable SymbolicUtils.Code.toexpr($cse_expr)
-        codegen["wide_deep_poly"]["fast_toexpr"] = @benchmarkable SymbolicUtils.Code.fast_toexpr($expr, $ir, Dict{Any,Any}())
+        codegen["wide_deep_poly"]["toexpr"] = @benchmarkable SymbolicUtils.Code.toexpr($cse_expr)
+        codegen["wide_deep_poly"]["fast_toexpr"] = @benchmarkable SymbolicUtils.Code.fast_toexpr($expr, $ir, Dict{Any, Any}())
     end
 
     codegen["makearray"] = BenchmarkGroup()
     for n in (100, 200, 400)
-        expr     = make_bench_makearray(n)
+        expr = make_bench_makearray(n)
         cse_expr = SymbolicUtils.Code.cse(expr)
-        ir       = _make_bench_ir(expr)
-        codegen["makearray"]["n=$n:toexpr"]      = @benchmarkable SymbolicUtils.Code.toexpr($cse_expr)
-        codegen["makearray"]["n=$n:fast_toexpr"] = @benchmarkable SymbolicUtils.Code.fast_toexpr($expr, $ir, Dict{Any,Any}())
+        ir = _make_bench_ir(expr)
+        codegen["makearray"]["n=$n:toexpr"] = @benchmarkable SymbolicUtils.Code.toexpr($cse_expr)
+        codegen["makearray"]["n=$n:fast_toexpr"] = @benchmarkable SymbolicUtils.Code.fast_toexpr($expr, $ir, Dict{Any, Any}())
     end
 
     let
         @syms _ao_A[1:8, 1:8, 1:8]::Real _ao_B[1:8, 1:8, 1:8]::Real
-        expr     = @arrayop (i, j) _ao_A[i, k, l] * _ao_B[j, k, l]
+        expr = @arrayop (i, j) _ao_A[i, k, l] * _ao_B[j, k, l]
         cse_expr = SymbolicUtils.Code.cse(expr)
-        ir       = _make_bench_ir(expr)
+        ir = _make_bench_ir(expr)
         codegen["arrayop_nested"] = BenchmarkGroup()
-        codegen["arrayop_nested"]["toexpr"]      = @benchmarkable SymbolicUtils.Code.toexpr($cse_expr)
-        codegen["arrayop_nested"]["fast_toexpr"] = @benchmarkable SymbolicUtils.Code.fast_toexpr($expr, $ir, Dict{Any,Any}())
+        codegen["arrayop_nested"]["toexpr"] = @benchmarkable SymbolicUtils.Code.toexpr($cse_expr)
+        codegen["arrayop_nested"]["fast_toexpr"] = @benchmarkable SymbolicUtils.Code.fast_toexpr($expr, $ir, Dict{Any, Any}())
     end
 end

@@ -210,9 +210,9 @@ end
     @test coeff == 5
 
     # Test ratcoeff with rational
-    has_rat, coeff = SymbolicUtils.ratcoeff(3//2)
+    has_rat, coeff = SymbolicUtils.ratcoeff(3 // 2)
     @test has_rat == true
-    @test coeff == 3//2
+    @test coeff == 3 // 2
 
     # Test ratcoeff with non-rational
     has_rat, coeff = SymbolicUtils.ratcoeff(3.5)
@@ -222,7 +222,7 @@ end
 @testset "safe_div function" begin
     # Test safe_div with integers
     result = SymbolicUtils.safe_div(6, 3)
-    @test result == 2//1
+    @test result == 2 // 1
 
     # Test safe_div with floats
     result = SymbolicUtils.safe_div(6.0, 3.0)
@@ -246,21 +246,21 @@ end
     @syms x::Real y::Real
 
     # Test matrix power
-    @syms A[1:2,1:2]::Real
+    @syms A[1:2, 1:2]::Real
     expr = 3x * A
-    expr2 = expr ^ 2
+    expr2 = expr^2
     @test SymbolicUtils.isterm(expr2)
     @test operation(expr2) === (*)
     args = arguments(expr2)
-    @test isequal(args[1], (3x) ^ 2)
-    @test isequal(args[2], A ^ 2)
+    @test isequal(args[1], (3x)^2)
+    @test isequal(args[2], A^2)
 end
 
 @testset "Array operations with symbolics" begin
     @syms x::Real y::Real
 
     # Test array of symbolics
-    arr = [x, y, x+y]
+    arr = [x, y, x + y]
     const_arr = SymbolicUtils.Const{SymbolicUtils.SymReal}(arr)
     @test operation(const_arr) === SymbolicUtils.array_literal
     args = arguments(const_arr)
@@ -325,12 +325,12 @@ end
     @syms x::Real
     # Test power with matrix const
     mat = [1 0; 0 1]
-    result = mat ^ x
+    result = mat^x
     @test isequal(unwrap_const(result), mat)
 
     # Test symbolic matrix power
-    @syms A[1:2,1:2]::Real
-    result2 = A ^ 2
+    @syms A[1:2, 1:2]::Real
+    result2 = A^2
     @test operation(result2) === (^)
 end
 

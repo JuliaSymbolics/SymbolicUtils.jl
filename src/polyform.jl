@@ -13,7 +13,7 @@ Convert a `BasicSymbolic` expression to a polynomial variable, caching the resul
 - A `PolyVarT` polynomial variable representing `x`, created or retrieved from cache
 """
 function basicsymbolic_to_polyvar(bs_to_poly::AbstractDict, x::BasicSymbolic)::PolyVarT
-    get!(bs_to_poly, x) do
+    return get!(bs_to_poly, x) do
         inner_name = _name_as_operator(x)
         name = Symbol(inner_name, :_, hash(x))
         MP.similar_variable(ExamplePolyVar, name)
@@ -43,7 +43,7 @@ function subs_poly(poly, vars::AbstractVector{BasicSymbolic{T}}) where {T}
         mono = MP.monomial(term)
         for (i, exp) in enumerate(MP.exponents(mono))
             iszero(exp) && continue
-            push!(mul_buffer, (vars[i] ^ exp))
+            push!(mul_buffer, (vars[i]^exp))
         end
         push!(add_buffer, mul_worker(T, mul_buffer))
     end
@@ -108,9 +108,9 @@ end
 
 _to_poly!(::AbstractDict, ::AbstractDict, expr, ::Bool, widen::Bool) = MA.operate!(+, zeropoly(), _maybe_widen(expr, widen))
 function _to_poly!(poly_to_bs::AbstractDict, bs_to_poly::AbstractDict, expr::BasicSymbolic{T}, recurse::Bool, widen::Bool)::Union{PolyVarT, PolynomialT} where {T}
-    @match expr begin
+    return @match expr begin
         BSImpl.Const(; val) => _to_poly!(poly_to_bs, bs_to_poly, val, recurse, widen)
-        BSImpl.Sym(;) => begin
+        BSImpl.Sym() => begin
             pvar = basicsymbolic_to_polyvar(bs_to_poly, expr)
             get!(poly_to_bs, pvar, expr)
             return pvar
@@ -138,9 +138,9 @@ function _to_poly!(poly_to_bs::AbstractDict, bs_to_poly::AbstractDict, expr::Bas
                     for (k, v) in dict
                         if safe_isinteger(v)
                             tpoly = _to_poly!(poly_to_bs, bs_to_poly, k, recurse, widen)
-                            _isone(v) || (tpoly = tpoly ^ Int(v))
+                            _isone(v) || (tpoly = tpoly^Int(v))
                         else
-                            tpoly = _to_poly!(poly_to_bs, bs_to_poly, k ^ v, recurse, widen)
+                            tpoly = _to_poly!(poly_to_bs, bs_to_poly, k^v, recurse, widen)
                         end
                         MA.operate!(*, poly, tpoly)
                     end
@@ -157,14 +157,14 @@ function _to_poly!(poly_to_bs::AbstractDict, bs_to_poly::AbstractDict, expr::Bas
                     mv = DP.MonomialVector{PolyVarOrder, MonomialOrder}([poly], [Int[exp]])
                     return PolynomialT(PolyCoeffT[1], mv)
                 end
-                _isone(exp) || (poly = poly ^ Int(exp))
+                _isone(exp) || (poly = poly^Int(exp))
                 new_expr = from_poly(poly_to_bs, poly)
                 if !isequal(expr, new_expr)
                     poly = _to_poly!(poly_to_bs, bs_to_poly, from_poly(poly_to_bs, poly), recurse, widen)
                 end
                 return poly
             elseif f === (*) || f === (+)
-               arg1, restargs = Iterators.peel(args)
+                arg1, restargs = Iterators.peel(args)
                 poly = _to_poly!(poly_to_bs, bs_to_poly, arg1, true, widen)
                 if !(poly isa PolynomialT)
                     _poly = zeropoly()
@@ -282,6 +282,7 @@ function canonicalize_coeffs!(coeffs::Vector{PolyCoeffT})
         # Int64: on 32-bit Julia, `Int` is Int32 and overflows in MP.gcd/content.
         coeffs[i] = Int64(v)
     end
+    return
 end
 canonicalize_coeffs!(x) = nothing
 
@@ -325,9 +326,11 @@ function poly_to_gcd_form(p::PolynomialT)
     # Broadcast can still leave an abstract eltype for heterogeneous floats;
     # narrow to a concrete eltype when needed (gcd requires it).
     if !isconcretetype(eltype(cs))
-        T = isempty(cs) ? (all_safe_int ? Int64 : all_integer ? BigInt :
-                           all_rat ? Rational{Int64} :
-                           any_complex ? ComplexF64 : Float64) :
+        T = isempty(cs) ? (
+                all_safe_int ? Int64 : all_integer ? BigInt :
+                all_rat ? Rational{Int64} :
+                any_complex ? ComplexF64 : Float64
+            ) :
             mapreduce(typeof, promote_type, cs)
         cs = Vector{T}(cs)
     end
@@ -447,7 +450,7 @@ function quick_cancel(d::BasicSymbolic{T})::BasicSymbolic{T} where {T}
         isconst(base) && return d
         isdiv(base) || return d
         num, den = quick_cancel(base.num, base.den)
-        return Div{T}(num ^ exp, den ^ exp, false; type = symtype(d))
+        return Div{T}(num^exp, den^exp, false; type = symtype(d))
     elseif op === (/)
         num, den = arguments(d)
         num, den = quick_cancel(num, den)
@@ -489,7 +492,7 @@ function quick_pow(x::S, y::S)::Tuple{S, S} where {T <: SymVariant, S <: BasicSy
     base, exp = arguments(x)
     exp = unwrap_const(exp)
     exp isa Number || return (x, y)
-    isequal(base, y) && exp >= 1 ? (base ^ (exp - 1), one_of_vartype(T)) : (x, y)
+    return isequal(base, y) && exp >= 1 ? (base^(exp - 1), one_of_vartype(T)) : (x, y)
 end
 
 # Double Pow case
@@ -501,11 +504,11 @@ function quick_powpow(x::S, y::S)::Tuple{S, S} where {T <: SymVariant, S <: Basi
     exp2 = unwrap_const(exp2)
     !(exp1 isa Number && exp2 isa Number) && return (x, y)
     if exp1 > exp2
-        return base1 ^ (exp1 - exp2), one_of_vartype(T)
+        return base1^(exp1 - exp2), one_of_vartype(T)
     elseif exp1 == exp2
         return one_of_vartype(T), one_of_vartype(T)
     else # exp1 < exp2
-        return one_of_vartype(T), base2 ^ (exp2 - exp1)
+        return one_of_vartype(T), base2^(exp2 - exp1)
     end
 end
 
@@ -546,14 +549,14 @@ function quick_mulpow(x::S, y::S)::Tuple{S, S} where {T <: SymVariant, S <: Basi
     # cheat by mutating `args` to avoid allocating
     oldval = args[idx]
     if argexp > exp
-        args[idx] = argbase ^ (argexp - exp)
+        args[idx] = argbase^(argexp - exp)
         result = mul_worker(T, args), one_of_vartype(T)
     elseif argexp == exp
         args[idx] = one_of_vartype(T)
         result = mul_worker(T, args), one_of_vartype(T)
     else
         args[idx] = one_of_vartype(T)
-        result = mul_worker(T, args), base ^ (exp - argexp)
+        result = mul_worker(T, args), base^(exp - argexp)
     end
     args[idx] = oldval
     return result
@@ -561,7 +564,7 @@ end
 
 # Double mul case
 function quick_mulmul(x::S, y::S)::Tuple{S, S} where {T <: SymVariant, S <: BasicSymbolic{T}}
-    @match (x, y) begin
+    return @match (x, y) begin
         (BSImpl.AddMul(; coeff = c1, dict = d1, type = t1, shape = s1, variant = vr1), BSImpl.AddMul(; coeff = c2, dict = d2, type = t2, shape = s2, variant = vr2)) => begin
             newd1 = d1
             newd2 = d2
@@ -662,26 +665,28 @@ julia> flatten_fractions((1+(1+1/a)/a)/a)
 ```
 """
 function flatten_fractions(x::BasicSymbolic{T})::BasicSymbolic{T} where {T}
-    FRACTION_FLATTENER(x)
+    return FRACTION_FLATTENER(x)
 end
 
 function fraction_iszero(x)
     !iscall(x) && return _iszero(x)
     ff = flatten_fractions(x)
     # fast path and then slow path
-    return (any(_iszero, numerators(ff)) ||
-    any(_iszero∘expand, numerators(ff)))::Bool
+    return (
+        any(_iszero, numerators(ff)) ||
+            any(_iszero ∘ expand, numerators(ff))
+    )::Bool
 end
 
 function fraction_isone(x)
     !iscall(x) && return _isone(x)
-    _isone(simplify_fractions(flatten_fractions(x)))
+    return _isone(simplify_fractions(flatten_fractions(x)))
 end
 
 function needs_div_rules(x)
-    (isdiv(x) && !(unwrap_const(x.num) isa Number) && !(unwrap_const(x.den) isa Number)) ||
-    (iscall(x) && operation(x) === (+) && count(has_div, arguments(x)) > 1) ||
-    (iscall(x) && any(needs_div_rules, arguments(x)))
+    return (isdiv(x) && !(unwrap_const(x.num) isa Number) && !(unwrap_const(x.den) isa Number)) ||
+        (iscall(x) && operation(x) === (+) && count(has_div, arguments(x)) > 1) ||
+        (iscall(x) && any(needs_div_rules, arguments(x)))
 end
 
 function has_div(x)

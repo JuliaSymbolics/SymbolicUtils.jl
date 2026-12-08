@@ -68,7 +68,7 @@ function _multiplied_shape(shapes)
 end
 
 function promote_shape(::typeof(*), shs::ShapeT...)
-    _multiplied_shape(shs)[1]
+    return _multiplied_shape(shs)[1]
 end
 
 const AdjointOrTranspose = Union{LinearAlgebra.Adjoint, LinearAlgebra.Transpose}
@@ -104,7 +104,7 @@ end
 function _split_arrterm_scalar_coeff(::Type{T}, ex::BasicSymbolic{T}) where {T}
     sh = shape(ex)
     is_array_shape(sh) || return ex, one_of_vartype(T)
-    @match ex begin
+    return @match ex begin
         BSImpl.Term(; f, args, type) && if f === (*) && !is_array_shape(shape(first(args))) end => begin
             if length(args) == 2
                 return args[1], args[2]
@@ -136,7 +136,7 @@ function _split_arrterm_scalar_coeff(::Type{T}, ex::BasicSymbolic{T}) where {T}
             if term === nothing
                 termrest = nothing
             else
-                termcoeff, termrest = _split_arrterm_scalar_coeff(T ,term)
+                termcoeff, termrest = _split_arrterm_scalar_coeff(T, term)
                 @assert isequal(termcoeff, coeff)
             end
             return coeff, BSImpl.ArrayOp{T}(output_idx, rest, reduce, termrest, ranges; shape, type)
@@ -189,7 +189,7 @@ mutable struct MulWorkerBuffer{T}
 end
 
 function MulWorkerBuffer{T}() where {T}
-    MulWorkerBuffer{T}(ACDict{T}(), ACDict{T}(), Ref{PolyCoeffT}(1), Ref{PolyCoeffT}(1), false)
+    return MulWorkerBuffer{T}(ACDict{T}(), ACDict{T}(), Ref{PolyCoeffT}(1), Ref{PolyCoeffT}(1), false)
 end
 
 function Base.empty!(mwb::MulWorkerBuffer)
@@ -343,13 +343,13 @@ function (mwb::MulWorkerBuffer{T})(terms) where {T}
                     acc_pow += 1
                     continue
                 end
-                push!(new_arrterms, _isone(acc_pow) ? acc_arrterm : (acc_arrterm ^ acc_pow))
+                push!(new_arrterms, _isone(acc_pow) ? acc_arrterm : (acc_arrterm^acc_pow))
                 acc_arrterm = cur_arrterm
                 acc_pow = 1
             end
         end
     end
-    push!(new_arrterms, _isone(acc_pow) ? acc_arrterm : (acc_arrterm ^ acc_pow))
+    push!(new_arrterms, _isone(acc_pow) ? acc_arrterm : (acc_arrterm^acc_pow))
     if length(new_arrterms) == 1
         return new_arrterms[1]
     end
@@ -379,7 +379,7 @@ mul_worker(::Type{SafeReal}, terms) = _run_mulbuffer(SAFEREAL_MULBUFFER[], terms
 
 function *(x::T, args::Union{Number, T, AbstractArray{<:Number}, AbstractArray{T}}...) where {T <: NonTreeSym}
     length(args) == 1 && args[1] isa Number && _isone(args[1]) && return x
-    mul_worker(vartype(T), (x, args...))
+    return mul_worker(vartype(T), (x, args...))
 end
 
 for T in [:(PolyadicNumericOpFirstArgT{T}), Int, Float64, Bool]

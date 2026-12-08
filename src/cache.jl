@@ -65,7 +65,7 @@ Set the maximum size for the cache associated with function `fn` to `limit`.
 """
 function set_limit!(fn, limit::Int)
     cache = associated_cache(fn)
-    cache.limit = limit
+    return cache.limit = limit
 end
 
 """
@@ -74,7 +74,7 @@ end
 Get the maximum size for the cache associated with function `fn`.
 """
 function get_limit(fn)
-    associated_cache(fn).limit
+    return associated_cache(fn).limit
 end
 
 """
@@ -85,7 +85,7 @@ function `fn` to `retain_fraction`.
 """
 function set_retain_fraction!(fn, retain_fraction::Float64)
     cache = associated_cache(fn)
-    cache.retain_fraction = retain_fraction
+    return cache.retain_fraction = retain_fraction
 end
 
 """
@@ -94,7 +94,7 @@ end
 Get the `retain_fraction` for the cache associated with function `fn`.
 """
 function get_retain_fraction(fn)
-    associated_cache(fn).retain_fraction
+    return associated_cache(fn).retain_fraction
 end
 
 """
@@ -104,7 +104,7 @@ Enable or disable the caching of `fn` according to `state`.
 """
 function toggle_caching!(fn, state::Bool)
     cache = associated_cache(fn)
-    cache.enabled = state
+    return cache.enabled = state
 end
 
 """
@@ -113,7 +113,7 @@ end
 Check whether caching is enabled for `fn`.
 """
 function is_caching_enabled(fn)
-    associated_cache(fn).enabled
+    return associated_cache(fn).enabled
 end
 
 """
@@ -124,7 +124,7 @@ Get the statistics for the cached function `fn`. This is task-specific.
 See also: [`SymbolicUtils.CacheStats`](@ref).
 """
 function get_stats(fn)
-    associated_cache(fn).tlv[][2]
+    return associated_cache(fn).tlv[][2]
 end
 
 """
@@ -137,7 +137,7 @@ function clear_cache!(fn)
     dict, stats = associated_cache(fn).tlv[]
     empty!(dict)
     sizehint!(dict, get_limit(fn))
-    reset_stats!(stats)
+    return reset_stats!(stats)
 end
 
 """
@@ -174,7 +174,7 @@ Reset the tracked statistics for a cache.
 function reset_stats!(stats::CacheStats)
     stats.hits = 0
     stats.misses = 0
-    stats.clears = 0
+    return stats.clears = 0
 end
 
 """
@@ -183,7 +183,7 @@ end
 Reset the tracked statistics for cached function `fn`.
 """
 function reset_stats!(fn)
-    reset_stats!(get_stats(fn))
+    return reset_stats!(get_stats(fn))
 end
 
 """
@@ -242,16 +242,22 @@ macro cache(args...)
         k, v = carg.args
 
         if !haskey(config, k)
-            throw(ArgumentError(
-                "Expected option to be one of $(collect(keys(config))), got $k"))
+            throw(
+                ArgumentError(
+                    "Expected option to be one of $(collect(keys(config))), got $k"
+                )
+            )
         end
         # `key_filter` is an arbitrary expression evaluated in the caller's scope,
         # so it cannot be type-checked here.
         if k !== :key_filter && typeof(v) != typeof(config[k])
             exT = typeof(config[k])
             vT = typeof(v)
-            throw(ArgumentError(
-                "Expected a value of type $exT for option $k, got $v of type $vT."))
+            throw(
+                ArgumentError(
+                    "Expected a value of type $exT for option $k, got $v of type $vT."
+                )
+            )
         end
         config[k] = v
     end
@@ -435,9 +441,11 @@ macro cache(args...)
 
     # the struct itself is callable, acting as a filter function for emptying the cache
     filterfn = EL.JLFunction(; name = :(cache::$structT), args = [:kvp])
-    filterfn.body = :(begin
-        rand() <= cache.retain_fraction
-    end)
+    filterfn.body = :(
+        begin
+            rand() <= cache.retain_fraction
+        end
+    )
 
     # instantiation of the TaskLocalValue
     tlvctor = :($tlvT(() -> ((dict = $cacheT(); sizehint!(dict, $get_limit($name)); dict), $CacheStats())))
@@ -449,43 +457,45 @@ macro cache(args...)
 
     # wrapper which takes the name of the cached function
     wrapperfn = EL.JLFunction(; name = name, args = fn.args, kwargs = fn.kwargs)
-    wrapperfn.body = :(begin
-        # if we can cache
-        if $conditions
-            $keyvarsexpr
-            # construct the `Tuple` key
-            key = $keyexpr
-            if !($valid_key_condition)
-                return $innercall
-            end
-            # get the cache and stats from the `TaskLocalValue` to avoid accessing
-            # `task_local_storage` repeatedly.
-            cachedict, cachestats = $cachename.tlv[]
-            # look it up
-            # we use a custom sentinel value since `nothing` is a valid return value
-            # which we might want to cache
-            $cache_value_name = $(get)(cachedict, key, $(CacheSentinel)())
-            if $cache_hit_condition
-                # cache hit
-                cachestats.hits += 1
+    wrapperfn.body = :(
+        begin
+            # if we can cache
+            if $conditions
+                $keyvarsexpr
+                # construct the `Tuple` key
+                key = $keyexpr
+                if !($valid_key_condition)
+                    return $innercall
+                end
+                # get the cache and stats from the `TaskLocalValue` to avoid accessing
+                # `task_local_storage` repeatedly.
+                cachedict, cachestats = $cachename.tlv[]
+                # look it up
+                # we use a custom sentinel value since `nothing` is a valid return value
+                # which we might want to cache
+                $cache_value_name = $(get)(cachedict, key, $(CacheSentinel)())
+                if $cache_hit_condition
+                    # cache hit
+                    cachestats.hits += 1
+                    return $cache_value_name
+                end
+                # cache miss
+                cachestats.misses += 1
+                val = $innercall
+                # filter if oversized
+                if length(cachedict) >= $cachename.limit
+                    cachestats.clears += 1
+                    $(filter!)($cachename, cachedict)
+                end
+                # add to cache
+                cachedict[key] = $cache_value_name
                 return $cache_value_name
             end
-            # cache miss
-            cachestats.misses += 1
-            val = $innercall
-            # filter if oversized
-            if length(cachedict) >= $cachename.limit
-                cachestats.clears += 1
-                $(filter!)($cachename, cachedict)
-            end
-            # add to cache
-            cachedict[key] = $cache_value_name
-            return $cache_value_name
-        end
 
-        # if we're not doing caching
-        return $innercall
-    end)
+            # if we're not doing caching
+            return $innercall
+        end
+    )
 
     return quote
         $(EL.codegen_ast(structdef))

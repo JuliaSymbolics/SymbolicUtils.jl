@@ -65,7 +65,8 @@ test_repr(a, b) = @test repr(Base.remove_linenums!(a)) == repr(Base.remove_linen
 
     test_repr(
         Code.fast_toexpr(Let([a ← 3, b ← 1 + a], a + b), ir, Dict()),
-        :(let a = begin
+        :(
+            let a = begin
                     __miscₛᵧₘ0 = 3
                 end, b = begin
                     local var"##cse#0" = 1
@@ -852,11 +853,13 @@ end
         bare = @arrayop (i,) x[i] + y[i]
         # The order of the two must not matter.
         for expr in (sum(wrapped) + sum(bare), sum(bare) + sum(wrapped))
-            result = eval(quote
-                let x = [1.0, 2.0, 3.0], y = [4.0, 5.0, 6.0]
-                    $(Code.fast_toexpr(expr, IRStructure{SymReal}(), Dict()))
+            result = eval(
+                quote
+                    let x = [1.0, 2.0, 3.0], y = [4.0, 5.0, 6.0]
+                        $(Code.fast_toexpr(expr, IRStructure{SymReal}(), Dict()))
+                    end
                 end
-            end)
+            )
             @test result ≈ 53.0
         end
         # `reset_allocator!` must restore the absence of an allocator, not store `nothing`.
@@ -869,8 +872,10 @@ end
         @syms x[1:3] y[1:3] z
         arr = @arrayop (i,) x[i] * y[i]
         xv, yv = [1.0, 2.0, 3.0], [4.0, 5.0, 6.0]
-        for fn in (Func([x, y], [], arr), Func([x, y], [], Let([Assignment(z, arr)], z, true)),
-                   Func([x, y, Assignment(z, arr)], [], z), Func([x, y], [Assignment(z, arr)], z))
+        for fn in (
+                Func([x, y], [], arr), Func([x, y], [], Let([Assignment(z, arr)], z, true)),
+                Func([x, y, Assignment(z, arr)], [], z), Func([x, y], [Assignment(z, arr)], z),
+            )
             f = eval(Code.fast_toexpr(fn, IRStructure{SymReal}(), Dict()))
             @test @invokelatest(f(xv, yv)) == xv .* yv
         end
@@ -883,36 +888,44 @@ end
         expr1d = f1d(x)
 
         xv = 2.0
-        result1d = eval(quote
-            let x = $xv
-                $(Code.fast_toexpr(expr1d, ir, Dict()))
+        result1d = eval(
+            quote
+                let x = $xv
+                    $(Code.fast_toexpr(expr1d, ir, Dict()))
+                end
             end
-        end)
+        )
         @test result1d == fill(xv, 3)
 
         wrapped1d = Code.with_allocator(ones, expr1d)
-        result1d_wa = eval(quote
-            let x = $xv
-                $(Code.fast_toexpr(wrapped1d, ir, Dict()))
+        result1d_wa = eval(
+            quote
+                let x = $xv
+                    $(Code.fast_toexpr(wrapped1d, ir, Dict()))
+                end
             end
-        end)
+        )
         @test result1d_wa == fill(xv, 3)
 
         f2d = SymbolicUtils.Fill(SymbolicUtils.ShapeVecT((1:2, 1:4)))
         expr2d = f2d(x)
-        result2d = eval(quote
-            let x = $xv
-                $(Code.fast_toexpr(expr2d, ir, Dict()))
+        result2d = eval(
+            quote
+                let x = $xv
+                    $(Code.fast_toexpr(expr2d, ir, Dict()))
+                end
             end
-        end)
+        )
         @test result2d == fill(xv, 2, 4)
 
         wrapped2d = Code.with_allocator(ones, expr2d)
-        result2d_wa = eval(quote
-            let x = $xv
-                $(Code.fast_toexpr(wrapped2d, ir, Dict()))
+        result2d_wa = eval(
+            quote
+                let x = $xv
+                    $(Code.fast_toexpr(wrapped2d, ir, Dict()))
+                end
             end
-        end)
+        )
         @test result2d_wa == fill(xv, 2, 4)
     end
 
@@ -923,7 +936,7 @@ end
         returns_alloc = SymbolicUtils.Term{SymReal}(Returns{SymReal}, (buf,))
 
         test_repr(
-            Code.fast_toexpr(arr, ir, Dict{Any,Any}(Code.ALLOCATOR_REWRITES_KEY => returns_alloc)),
+            Code.fast_toexpr(arr, ir, Dict{Any, Any}(Code.ALLOCATOR_REWRITES_KEY => returns_alloc)),
             quote
                 local var"##cse#0" = buf
                 local var"##cse#1" = var"##cse#0"
@@ -934,16 +947,20 @@ end
             end
         )
 
-        reference = eval(quote
-            let x = 1.0, y = 2.0, z = 3.0
-                $(Code.fast_toexpr(arr, ir, Dict{Any,Any}()))
+        reference = eval(
+            quote
+                let x = 1.0, y = 2.0, z = 3.0
+                    $(Code.fast_toexpr(arr, ir, Dict{Any, Any}()))
+                end
             end
-        end)
-        result = eval(quote
-            let x = 1.0, y = 2.0, z = 3.0, buf = zeros(3)
-                $(Code.fast_toexpr(arr, ir, Dict{Any,Any}(Code.ALLOCATOR_REWRITES_KEY => SymbolicUtils.Term{SymReal}(Returns{SymReal}, (buf,)))))
+        )
+        result = eval(
+            quote
+                let x = 1.0, y = 2.0, z = 3.0, buf = zeros(3)
+                    $(Code.fast_toexpr(arr, ir, Dict{Any, Any}(Code.ALLOCATOR_REWRITES_KEY => SymbolicUtils.Term{SymReal}(Returns{SymReal}, (buf,)))))
+                end
             end
-        end)
+        )
         @test isequal(reference, result)
     end
 end
@@ -974,16 +991,20 @@ end
     for w in (w1, w2, w3)
         expr = Code.fast_toexpr(w, Dict{Any, Any}())
         @test occursin("fill_sarr", string(expr))
-        result = eval(quote
-            let a = $av, b = $bv
-                $expr
+        result = eval(
+            quote
+                let a = $av, b = $bv
+                    $expr
+                end
             end
-        end)
-        expected = eval(quote
-            let a = $av, b = $bv
-                $(Code.toexpr(w))
+        )
+        expected = eval(
+            quote
+                let a = $av, b = $bv
+                    $(Code.toexpr(w))
+                end
             end
-        end)
+        )
         @test result isa StaticArray
         @test result ≈ expected
     end
@@ -1001,16 +1022,20 @@ end
     xv = rand(3)
     yv = rand(3)
     zv = rand(3)
-    expected = eval(quote
-        let x = $xv, y = $yv, z = $zv
-            $(Code.toexpr(w))
+    expected = eval(
+        quote
+            let x = $xv, y = $yv, z = $zv
+                $(Code.toexpr(w))
+            end
         end
-    end)
-    actual = eval(quote
-        let x = $xv, y = $yv, z = $zv
-            $(Code.fast_toexpr(w, Dict{Any,Any}()))
+    )
+    actual = eval(
+        quote
+            let x = $xv, y = $yv, z = $zv
+                $(Code.fast_toexpr(w, Dict{Any, Any}()))
+            end
         end
-    end)
+    )
     @test expected ≈ actual
 end
 
@@ -1023,11 +1048,13 @@ end
     end
     av = 2.0
     bv = 5.0
-    wv = eval(quote
-        let a = $av, b = $bv
-            $(Code.fast_toexpr(w, Dict{Any,Any}()))
+    wv = eval(
+        quote
+            let a = $av, b = $bv
+                $(Code.fast_toexpr(w, Dict{Any, Any}()))
+            end
         end
-    end)
+    )
     @test wv[1:3] == fill(av, 3)
     @test wv[4:6] == fill(bv, 3)
 end
@@ -1035,7 +1062,7 @@ end
 # Helper: build a CodegenState, run codegen for `expr`, and append the result symbol so the
 # block evaluates to the generated buffer (needed for ArrayOp / Fill whose codegen writes
 # into a buffer rather than returning it as the last block statement).
-function _codegen_to_block(ir, expr, rewrites = Dict{Any,Any}())
+function _codegen_to_block(ir, expr, rewrites = Dict{Any, Any}())
     block = Expr(:block)
     cs = Code.CodegenState(block, block, ir, rewrites)
     result_sym = cs(expr)
@@ -1061,8 +1088,14 @@ end
         populate_ir!(ir, sin(a + b))
         replace_node!(ir, a + b, a * b)
         @test !isempty(ir.non_canonical_idxs)
-        expr = Code.fast_toexpr(sin(a + b), ir, Dict{Any,Any}(:sort_addmul => false))
-        result = eval(quote let a = 2.0, b = 3.0; $expr end end)
+        expr = Code.fast_toexpr(sin(a + b), ir, Dict{Any, Any}(:sort_addmul => false))
+        result = eval(
+            quote
+                let a = 2.0, b = 3.0
+                    $expr
+                end
+            end
+        )
         @test result ≈ sin(2.0 * 3.0)
     end
 
@@ -1073,9 +1106,15 @@ end
         replace_node!(ir, a + b, a * b)
         @test !isempty(ir.non_canonical_idxs)
         expr = Code.fast_toexpr(
-            sin(a + b), ir, Dict{Any,Any}(:nanmath => true, :sort_addmul => false)
+            sin(a + b), ir, Dict{Any, Any}(:nanmath => true, :sort_addmul => false)
         )
-        result = eval(quote let a = 2.0, b = 3.0; $expr end end)
+        result = eval(
+            quote
+                let a = 2.0, b = 3.0
+                    $expr
+                end
+            end
+        )
         @test result ≈ sin(2.0 * 3.0)
     end
 
@@ -1085,8 +1124,14 @@ end
             populate_ir!(ir, a + b + c)
             replace_node!(ir, a, d)
             @test !isempty(ir.non_canonical_idxs)
-            expr = Code.fast_toexpr(a + b + c, ir, Dict{Any,Any}(:sort_addmul => false))
-            result = eval(quote let a = 1.0, b = 2.0, c = 3.0, d = 10.0; $expr end end)
+            expr = Code.fast_toexpr(a + b + c, ir, Dict{Any, Any}(:sort_addmul => false))
+            result = eval(
+                quote
+                    let a = 1.0, b = 2.0, c = 3.0, d = 10.0
+                        $expr
+                    end
+                end
+            )
             @test result ≈ 10.0 + 2.0 + 3.0
         end
 
@@ -1094,8 +1139,14 @@ end
             populate_ir!(ir, a * b * c)
             replace_node!(ir, a, d)
             @test !isempty(ir.non_canonical_idxs)
-            expr = Code.fast_toexpr(a * b * c, ir, Dict{Any,Any}(:sort_addmul => false))
-            result = eval(quote let a = 1.0, b = 2.0, c = 3.0, d = 10.0; $expr end end)
+            expr = Code.fast_toexpr(a * b * c, ir, Dict{Any, Any}(:sort_addmul => false))
+            result = eval(
+                quote
+                    let a = 1.0, b = 2.0, c = 3.0, d = 10.0
+                        $expr
+                    end
+                end
+            )
             @test result ≈ 10.0 * 2.0 * 3.0
         end
     end
@@ -1107,8 +1158,14 @@ end
             populate_ir!(ir, a^b)
             replace_node!(ir, a, c)
             @test !isempty(ir.non_canonical_idxs)
-            expr = Code.fast_toexpr(a^b, ir, Dict{Any,Any}(:sort_addmul => false))
-            result = eval(quote let a = 2.0, b = 3.0, c = 4.0; $expr end end)
+            expr = Code.fast_toexpr(a^b, ir, Dict{Any, Any}(:sort_addmul => false))
+            result = eval(
+                quote
+                    let a = 2.0, b = 3.0, c = 4.0
+                        $expr
+                    end
+                end
+            )
             @test result ≈ 4.0^3.0
         end
         # constant exponent: a^2 with a → c
@@ -1116,8 +1173,14 @@ end
             populate_ir!(ir, a^2)
             replace_node!(ir, a, c)
             @test !isempty(ir.non_canonical_idxs)
-            expr = Code.fast_toexpr(a^2, ir, Dict{Any,Any}(:sort_addmul => false))
-            result = eval(quote let a = 2.0, c = 3.0; $expr end end)
+            expr = Code.fast_toexpr(a^2, ir, Dict{Any, Any}(:sort_addmul => false))
+            result = eval(
+                quote
+                    let a = 2.0, c = 3.0
+                        $expr
+                    end
+                end
+            )
             @test result ≈ 3.0^2
         end
     end
@@ -1129,8 +1192,14 @@ end
         populate_ir!(ir, ifelse(cond, b, c))
         replace_node!(ir, b, d)
         @test !isempty(ir.non_canonical_idxs)
-        expr = Code.fast_toexpr(ifelse(cond, b, c), ir, Dict{Any,Any}(:sort_addmul => false))
-        result = eval(quote let a = -1.0, b = 10.0, c = 20.0, d = 30.0; $expr end end)
+        expr = Code.fast_toexpr(ifelse(cond, b, c), ir, Dict{Any, Any}(:sort_addmul => false))
+        result = eval(
+            quote
+                let a = -1.0, b = 10.0, c = 20.0, d = 30.0
+                    $expr
+                end
+            end
+        )
         @test result ≈ 30.0  # a < 0 is true, so uses d (replaced from b)
     end
 
@@ -1140,8 +1209,14 @@ end
         populate_ir!(ir, x[idx1])
         replace_node!(ir, idx1, idx2)
         @test !isempty(ir.non_canonical_idxs)
-        expr = Code.fast_toexpr(x[idx1], ir, Dict{Any,Any}())
-        result = eval(quote let x = [10, 20, 30], idx1 = 1, idx2 = 2; $expr end end)
+        expr = Code.fast_toexpr(x[idx1], ir, Dict{Any, Any}())
+        result = eval(
+            quote
+                let x = [10, 20, 30], idx1 = 1, idx2 = 2
+                    $expr
+                end
+            end
+        )
         @test result == 20  # x[idx2] = x[2] = 20
     end
 
@@ -1152,9 +1227,15 @@ end
         populate_ir!(ir, arr)
         replace_node!(ir, Const{SymReal}(yv), Const{SymReal}(zv))
         @test !isempty(ir.non_canonical_idxs)
-        block = _codegen_to_block(ir, arr, Dict{Any,Any}(:sort_addmul => false))
+        block = _codegen_to_block(ir, arr, Dict{Any, Any}(:sort_addmul => false))
         xdata = [1.0, 2.0, 3.0]; ydata = [10.0, 10.0, 10.0]; zdata = [4.0, 5.0, 6.0]
-        result = eval(quote let xv = $xdata, yv = $ydata, zv = $zdata; $block end end)
+        result = eval(
+            quote
+                let xv = $xdata, yv = $ydata, zv = $zdata
+                    $block
+                end
+            end
+        )
         @test result ≈ xdata .* zdata
     end
 
@@ -1169,7 +1250,13 @@ end
         replace_node!(ir, a, b)
         @test !isempty(ir.non_canonical_idxs)
         block = _codegen_to_block(ir, fill_expr)
-        result = eval(quote let a = 2.0, b = 5.0; $block end end)
+        result = eval(
+            quote
+                let a = 2.0, b = 5.0
+                    $block
+                end
+            end
+        )
         @test result == fill(5.0, 3)
     end
 
@@ -1184,9 +1271,15 @@ end
         populate_ir!(ir, w)
         replace_node!(ir, a, c)
         @test !isempty(ir.non_canonical_idxs)
-        expr = Code.fast_toexpr(w, ir, Dict{Any,Any}(:sort_addmul => false))
+        expr = Code.fast_toexpr(w, ir, Dict{Any, Any}(:sort_addmul => false))
         av = 2.0; bv = 5.0; cv = 7.0
-        result = eval(quote let a = $av, b = $bv, c = $cv; $expr end end)
+        result = eval(
+            quote
+                let a = $av, b = $bv, c = $cv
+                    $expr
+                end
+            end
+        )
         @test result[1:3] == fill(cv, 3)
         @test result[4:6] == fill(bv, 3)
     end
@@ -1199,8 +1292,14 @@ end
             populate_ir!(ir, arr_lit)
             replace_node!(ir, a, d)
             @test !isempty(ir.non_canonical_idxs)
-            expr = Code.fast_toexpr(arr_lit, ir, Dict{Any,Any}())
-            result = eval(quote let a = 1.0, b = 2.0, c = 3.0, d = 10.0; $expr end end)
+            expr = Code.fast_toexpr(arr_lit, ir, Dict{Any, Any}())
+            result = eval(
+                quote
+                    let a = 1.0, b = 2.0, c = 3.0, d = 10.0
+                        $expr
+                    end
+                end
+            )
             @test result ≈ [10.0, 2.0, 3.0]
         end
         # with allocator
@@ -1209,8 +1308,14 @@ end
             replace_node!(ir, a, d)
             @test !isempty(ir.non_canonical_idxs)
             wrapped = Code.with_allocator(ones, arr_lit)
-            expr = Code.fast_toexpr(wrapped, ir, Dict{Any,Any}(:sort_addmul => false))
-            result = eval(quote let a = 1.0, b = 2.0, c = 3.0, d = 10.0; $expr end end)
+            expr = Code.fast_toexpr(wrapped, ir, Dict{Any, Any}(:sort_addmul => false))
+            result = eval(
+                quote
+                    let a = 1.0, b = 2.0, c = 3.0, d = 10.0
+                        $expr
+                    end
+                end
+            )
             @test result ≈ [10.0, 2.0, 3.0]
         end
     end
@@ -1223,9 +1328,15 @@ end
         populate_ir!(ir, _arrayop_term(ex_map))
         replace_node!(ir, Const{SymReal}(bv), Const{SymReal}(cv))
         @test !isempty(ir.non_canonical_idxs)
-        block = _codegen_to_block(ir, ex_map, Dict{Any,Any}(:sort_addmul => false))
+        block = _codegen_to_block(ir, ex_map, Dict{Any, Any}(:sort_addmul => false))
         xdata = [1.0, 2.0, 3.0]; ydata = [10.0, 10.0, 10.0]; zdata = [4.0, 5.0, 6.0]
-        result = eval(quote let av = $xdata, bv = $ydata, cv = $zdata; $block end end)
+        result = eval(
+            quote
+                let av = $xdata, bv = $ydata, cv = $zdata
+                    $block
+                end
+            end
+        )
         @test result ≈ xdata .+ zdata
     end
 
@@ -1237,9 +1348,15 @@ end
         populate_ir!(ir, _arrayop_term(ex_mapred))
         replace_node!(ir, Const{SymReal}(bv), Const{SymReal}(cv))
         @test !isempty(ir.non_canonical_idxs)
-        block = _codegen_to_block(ir, ex_mapred, Dict{Any,Any}(:sort_addmul => false))
+        block = _codegen_to_block(ir, ex_mapred, Dict{Any, Any}(:sort_addmul => false))
         xdata = [1.0, 2.0, 3.0]; ydata = [10.0, 10.0, 10.0]; zdata = [4.0, 5.0, 6.0]
-        result = eval(quote let av = $xdata, bv = $ydata, cv = $zdata; $block end end)
+        result = eval(
+            quote
+                let av = $xdata, bv = $ydata, cv = $zdata
+                    $block
+                end
+            end
+        )
         @test result ≈ sum(xdata .+ zdata)
     end
 end
@@ -1283,15 +1400,15 @@ end
     # Entries 6–20 are symbolic (→ NTuple batching, split across multiple calls because
     # BATCHED_SETINDEX_BATCH_SIZE == 8).
     w = @makearray w[1:20] begin
-        w[1:1]   => [1]
-        w[2:2]   => [1]
-        w[3:3]   => [1]
-        w[4:4]   => [-1]
-        w[5:5]   => [-1]
-        w[6:6]   => [a]
-        w[7:7]   => [b]
-        w[8:8]   => [a + b]
-        w[9:9]   => [2a]
+        w[1:1] => [1]
+        w[2:2] => [1]
+        w[3:3] => [1]
+        w[4:4] => [-1]
+        w[5:5] => [-1]
+        w[6:6] => [a]
+        w[7:7] => [b]
+        w[8:8] => [a + b]
+        w[9:9] => [2a]
         w[10:10] => [2b]
         w[11:11] => [a - b]
         w[12:12] => [3a]
@@ -1306,26 +1423,28 @@ end
     end
     av = 3.0
     bv = 2.0
-    result = eval(quote
-        let a = $av, b = $bv
-            $(Code.fast_toexpr(w, Dict{Any,Any}()))
+    result = eval(
+        quote
+            let a = $av, b = $bv
+                $(Code.fast_toexpr(w, Dict{Any, Any}()))
+            end
         end
-    end)
-    expected = [1.0, 1.0, 1.0, -1.0, -1.0, av, bv, av+bv, 2av, 2bv, av-bv, 3av, av^2, bv^2, av+1, bv+1, av*bv, av-1, bv-1, av+bv+1]
+    )
+    expected = [1.0, 1.0, 1.0, -1.0, -1.0, av, bv, av + bv, 2av, 2bv, av - bv, 3av, av^2, bv^2, av + 1, bv + 1, av * bv, av - 1, bv - 1, av + bv + 1]
     @test result ≈ expected
 
     @testset "later scalar writes overwrite earlier ones" begin
         # Scalar writes to the same index are stored in a Dict; later entries win.
         w2 = @makearray w2[1:20] begin
-            w2[1:1]  => [a]
-            w2[2:2]  => [1]
-            w2[3:3]  => [1]
-            w2[4:4]  => [1]
-            w2[5:5]  => [1]
-            w2[6:6]  => [1]
-            w2[7:7]  => [1]
-            w2[8:8]  => [1]
-            w2[9:9]  => [1]
+            w2[1:1] => [a]
+            w2[2:2] => [1]
+            w2[3:3] => [1]
+            w2[4:4] => [1]
+            w2[5:5] => [1]
+            w2[6:6] => [1]
+            w2[7:7] => [1]
+            w2[8:8] => [1]
+            w2[9:9] => [1]
             w2[10:10] => [1]
             w2[11:11] => [1]
             w2[12:12] => [1]
@@ -1337,13 +1456,15 @@ end
             w2[18:18] => [1]
             w2[19:19] => [1]
             w2[20:20] => [1]
-            w2[1:1]  => Const{SymReal}([b])
+            w2[1:1] => Const{SymReal}([b])
         end
-        result2 = eval(quote
-            let a = $av, b = $bv
-                $(Code.fast_toexpr(w2, Dict{Any,Any}()))
+        result2 = eval(
+            quote
+                let a = $av, b = $bv
+                    $(Code.fast_toexpr(w2, Dict{Any, Any}()))
+                end
             end
-        end)
+        )
         @test result2[1] ≈ bv
         @test all(result2[2:end] .≈ 1.0)
     end
@@ -1353,15 +1474,15 @@ end
         # Scalar writes at indices 1–17 followed by a block write at 18–20.
         # The block write must trigger flushing of all preceding scalar writes.
         w3 = @makearray w3[1:20] begin
-            w3[1:1]   => [1]
-            w3[2:2]   => [1]
-            w3[3:3]   => [1]
-            w3[4:4]   => [1]
-            w3[5:5]   => [1]
-            w3[6:6]   => [1]
-            w3[7:7]   => [1]
-            w3[8:8]   => [1]
-            w3[9:9]   => [1]
+            w3[1:1] => [1]
+            w3[2:2] => [1]
+            w3[3:3] => [1]
+            w3[4:4] => [1]
+            w3[5:5] => [1]
+            w3[6:6] => [1]
+            w3[7:7] => [1]
+            w3[8:8] => [1]
+            w3[9:9] => [1]
             w3[10:10] => [1]
             w3[11:11] => [1]
             w3[12:12] => [1]
@@ -1373,11 +1494,13 @@ end
             w3[18:20] => xv
         end
         xdata = [10.0, 20.0, 30.0]
-        result3 = eval(quote
-            let xv = $xdata
-                $(Code.fast_toexpr(w3, Dict{Any,Any}()))
+        result3 = eval(
+            quote
+                let xv = $xdata
+                    $(Code.fast_toexpr(w3, Dict{Any, Any}()))
+                end
             end
-        end)
+        )
         @test all(result3[1:17] .≈ 1.0)
         @test result3[18:20] ≈ xdata
     end
@@ -1497,11 +1620,13 @@ end
     replace_node!(ir, ir[inner_idx], x .+ 2)
     x_val = [1, 2, 3]
     reference = sum(x_val .+ 2)
-    value = eval(quote
-        let x = $x_val
-            $(Code.fast_toexpr(ir[outer_idx], ir, Dict()))
+    value = eval(
+        quote
+            let x = $x_val
+                $(Code.fast_toexpr(ir[outer_idx], ir, Dict()))
+            end
         end
-    end)
+    )
     @test reference == value
 end
 
@@ -1511,10 +1636,12 @@ end
     rw = Dict()
     rw[Code.LHS_HOOK_KEY] = (_, _, lhs) -> :($lhs::Any)
     expr = Code.fast_toexpr(sin(x), ir, rw)
-    test_repr(expr, quote
-        local var"##cse#0"::Any = x
-        local var"##cse#1"::Any = $sin(var"##cse#0")
-    end)
+    test_repr(
+        expr, quote
+            local var"##cse#0"::Any = x
+            local var"##cse#1"::Any = $sin(var"##cse#0")
+        end
+    )
 end
 
 @testset "Matrix multiplication CSEs common prefixes" begin
@@ -1522,16 +1649,18 @@ end
     ir = IRStructure{SymReal}()
     rw = Dict()
     expr = Code.fast_toexpr((x * y * z) \ (x * y * w), ir, rw)
-    test_repr(expr, quote
-        local var"##cse#0" = x
-        local var"##cse#1" = y
-        local var"##cse#2" = $(*)(var"##cse#0", var"##cse#1")
-        local var"##cse#3" = z
-        local var"##cse#4" = $(*)(var"##cse#2", var"##cse#3")
-        local var"##cse#5" = w
-        local var"##cse#6" = $(*)(var"##cse#2", var"##cse#5")
-        local var"##cse#7" = $(\)(var"##cse#4", var"##cse#6")
-    end)
+    test_repr(
+        expr, quote
+            local var"##cse#0" = x
+            local var"##cse#1" = y
+            local var"##cse#2" = $(*)(var"##cse#0", var"##cse#1")
+            local var"##cse#3" = z
+            local var"##cse#4" = $(*)(var"##cse#2", var"##cse#3")
+            local var"##cse#5" = w
+            local var"##cse#6" = $(*)(var"##cse#2", var"##cse#5")
+            local var"##cse#7" = $(\)(var"##cse#4", var"##cse#6")
+        end
+    )
 end
 
 struct SinMatch <: Code.AbstractMatched
@@ -1540,7 +1669,7 @@ end
 
 function detect_sin(ir::IRStructure, expr)
     idxs = findall(s -> iscall(s) && operation(s) === sin, ir.symbols)
-    isempty(idxs) ? nothing : map(SinMatch, idxs)
+    return isempty(idxs) ? nothing : map(SinMatch, idxs)
 end
 detect_sin(ir::IRStructure, expr, options) = detect_sin(ir, expr)
 
@@ -1551,7 +1680,7 @@ function replace_sin(ir::IRStructure, expr, matches, options)
         node = new_ir[m.idx]
         replace_node!(new_ir, node, term(options.f, only(arguments(node))))
     end
-    new_ir, expr
+    return new_ir, expr
 end
 
 @testset "`OptimizationRule` options" begin
@@ -1562,7 +1691,13 @@ end
         root = populate_ir!(ir, sin(a))
         new_ir, _ = Code.apply_optimization_rule(ir, sin(a), rule)
         expr = Code.fast_toexpr(new_ir[root], new_ir, Dict())
-        eval(quote let a = 0.5; $expr end end)
+        eval(
+            quote
+                let a = 0.5
+                    $expr
+                end
+            end
+        )
     end
 
     rule = OptimizationRule("ReplaceSin", detect_sin, replace_sin, 1)
@@ -1583,7 +1718,7 @@ function rewrite_let(expr::Code.Let, matches, state, options)
     pairs = map(expr.pairs) do p
         Code.Assignment(Code.lhs(p), term(options.f, only(arguments(Code.rhs(p)))))
     end
-    Code.Let(pairs, expr.body, expr.let_block)
+    return Code.Let(pairs, expr.body, expr.let_block)
 end
 
 @testset "`OptimizationRule` options on the `Code.Let` path" begin
@@ -1605,16 +1740,16 @@ end
     f = build(ifelse(x > 0, 1.0, 2x))
     @test only(Base.return_types(f, (BigFloat,))) == BigFloat
     @test @invokelatest(f(big(1.0))) isa BigFloat
-    @test @invokelatest(f(1f0)) === 1.0
-    @test @invokelatest(f(-1f0)) === -2.0f0
+    @test @invokelatest(f(1.0f0)) === 1.0
+    @test @invokelatest(f(-1.0f0)) === -2.0f0
     @test @invokelatest(f(-1)) === -2
     eager = build(ifelse_eager(x > 0, 1.0, 2x))
     @test only(Base.return_types(eager, (BigFloat,))) == BigFloat
-    @test @invokelatest(eager(-1f0)) === -2.0f0
+    @test @invokelatest(eager(-1.0f0)) === -2.0f0
     @test operation(@invokelatest(eager(y))) === ifelse_eager
     zero_lit = build(ifelse(x > 0, 0, 2x))
     @test only(Base.return_types(zero_lit, (BigFloat,))) == BigFloat
-    @test @invokelatest(zero_lit(1f0)) === 0.0f0
+    @test @invokelatest(zero_lit(1.0f0)) === 0.0f0
     @test @invokelatest(zero_lit(3)) === 0
     @test @invokelatest(build(ifelse(x > 0, x, 100000))(Float16(-1))) === 100000
     @test @invokelatest(build(ifelse(x > 0, x, Int64(2)^53 + 1))(-1.0)) === Int64(2)^53 + 1

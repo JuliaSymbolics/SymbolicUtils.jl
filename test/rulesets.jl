@@ -91,9 +91,9 @@ end
         r, th, phi = (SymbolicUtils.Sym{SymbolicUtils.SymReal}(name; type = Real) for name in names)
         expressions = (
             cos(th)^2 + cos(phi)^2 * sin(th)^2 + sin(th)^2 * sin(phi)^2,
-            -r*cos(th)*sin(th) + r*cos(th)*cos(phi)^2*sin(th) + r*cos(th)*sin(th)*sin(phi)^2,
-            r^2*sin(th)^2 + r^2*cos(th)^2*cos(phi)^2 + r^2*cos(th)^2*sin(phi)^2,
-            r^2*cos(phi)^2*sin(th)^2 + r^2*sin(th)^2*sin(phi)^2,
+            -r * cos(th) * sin(th) + r * cos(th) * cos(phi)^2 * sin(th) + r * cos(th) * sin(th) * sin(phi)^2,
+            r^2 * sin(th)^2 + r^2 * cos(th)^2 * cos(phi)^2 + r^2 * cos(th)^2 * sin(phi)^2,
+            r^2 * cos(phi)^2 * sin(th)^2 + r^2 * sin(th)^2 * sin(phi)^2,
         )
 
         @test unwrap_const(simplify(expressions[1])) == 1
@@ -106,15 +106,15 @@ end
 @testset "Trig factoring applies inside larger sums" begin
     @syms a::Real c::Real r::Real x::Real
     expressions = (
-        c + r*cos(x)^2 - r*sin(x)^2,
-        a + r*sin(x)^2 - r*cos(x)^2,
-        c + r*tan(x)^2 - r*sec(x)^2,
-        c + r*cot(x)^2 - r*csc(x)^2,
-        a + r*cosh(x)^2 - r*sinh(x)^2,
+        c + r * cos(x)^2 - r * sin(x)^2,
+        a + r * sin(x)^2 - r * cos(x)^2,
+        c + r * tan(x)^2 - r * sec(x)^2,
+        c + r * cot(x)^2 - r * csc(x)^2,
+        a + r * cosh(x)^2 - r * sinh(x)^2,
     )
     expected = (
-        c + r*cos(2x),
-        a - r*cos(2x),
+        c + r * cos(2x),
+        a - r * cos(2x),
         c - r,
         c - r,
         a + r,
@@ -123,11 +123,11 @@ end
     for (expression, result) in zip(expressions, expected)
         @test isequal(simplify(expression), result)
     end
-    @test isequal(simplify(sum(r*sin(i*x)^2 + r*cos(i*x)^2 for i in 1:5)), 5r)
+    @test isequal(simplify(sum(r * sin(i * x)^2 + r * cos(i * x)^2 for i in 1:5)), 5r)
 end
 
 @testset "LiteralReal" begin
-    @syms x1 x2 vartype=TreeReal
+    @syms x1 x2 vartype = TreeReal
     s = cos(x1 * 3.2) - x2 * 5.8 + x2 * 1.2
     @eqtest s == cos(x1 * 3.2) - x2 * 5.8 + x2 * 1.2
 
@@ -196,9 +196,9 @@ end
         abs(cos(t)) < 0.2 && continue
         abs(sin(t)) < 0.2 && continue
         @test Float64(unwrap_const(substitute(simplify(tan(x)^2 - sec(x)^2), Dict(x => t)))) ≈
-              (tan(t)^2 - sec(t)^2) atol=1e-10
+            (tan(t)^2 - sec(t)^2) atol = 1.0e-10
         @test Float64(unwrap_const(substitute(simplify(cot(x)^2 - csc(x)^2), Dict(x => t)))) ≈
-              (cot(t)^2 - csc(t)^2) atol=1e-10
+            (cot(t)^2 - csc(t)^2) atol = 1.0e-10
     end
 
     # 1 - cos² / sin² and scaled a - a*trig²
@@ -206,8 +206,8 @@ end
     @eqtest simplify(1 - sin(x)^2) == cos(x)^2
     @eqtest simplify(2 - 2cos(x)^2) == 2sin(x)^2
     @eqtest simplify(2 - 2sin(x)^2) == 2cos(x)^2
-    @eqtest simplify(a - a*sin(x)^2) == a*cos(x)^2
-    @eqtest simplify(a - a*cos(x)^2) == a*sin(x)^2
+    @eqtest simplify(a - a * sin(x)^2) == a * cos(x)^2
+    @eqtest simplify(a - a * cos(x)^2) == a * sin(x)^2
     @eqtest simplify(3 - 2cos(x)^2) == 3 - 2cos(x)^2
     # 2a - 2a*cos² needs a scaled-coeff rule; omitted (perf vs coverage trade-off)
 
@@ -244,10 +244,10 @@ end
 
     # Fractional and nested powers shouldn't unconditionally fold
     # See https://github.com/JuliaSymbolics/SymbolicUtils.jl/pull/1077
-    @eqtest simplify((a^2)^(1//2)) == abs(a)
-    @eqtest simplify((b^2)^(1/2)) == abs(b)
-    @eqtest simplify((a^2.0)^(1//2)) == abs(a)
-    @eqtest simplify((b^2.0)^(1/2)) == abs(b)
+    @eqtest simplify((a^2)^(1 // 2)) == abs(a)
+    @eqtest simplify((b^2)^(1 / 2)) == abs(b)
+    @eqtest simplify((a^2.0)^(1 // 2)) == abs(a)
+    @eqtest simplify((b^2.0)^(1 / 2)) == abs(b)
 
     # log/exp inverses — https://github.com/JuliaSymbolics/SymbolicUtils.jl/issues/1047
     @eqtest simplify(log(exp(a))) == a
@@ -265,7 +265,7 @@ end
     @eqtest simplify(abs(r)^2) == r^2
     @eqtest simplify(abs(abs(r))) == abs(r)
     @eqtest simplify(sqrt(r^2)) == abs(r)
-    @eqtest simplify((r^2)^(1//2)) == abs(r)
+    @eqtest simplify((r^2)^(1 // 2)) == abs(r)
     @eqtest simplify(abs(-2 * r)) == abs(2 * r)
     @test unwrap_const(simplify(term(abs, -2))) == 2
     @test unwrap_const(simplify(substitute(abs(z), Dict(z => -2)))) == 2
@@ -274,7 +274,7 @@ end
     @eqtest simplify(abs(z)^2) == abs(z)^2
     # sqrt(z^2) = ±z ≠ |z| for complex z — do not fold either spelling
     @eqtest simplify(sqrt(z^2)) == sqrt(z^2)
-    @eqtest simplify((z^2)^(1//2)) == sqrt(z^2)
+    @eqtest simplify((z^2)^(1 // 2)) == sqrt(z^2)
 end
 
 @testset "simplify_fractions" begin
@@ -284,8 +284,14 @@ end
 
 @testset "Depth" begin
     @syms x
-    R = Rewriters.Postwalk(Rewriters.Chain([@rule(sin(~x) => cos(~x)),
-        @rule(1 + ~x => ~x - 1)]))
+    R = Rewriters.Postwalk(
+        Rewriters.Chain(
+            [
+                @rule(sin(~x) => cos(~x)),
+                @rule(1 + ~x => ~x - 1),
+            ]
+        )
+    )
     @eqtest R(sin(sin(sin(x + 1)))) == cos(cos(cos(x - 1)))
     #@eqtest R(sin(sin(sin(x + 1))), depth=2) == cos(cos(sin(x + 1)))
 end
@@ -306,11 +312,15 @@ end
 
 @testset "Threading" begin
     @syms a b c d
-    ex = (((0.6666666666666666 / (c / 1)) + ((1 * a) / (c / 1))) +
-          (1.0 / (((1 * d) / (1 + b)) * (1 / b)))) +
-         ((((1 * a) + (1 * a)) / ((2.0 * (d + 1)) / 1.0)) +
-          ((((d * 1) / (1 + c)) * 2.0) / ((1 / d) + (1 / c))))
-    @eqtest simplify(ex) == simplify(ex, threaded=true, thread_subtree_cutoff=3)
+    ex = (
+        ((0.6666666666666666 / (c / 1)) + ((1 * a) / (c / 1))) +
+            (1.0 / (((1 * d) / (1 + b)) * (1 / b)))
+    ) +
+        (
+        (((1 * a) + (1 * a)) / ((2.0 * (d + 1)) / 1.0)) +
+            ((((d * 1) / (1 + c)) * 2.0) / ((1 / d) + (1 / c)))
+    )
+    @eqtest simplify(ex) == simplify(ex, threaded = true, thread_subtree_cutoff = 3)
     @test SymbolicUtils.node_count(a + b * c / d) == 7
 end
 
@@ -319,13 +329,23 @@ end
     # `nothing` (same as serial); otherwise Const{nothing} breaks getindex rebuilds.
     @syms T[1:2] Ca[1:2] CO3[1:2] Ω[1:2]
     @syms atmtoPa aspₐ bsp csp dsp rsp sal_val pressure
-    eq = Ω[2] - (Ca[2] * CO3[2] * exp((-atmtoPa * (aspₐ - bsp * (T[2])) * pressure +
-                                        (atmtoPa^2) * (csp - dsp * (T[2])) * (pressure^2)) /
-                                       (rsp * (T[2])))) /
-                (1.5 * exp(316.9463 + sqrt(sal_val) * (1.6233 + -118.64 / (T[2])) -
-                           0.06999 * sal_val - 48.7537 * log((T[2])) + -13348.09 / (T[2])))
-    serial = simplify(eq; expand=false, threaded=false)
-    threaded = simplify(eq; expand=false, threaded=true, thread_subtree_cutoff=3)
+    eq = Ω[2] - (
+        Ca[2] * CO3[2] * exp(
+            (
+                -atmtoPa * (aspₐ - bsp * (T[2])) * pressure +
+                    (atmtoPa^2) * (csp - dsp * (T[2])) * (pressure^2)
+            ) /
+                (rsp * (T[2]))
+        )
+    ) /
+        (
+        1.5 * exp(
+            316.9463 + sqrt(sal_val) * (1.6233 + -118.64 / (T[2])) -
+                0.06999 * sal_val - 48.7537 * log((T[2])) + -13348.09 / (T[2])
+        )
+    )
+    serial = simplify(eq; expand = false, threaded = false)
+    threaded = simplify(eq; expand = false, threaded = true, thread_subtree_cutoff = 3)
     @eqtest serial == threaded
 end
 
@@ -334,8 +354,8 @@ end
     r = @rule(sin(~x) => cos(~x))
     ex = sin(a) + b * sin(Ω[1])
     for Walk in (Rewriters.Prewalk, Rewriters.Postwalk)
-        serial = Walk(r; threaded=false)(ex)
-        threaded = Walk(r; threaded=true, thread_cutoff=1)(ex)
+        serial = Walk(r; threaded = false)(ex)
+        threaded = Walk(r; threaded = true, thread_cutoff = 1)(ex)
         @eqtest serial == threaded
         @eqtest serial == cos(a) + b * cos(Ω[1])
     end

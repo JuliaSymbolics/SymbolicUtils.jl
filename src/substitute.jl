@@ -222,7 +222,9 @@ function (s::DefaultSubstituter{Fold})(ex::BasicSymbolic{T}) where {T, Fold}
 end
 
 const ExactNumber = Union{Integer, Rational, Complex{<:Union{Integer, Rational}}}
-const MachineInteger = Union{Bool, Base.BitInteger}
+const MachineInteger = Union{
+    Bool, Int8, Int16, Int32, Int64, Int128, UInt8, UInt16, UInt32, UInt64, UInt128,
+}
 const MachineExact = Union{MachineInteger, Rational{<:MachineInteger}}
 const MachineExactNumber = Union{MachineExact, Complex{<:MachineExact}}
 

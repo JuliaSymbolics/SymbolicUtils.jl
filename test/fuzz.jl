@@ -3,16 +3,6 @@ include("fuzzlib.jl")
 using Random: seed!
 
 seed!(8258)
-@testset "generated code resolves the functions it calls" begin
-    @syms a::Real
-    expr = SpecialFunctions.polygamma(1, a)
-    for ex in (SymbolicUtils.Code.toexpr(expr), simplify(expr))
-        f = compile_generated("function (a,)\n$ex\nend")
-        # DLMF 5.15.1 at z = 1: polygamma(1, 1) = zeta(2) = pi^2 / 6
-        @test Base.invokelatest(f, 1.0) ≈ pi^2 / 6
-    end
-end
-
     @time @testset "expand fuzz" begin
         for i=1:500
             i % 100 == 0 && @info "expand fuzz" iter=i

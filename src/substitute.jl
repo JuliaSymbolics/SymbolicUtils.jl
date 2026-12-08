@@ -171,6 +171,13 @@ function (s::DefaultSubstituter{Fold})(ex::BasicSymbolic{T}) where {T, Fold}
         result = get(s.cache, ex, nothing)
         result === nothing || return result
     end
+    result = _substitute_product_root(s, s.dict, s.filter, Val{Fold}(), ex)
+    if result !== nothing
+        if s.cache !== nothing
+            s.cache[ex] = result
+        end
+        return result
+    end
     op = operation(ex)
     # We need to `unwrap_const` because `op` could be a symbolic function with
     # a substitution in `s.dict`, in which case this method will be called recursively
@@ -212,6 +219,71 @@ function (s::DefaultSubstituter{Fold})(ex::BasicSymbolic{T}) where {T, Fold}
         s.cache[ex] = result
     end
     return result
+end
+
+const ExactNumber = Union{Integer, Rational, Complex{<:Union{Integer, Rational}}}
+const MachineInteger = Union{Bool, Base.BitInteger}
+const MachineExact = Union{MachineInteger, Rational{<:MachineInteger}}
+const MachineExactNumber = Union{MachineExact, Complex{<:MachineExact}}
+
+# `BigFloat` powers of negative numbers return `NaN`; `Float64` ones throw a `DomainError`
+# like the unwidened power does. `x^(n // d)` would round `n / d` to `Float64` first.
+function _root_power(x, e)
+    x isa Real && x < 0 && return Float64(x)^e
+    return e isa Rational ? x^(big(numerator(e)) / big(denominator(e))) : x^e
+end
+
+# Substitute into `sqrt(radicand)` or `radicand^e` (non-integer `e`), where `radicand` is a
+# product. Rebuilding the radicand first would multiply machine integers, which wrap, so the
+# exact factors are multiplied in `BigInt` arithmetic instead. `subst` substitutes into a
+# subexpression. Returns `nothing` if the ordinary substitution applies.
+function _substitute_product_root(subst::S, rules, filterer::F, ::Val{Fold}, ex::BasicSymbolic{T}) where {S, F, Fold, T}
+    radicand, exponent = @match ex begin
+        BSImpl.Term(; f, args) && if f === sqrt && length(args) == 1 end => (args[1], nothing)
+        BSImpl.Term(; f, args) && if f === (^) && length(args) == 2 end => begin
+            e = unwrap_const(subst(args[2]))
+            e isa Number && !safe_isinteger(e) || return nothing
+            (args[1], e)
+        end
+        _ => return nothing
+    end
+    ismul(radicand) && !haskey(rules, radicand) && filterer(radicand) || return nothing
+
+    exact = big(1)
+    symbolic = ArgsT{T}()
+    has_machine_value = false
+    for factor in arguments(radicand)
+        base, n = @match factor begin
+            BSImpl.Term(; f, args) && if f === (^) && isconst(args[2]) end => begin
+                p = unwrap_const(args[2])
+                p isa Real && p > 0 && safe_isinteger(p) ? (args[1], Int(p)) : (factor, 1)
+            end
+            _ => (factor, 1)
+        end
+        # A rule for the whole power, or a filtered one, takes the ordinary path.
+        base === factor || !haskey(rules, factor) && filterer(factor) || return nothing
+        value = unwrap_const(isconst(base) ? base : subst(base))
+        has_machine_value |= !isconst(base) && value isa MachineExactNumber
+        if value isa ExactNumber
+            exact *= _widen_coeff(value)^n
+        elseif value isa BasicSymbolic{T}
+            push!(symbolic, value^n)
+        else
+            return nothing
+        end
+    end
+    has_machine_value || return nothing
+
+    # `sqrt` of constants stays unevaluated without `fold`, a power does not.
+    if isempty(symbolic) && (Fold || exponent !== nothing)
+        value = exponent === nothing ? sqrt(exact) : _root_power(exact, exponent)
+        return Const{T}(_narrow_coeff(value, exponent isa BigFloat))
+    end
+    push!(symbolic, Const{T}(_narrow_coeff(exact, false)))
+    newradicand = mul_worker(T, symbolic)
+    newargs = exponent === nothing ? ArgsT{T}((newradicand,)) :
+        ArgsT{T}((newradicand, Const{T}(exponent)))
+    return maketerm(BasicSymbolic{T}, operation(ex), newargs, metadata(ex))::BasicSymbolic{T}
 end
 
 function combine_fold(::Type{T}, op, args::Union{ROArgsT{T}, ArgsT{T}}, meta::MetadataT, can_fold::Bool) where {T}

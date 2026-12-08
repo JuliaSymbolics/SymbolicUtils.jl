@@ -988,9 +988,9 @@ function _replicated_scalar_entry(::Type{Any}, entry, row, j)
 end
 
 # Keeps a selected entry next to the variable that shares its product during CSE.
-_shared_replicated_entry(entry, _product) = entry
-promote_symtype(::typeof(_shared_replicated_entry), T::TypeT, ::TypeT) = T
-promote_shape(::typeof(_shared_replicated_entry), ::ShapeT, ::ShapeT) = ShapeVecT()
+_shared_replicated_entry(entry, _product, _target...) = entry
+promote_symtype(::typeof(_shared_replicated_entry), T::TypeT, ::TypeT, ::TypeT...) = T
+promote_shape(::typeof(_shared_replicated_entry), ::ShapeT, ::ShapeT, ::ShapeT...) = ShapeVecT()
 
 _is_replication_product(x) = iscall(x) && operation(x) === _replicated_column_product
 promote_shape(::typeof(_replicated_column_product), ::ShapeT, ::ShapeT) = ShapeVecT()

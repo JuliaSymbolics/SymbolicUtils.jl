@@ -27,6 +27,14 @@ Base.:*(a::Float64, b::NamedScale) = a * b.value
 Base.muladd(a::Float64, b::NamedScale, c::Float64) = muladd(a, b.value, c)
 Base.iszero(a::NamedScale) = iszero(a.value)
 
+# Shares storage with `data` without reporting it to `Base.mightalias`.
+struct HiddenAlias <: AbstractMatrix{Float64}
+    data::Matrix{Float64}
+end
+Base.size(a::HiddenAlias) = size(a.data)
+Base.getindex(a::HiddenAlias, i::Int) = a.data[i]
+Base.setindex!(a::HiddenAlias, v, i::Int) = (a.data[i] = v)
+
 struct WritingMatrix <: AbstractMatrix{Float64}
     target::Matrix{Float64}
 end
@@ -247,6 +255,35 @@ end
         backing = [1.0; 2.0;;]
         @test Base.invokelatest(f, backing, view(backing, :, :)) == [1.0; 1.0;;]
         @test backing == [1.0; 1.0;;]
+
+        backing = [1.0; 2.0;;]
+        Base.invokelatest(f, HiddenAlias(backing), view(backing, :, :))
+        @test backing == [1.0; 1.0;;]
+    end
+
+    @testset "CSE keeps stores ordered when only a slice parent or the row is aliased" begin
+        @syms X[1:2, 1:2]::Float64 R[1:1, 1:3]::Float64 O[1:2, 1:3]::Float64
+        row = ones(1, 3)
+        sliced = scalarize((X[:, 1:1] * row)[:, 2:3])
+        symbolic_row = map(e -> substitute(e, Dict(Const{SymReal}(row) => R); fold = Val(false)), sliced)
+        stores(entries, i, j) = SetArray(false, O, [AtIndex(i, entries[1, 1]), AtIndex(j, entries[2, 2])])
+        twice = Let([Assignment(:first, stores(sliced, 2, 1)), Assignment(:second, stores(sliced, 2, 1))], O, false)
+        apart(backing) = (view(copy(backing), :, :), view([1.0 3.0 4.0], :, :))
+        column_alias(backing) = (view(backing, :, :), ones(1, 3))
+        row_alias(backing) = (view(copy(backing), :, :), view(backing, 1:1, :))
+        for (body, bind, expected) in (
+                (stores(sliced, 2, 1), column_alias, [1.0 3.0 4.0; 1.0 5.0 6.0]),
+                (twice, column_alias, [1.0 3.0 4.0; 1.0 5.0 6.0]),
+                (stores(symbolic_row, 5, 1), row_alias, [6.0 3.0 3.0; 2.0 5.0 6.0]),
+                (stores(symbolic_row, 5, 1), apart, [8.0 3.0 3.0; 2.0 5.0 6.0]),
+            )
+            for optimize in (identity, cse)
+                f = eval(toexpr(Func([O, X, R], [], optimize(body))))
+                backing = [1.0 3.0 4.0; 2.0 5.0 6.0]
+                Base.invokelatest(f, backing, bind(backing)...)
+                @test backing == expected
+            end
+        end
     end
 
     @testset "Bindings discovered after replacing a replication column" begin
@@ -375,6 +412,18 @@ end
             @test reinterpret(UInt64, actual) == reinterpret(UInt64, expected)
             return @allocated Base.invokelatest(f, input)
         end
+
+        function fill_allocations(n)
+            @syms X[1:n, 1:1]::Float64 out[1:n, 1:1]::Float64
+            entries = scalarize((X * ones(1, n))[:, 2:2])
+            f = eval(toexpr(Func([out, X], [], cse(SetArray(false, out, entries)))))
+            input = view(reshape(collect(1.0:n), n, 1), :, :)
+            output = zeros(n, 1)
+            Base.invokelatest(f, output, input)
+            @test output == input
+            return @allocated Base.invokelatest(f, output, input)
+        end
+        @test fill_allocations(96) < 5 * fill_allocations(48)
 
         for generate in codegens, optimize in (identity, cse), wrap in (identity, x -> view(x, :, :))
             small = column_allocations(generate, optimize, 48, wrap)

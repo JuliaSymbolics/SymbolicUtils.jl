@@ -146,13 +146,11 @@ function _split_arrterm_scalar_coeff(::Type{T}, ex::BasicSymbolic{T}) where {T}
 end
 _split_arrterm_scalar_coeff(::Type{T}, ex) where {T} = one_of_vartype(T), Const{T}(ex)
 
-# Accumulates `(key, exp)` pairs of one factor of `mul_worker` into the parallel
-# vectors `keys`/`vals` (with `index` a positional key index). For MUL children the
-# whole sorted dict is appended verbatim — uniqueness is guaranteed because
-# canonical MUL keys only collide when they are `isequal`, which the positional
-# index merges — and anything else contributes a single entry. Constant factors
-# multiply into `num_coeff`; `Div` recurses with num/den swapped.
-function _mul_accumulate_flat!(::Type{T}, keys, vals, index, num_coeff, den_coeff, dkeys, dvals, dindex, term) where {T}
+# Appends `(key, exp)` pairs of one factor of `mul_worker` to the parallel vectors
+# `keys`/`vals` without deduplication. For MUL children the whole dict is appended
+# verbatim — duplicates are combined when the vectors are sorted at the end.
+# Constant factors multiply into `num_coeff`; `Div` recurses with num/den swapped.
+function _mul_accumulate_flat!(::Type{T}, keys, vals, num_coeff, den_coeff, dkeys, dvals, term) where {T}
     @nospecialize term
     if term isa BasicSymbolic{T}
         @match term begin
@@ -162,26 +160,30 @@ function _mul_accumulate_flat!(::Type{T}, keys, vals, index, num_coeff, den_coef
                 dk = dict.keys
                 dv = dict.vals
                 @inbounds for i in eachindex(dk)
-                    _accumulate_flat!(keys, vals, index, dk[i], dv[i])
+                    push!(keys, dk[i])
+                    push!(vals, dv[i])
                 end
             end
             BSImpl.Term(; f, args) && if f === (^) && !isconst(args[1]) && isconst(args[2]) end => begin
                 base, exp = args
-                _accumulate_flat!(keys, vals, index, base, unwrap_const(exp))
+                push!(keys, base)
+                push!(vals, unwrap_const(exp))
             end
             BSImpl.Div(; num, den) => begin
-                _mul_accumulate_flat!(T, keys, vals, index, num_coeff, den_coeff, dkeys, dvals, dindex, num)
-                _mul_accumulate_flat!(T, dkeys, dvals, dindex, den_coeff, num_coeff, keys, vals, index, den)
+                _mul_accumulate_flat!(T, keys, vals, num_coeff, den_coeff, dkeys, dvals, num)
+                _mul_accumulate_flat!(T, dkeys, dvals, den_coeff, num_coeff, keys, vals, den)
             end
             x => begin
-                _accumulate_flat!(keys, vals, index, x, 1)
+                push!(keys, x)
+                push!(vals, 1)
             end
         end
     elseif term isa BasicSymbolic{SymReal} || term isa BasicSymbolic{SafeReal}
         error(LazyString("Cannot operate on symbolics with different vartypes. Found `", T, "` and `", vartype(term), "`."))
     elseif term isa AbstractIrrational
         base = BSImpl.Term{T}(identity, ArgsT{T}((Const{T}(term),)); type = Real, shape = ShapeVecT())
-        _accumulate_flat!(keys, vals, index, base, 1)
+        push!(keys, base)
+        push!(vals, 1)
     else
         num_coeff[] *= term
     end
@@ -227,10 +229,8 @@ mutable struct MulWorkerBuffer{T}
     den_dict::ACDict{T}
     nflatkeys::Vector{BasicSymbolic{T}}
     nflatvals::Vector{Number}
-    nindex::Dict{BasicSymbolic{T}, Int}
     dflatkeys::Vector{BasicSymbolic{T}}
     dflatvals::Vector{Number}
-    dindex::Dict{BasicSymbolic{T}, Int}
     const num_coeff::Base.RefValue{PolyCoeffT}
     const den_coeff::Base.RefValue{PolyCoeffT}
     busy::Bool
@@ -238,8 +238,8 @@ end
 
 function MulWorkerBuffer{T}() where {T}
     MulWorkerBuffer{T}(ACDict{T}(), ACDict{T}(),
-                       BasicSymbolic{T}[], Number[], Dict{BasicSymbolic{T}, Int}(),
-                       BasicSymbolic{T}[], Number[], Dict{BasicSymbolic{T}, Int}(),
+                       BasicSymbolic{T}[], Number[],
+                       BasicSymbolic{T}[], Number[],
                        Ref{PolyCoeffT}(1), Ref{PolyCoeffT}(1), false)
 end
 
@@ -248,10 +248,8 @@ function Base.empty!(mwb::MulWorkerBuffer)
     empty!(mwb.den_dict)
     empty!(mwb.nflatkeys)
     empty!(mwb.nflatvals)
-    empty!(mwb.nindex)
     empty!(mwb.dflatkeys)
     empty!(mwb.dflatvals)
-    empty!(mwb.dindex)
     mwb.num_coeff[] = 1
     mwb.den_coeff[] = 1
     return mwb
@@ -297,10 +295,8 @@ function (mwb::MulWorkerBuffer{T})(terms) where {T}
     if use_flat
         nfk = mwb.nflatkeys
         nfv = mwb.nflatvals
-        ni = mwb.nindex
         dfk = mwb.dflatkeys
         dfv = mwb.dflatvals
-        di = mwb.dindex
         for term in terms
             term = unwrap(term)
             if _is_array_of_symbolics(term)
@@ -310,7 +306,7 @@ function (mwb::MulWorkerBuffer{T})(terms) where {T}
             type = promote_symtype(*, type, symtype(term))
             if is_array_shape(sh)
                 coeff, arrterm = _split_arrterm_scalar_coeff(T, term)
-                _mul_accumulate_flat!(T, nfk, nfv, ni, num_coeff, den_coeff, dfk, dfv, di, coeff)
+                _mul_accumulate_flat!(T, nfk, nfv, num_coeff, den_coeff, dfk, dfv, coeff)
                 if iscall(arrterm) && operation(arrterm) === (*)
                     append!(arrterms, arguments(arrterm))
                 else
@@ -318,10 +314,10 @@ function (mwb::MulWorkerBuffer{T})(terms) where {T}
                 end
                 continue
             end
-            _mul_accumulate_flat!(T, nfk, nfv, ni, num_coeff, den_coeff, dfk, dfv, di, term)
+            _mul_accumulate_flat!(T, nfk, nfv, num_coeff, den_coeff, dfk, dfv, term)
         end
-        num_dict = isempty(nfk) ? ACDict{T}() : ACVecDict{BasicSymbolic{T}}(nfk, nfv)::ACDict{T}
-        den_dict = isempty(dfk) ? ACDict{T}() : ACVecDict{BasicSymbolic{T}}(dfk, dfv)::ACDict{T}
+        num_dict = isempty(nfk) ? ACDict{T}() : ACVecDict_combine(nfk, nfv)::ACDict{T}
+        den_dict = isempty(dfk) ? ACDict{T}() : ACVecDict_combine(dfk, dfv)::ACDict{T}
         mwb.nflatkeys = BasicSymbolic{T}[]
         mwb.nflatvals = Number[]
         mwb.dflatkeys = BasicSymbolic{T}[]

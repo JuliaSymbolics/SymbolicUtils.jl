@@ -60,19 +60,17 @@ mutable struct AddWorkerBuffer{T}
     dict::ACDict{T}
     flatkeys::Vector{BasicSymbolic{T}}
     flatvals::Vector{Number}
-    index::Dict{BasicSymbolic{T}, Int}
     busy::Bool
 end
 
 function AddWorkerBuffer{T}() where {T}
-    AddWorkerBuffer{T}(ACDict{T}(), BasicSymbolic{T}[], Number[], Dict{BasicSymbolic{T}, Int}(), false)
+    AddWorkerBuffer{T}(ACDict{T}(), BasicSymbolic{T}[], Number[], false)
 end
 
 function Base.empty!(awb::AddWorkerBuffer)
     empty!(awb.dict)
     empty!(awb.flatkeys)
     empty!(awb.flatvals)
-    empty!(awb.index)
     return awb
 end
 
@@ -155,31 +153,10 @@ function _add_summand(::Type{T}, term, coeffref) where {T}
     end
 end
 
-# Split the input terms of `add_worker` into constant contribution, flattened ADD
-# children, and remaining single terms. Returns `(newcoeff, adds, others, type)`
-# where `adds` is a vector of the ADD-typed `AddMul` subexpressions.
-function _classify_add_terms(::Type{T}, terms) where {T}
-    newcoeff = Ref{Any}(0)
-    adds = Any[]
-    others = Any[]
-    type::TypeT = symtype(Const{T}(first(terms)))
-    for term in terms
-        term = unwrap(term)
-        if _is_array_of_symbolics(term)
-            term = Const{T}(term)
-        end
-        type = promote_symtype(+, type, symtype(term))
-        if term isa BasicSymbolic{T} && MData.isa_variant(term, BSImpl.AddMul{T}) && term.variant === AddMulVariant.ADD
-            newcoeff[] = newcoeff[] .+ term.coeff
-            push!(adds, term)
-        else
-            if term isa BasicSymbolic && !(term isa BasicSymbolic{T})
-                error(LazyString("Cannot operate on symbolics with different vartypes. Found `", T, "` and `", vartype(term), "`."))
-            end
-            push!(others, term)
-        end
-    end
-    return newcoeff[], adds, others, type
+# Test whether `term` is an ADD-variant `AddMul` of vartype `T` — i.e. flattenable
+# into the output sum.
+@inline function _is_add_variant(::Type{T}, term) where {T}
+    return term isa BasicSymbolic{T} && MData.isa_variant(term, BSImpl.AddMul{T}) && term.variant === AddMulVariant.ADD
 end
 
 function (awb::AddWorkerBuffer{T})(terms) where {T}
@@ -192,78 +169,175 @@ function (awb::AddWorkerBuffer{T})(terms) where {T}
     end
     empty!(awb)
     shape = _added_shape(terms)
-    newcoeff, adds, others, type = _classify_add_terms(T, terms)
-    coeffref = Ref{Any}(newcoeff)
 
-    nontrivial = length(adds) + length(others)
-
-    if nontrivial <= AC_MERGE_SMALL_INPUT_MAX
-        # Small input: merge-sort-style paired iteration over the (already sorted)
-        # ADD dicts, plus insertion of the few single terms.
-        result = _add_small_merge(T, awb, adds, others, coeffref)
-        owned = result !== awb.dict
-        var = _finish_add(T, result, coeffref[], type, shape)
-        if !owned
-            @match var begin
-                BSImpl.AddMul(; dict) && if dict === result end => (awb.dict = ACDict{T}())
-                _ => nothing
+    # Count non-trivial inputs (ADD children plus single terms); constants do not
+    # affect the choice of accumulation strategy.
+    nadds = 0
+    nothers = 0
+    for term in terms
+        term = unwrap(term)
+        if term isa BasicSymbolic{T}
+            if _is_add_variant(T, term)
+                nadds += 1
+            elseif MData.isa_variant(term, BSImpl.Const)
+                # folds into coefficient
+            else
+                nothers += 1
             end
+        elseif !(term isa Number || term isa AbstractArray)
+            nothers += 1
         end
-        return var
+    end
+
+    if nadds + nothers <= AC_MERGE_SMALL_INPUT_MAX
+        return _add_small(T, awb, terms, shape)
     else
-        # Large input: SymJ-style flat-buffer accumulation with positional index,
-        # sorted once at the end.
-        flatkeys = awb.flatkeys
-        flatvals = awb.flatvals
-        index = awb.index
-        for a in adds
-            d = a.dict
-            dk = d.keys
-            dv = d.vals
-            @inbounds for i in eachindex(dk)
-                _accumulate_flat!(flatkeys, flatvals, index, dk[i], dv[i])
-            end
-        end
-        for term in others
-            kv = _add_summand(T, term, coeffref)
-            kv === nothing && continue
-            _accumulate_flat!(flatkeys, flatvals, index, kv[1], kv[2])
-        end
-        result = isempty(flatkeys) ? ACDict{T}() : ACVecDict{BasicSymbolic{T}}(flatkeys, flatvals)::ACDict{T}
-        # transfer ownership of the buffers: they are captured in `result`
-        awb.flatkeys = BasicSymbolic{T}[]
-        awb.flatvals = Number[]
-        return _finish_add(T, result, coeffref[], type, shape)
+        return _add_large(T, awb, terms, shape)
     end
 end
 
-# Merge the sorted dicts of up to `AC_MERGE_SMALL_INPUT_MAX` ADD children pairwise
-# (linear-time merge-sort-style iteration), then insert the remaining single terms.
-# Returns the result dict; it is `awb.dict` exactly when no ADD child was present
-# (so the caller must apply the buffer-ownership protocol).
-function _add_small_merge(::Type{T}, awb::AddWorkerBuffer{T}, adds, others, coeffref) where {T}
-    K = BasicSymbolic{T}
-    acc = nothing # ACVecDict or nothing
-    for a in adds
-        if acc === nothing
-            acc = copy(a.dict)
+# Small input (<= `AC_MERGE_SMALL_INPUT_MAX` non-trivial terms): merge the sorted
+# dicts of ADD children pairwise with merge-sort-style iteration, insert the few
+# single terms into the sorted result. The per-term loop structure mirrors the
+# original worker so canonicalization behavior is identical.
+function _add_small(::Type{T}, awb::AddWorkerBuffer{T}, terms, shape) where {T}
+    type::TypeT = symtype(Const{T}(first(terms)))
+    newcoeff = Ref{Any}(0)
+    zref = Ref(0)
+    result = awb.dict
+    result_owned = false  # true once `result` is a fresh merge output, not the buffer
+    for term in terms
+        term = unwrap(term)
+        if _is_array_of_symbolics(term)
+            term = Const{T}(term)
+        end
+        type = promote_symtype(+, type, symtype(term))
+        if term isa BasicSymbolic{T}
+            @match term begin
+                BSImpl.Const(; val) => (newcoeff[] = newcoeff[] .+ val)
+                BSImpl.AddMul(; coeff, dict, variant, shape, type, metadata) => begin
+                    @match variant begin
+                        AddMulVariant.ADD => begin
+                            newcoeff[] = newcoeff[] .+ coeff
+                            if isempty(result) && !result_owned
+                                # seed the buffer with a bulk copy of the sorted vectors
+                                append!(result.keyhashes, dict.keyhashes)
+                                append!(result.keys, dict.keys)
+                                append!(result.vals, dict.vals)
+                                zref[] += count(iszero, dict.vals)
+                            else
+                                merged = merge_acvecdicts(result, dict; dropzeros = true)
+                                result = merged
+                                result_owned = true
+                            end
+                        end
+                        AddMulVariant.MUL => begin
+                            newterm = Mul{T}(1, dict; shape, type, metadata)
+                            _accumulate!(result, newterm, coeff, zref)
+                        end
+                    end
+                end
+                _ => begin
+                    if is_array_shape(SymbolicUtils.shape(term))
+                        coeff, arrterm = _split_arrterm_scalar_coeff(T, term)
+                        if isconst(coeff)
+                            _accumulate!(result, arrterm, unwrap_const(coeff), zref)
+                        else
+                            _accumulate!(result, term, 1, zref)
+                        end
+                    else
+                        _accumulate!(result, term, 1, zref)
+                    end
+                end
+            end
+        elseif term isa BasicSymbolic{SymReal} || term isa BasicSymbolic{SafeReal} || term isa BasicSymbolic{TreeReal}
+            error(LazyString("Cannot operate on symbolics with different vartypes. Found `", T, "` and `", vartype(term), "`."))
+        elseif term isa AbstractIrrational
+            term = BSImpl.Term{T}(identity, ArgsT{T}((Const{T}(term),)); type = Real, shape = ShapeVecT())
+            _accumulate!(result, term, 1, zref)
         else
-            acc = merge_acvecdicts(acc, a.dict; dropzeros = true)
+            newcoeff[] = newcoeff[] .+ term
         end
     end
-    if acc === nothing
-        result = awb.dict
-    else
-        result = acc::ACVecDict{K}
-    end
-    zref = Ref(0)
-    for term in others
-        kv = _add_summand(T, term, coeffref)
-        kv === nothing && continue
-        _accumulate!(result, kv[1], kv[2], zref)
-    end
     zref[] > 0 && filter!(!(iszero ∘ last), result)
-    return result
+    var = _finish_add(T, result, newcoeff[], type, shape)
+    if !result_owned
+        @match var begin
+            BSImpl.AddMul(; dict) && if dict === result end => (awb.dict = ACDict{T}())
+            _ => nothing
+        end
+    end
+    return var
+end
+
+# Large input: flat-buffer accumulation without per-entry probing (entries may
+# repeat), sorted and deduplicated once at the end. This is `O(n log n)` dominated
+# by the sort instead of `O(n)` hash-table probes, but each push is allocation-free
+# and needs no hashing — faster in practice for the canonical mostly-unique input,
+# and avoids the `O(n^2)` insertion cost of maintaining sorted order throughout.
+function _add_large(::Type{T}, awb::AddWorkerBuffer{T}, terms, shape) where {T}
+    type::TypeT = symtype(Const{T}(first(terms)))
+    newcoeff = Ref{Any}(0)
+    flatkeys = awb.flatkeys
+    flatvals = awb.flatvals
+    for term in terms
+        term = unwrap(term)
+        if _is_array_of_symbolics(term)
+            term = Const{T}(term)
+        end
+        type = promote_symtype(+, type, symtype(term))
+        if term isa BasicSymbolic{T}
+            @match term begin
+                BSImpl.Const(; val) => (newcoeff[] = newcoeff[] .+ val)
+                BSImpl.AddMul(; coeff, dict, variant, shape, type, metadata) => begin
+                    @match variant begin
+                        AddMulVariant.ADD => begin
+                            newcoeff[] = newcoeff[] .+ coeff
+                            dk = dict.keys
+                            dv = dict.vals
+                            @inbounds for i in eachindex(dk)
+                                push!(flatkeys, dk[i])
+                                push!(flatvals, dv[i])
+                            end
+                        end
+                        AddMulVariant.MUL => begin
+                            newterm = Mul{T}(1, dict; shape, type, metadata)
+                            push!(flatkeys, newterm)
+                            push!(flatvals, coeff)
+                        end
+                    end
+                end
+                _ => begin
+                    if is_array_shape(SymbolicUtils.shape(term))
+                        coeff, arrterm = _split_arrterm_scalar_coeff(T, term)
+                        if isconst(coeff)
+                            push!(flatkeys, arrterm)
+                            push!(flatvals, unwrap_const(coeff))
+                        else
+                            push!(flatkeys, term)
+                            push!(flatvals, 1)
+                        end
+                    else
+                        push!(flatkeys, term)
+                        push!(flatvals, 1)
+                    end
+                end
+            end
+        elseif term isa BasicSymbolic{SymReal} || term isa BasicSymbolic{SafeReal} || term isa BasicSymbolic{TreeReal}
+            error(LazyString("Cannot operate on symbolics with different vartypes. Found `", T, "` and `", vartype(term), "`."))
+        elseif term isa AbstractIrrational
+            term = BSImpl.Term{T}(identity, ArgsT{T}((Const{T}(term),)); type = Real, shape = ShapeVecT())
+            push!(flatkeys, term)
+            push!(flatvals, 1)
+        else
+            newcoeff[] = newcoeff[] .+ term
+        end
+    end
+    result = isempty(flatkeys) ? ACDict{T}() : ACVecDict_combine(flatkeys, flatvals; dropzeros = true)::ACDict{T}
+    # `flatkeys`/`flatvals` are captured in `result`: replace the buffers.
+    awb.flatkeys = BasicSymbolic{T}[]
+    awb.flatvals = Number[]
+    return _finish_add(T, result, newcoeff[], type, shape)
 end
 
 # Shared finalization for all add paths: preserve the array shape witness when all

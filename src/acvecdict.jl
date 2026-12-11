@@ -437,47 +437,61 @@ end
 """
     $(TYPEDSIGNATURES)
 
-Add `val` to the value associated with `k` in parallel unsorted vectors
-`keys`/`vals`, appending a new entry if absent. Uses `get` on the `index` dict
-(a `Dict{K, Int}` mapping key → position) for `O(1)` lookup. This is the
-accumulation structure used for bulk dict construction — vectors are sorted into
-an [`ACVecDict`](@ref) once at the end rather than maintaining sorted order
-throughout.
+Construct an `ACVecDict` from parallel key/value vectors which may contain
+duplicate keys, sorting by key hash and combining duplicates with `combine`.
+Entries whose combined value `iszero` are dropped when `dropzeros` is true.
+This is the core bulk-construction fast path: sorting `n` entries is
+`O(n log n)` and the combine pass is linear, so no per-entry hash-table probing
+is needed beyond the single hash computed per key. Input vectors are permuted
+in place and captured, not copied.
 """
-function _accumulate_flat!(keys::Vector{K}, vals::Vector{Number}, index::Dict{K, Int}, k::K, val) where {K}
-    pos = get(index, k, 0)
-    if pos != 0
-        @inbounds vals[pos] = vals[pos] + val
-    else
-        push!(keys, k)
-        push!(vals, val)
-        index[k] = length(keys)
-    end
-    return nothing
-end
-
-"""
-    $(TYPEDSIGNATURES)
-
-Merge sorted dict `A` with a fresh key set given as parallel flat vectors
-`bkeys`/`bvals` (keys unique, unsorted) into a newly allocated [`ACVecDict`](@ref).
-Values for keys present in both combine with `combine`; values of keys unique to
-`bkeys` are passed through `combineright` first. Entries whose final value
-`iszero` are dropped when `dropzeros` is true. This is the SymJ-style fallback
-merge: sort the small side once (`O(n log n)`), then merge linearly.
-"""
-function merge_acvecdict_flat(A::ACVecDict{K}, bkeys::Vector{K}, bvals::Vector{Number};
-                              combine = +, combineright = identity, dropzeros = false) where {K}
-    nb = length(bkeys)
-    keyhashes = Vector{UInt}(undef, nb)
-    @inbounds for i in 1:nb
-        keyhashes[i] = hash(bkeys[i])::UInt
+function ACVecDict_combine(ks::Vector{K}, vs::Vector{Number}; combine = +, dropzeros = false) where {K}
+    n = length(ks)
+    keyhashes = Vector{UInt}(undef, n)
+    @inbounds for i in 1:n
+        keyhashes[i] = hash(ks[i])::UInt
     end
     perm = sortperm(keyhashes; alg = Base.DEFAULT_UNSTABLE)
     permute!(keyhashes, perm)
-    permute!(bkeys, perm)
-    permute!(bvals, perm)
-    return merge_acvecdicts(A, ACVecDict{K}(keyhashes, bkeys, bvals); combine, combineright, dropzeros)
+    permute!(ks, perm)
+    permute!(vs, perm)
+    # Combine duplicates in-place. Duplicates are entries sharing a hash tie that
+    # compare `isequal`. Walk tie runs; within a run dedupe pairwise (runs are
+    # practically always length 1 for AC input, longer only when the same key is
+    # contributed repeatedly). The write pointer compacts the output.
+    out = 0
+    i = 1
+    @inbounds while i <= n
+        h = keyhashes[i]
+        jend = i + 1
+        while jend <= n && keyhashes[jend] == h
+            jend += 1
+        end
+        consumed = jend - i == 1 ? nothing : fill(false, jend - i)
+        for ii in i:(jend - 1)
+            consumed !== nothing && consumed[ii - i + 1] && continue
+            k = ks[ii]
+            v = vs[ii]
+            for jj in (ii + 1):(jend - 1)
+                consumed !== nothing && consumed[jj - i + 1] && continue
+                kj = ks[jj]
+                (kj === k || _ackey_isequal(kj, k)) || continue
+                v = combine(v, vs[jj])
+                consumed[jj - i + 1] = true
+            end
+            if !dropzeros || !(iszero(v)::Bool)
+                out += 1
+                keyhashes[out] = h
+                ks[out] = k
+                vs[out] = v
+            end
+        end
+        i = jend
+    end
+    resize!(keyhashes, out)
+    resize!(ks, out)
+    resize!(vs, out)
+    return ACVecDict{K}(keyhashes, ks, vs)
 end
 
 """

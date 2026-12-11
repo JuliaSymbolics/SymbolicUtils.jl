@@ -926,6 +926,8 @@ function _getindex_scal(::typeof(getindex), x::BasicSymbolic{T}, ::Val{toplevel}
         return [x[idx] for idx in eachindex(x)]
     end
     args = MData.variant_getfield(x, BSImpl.Term, :args)
+    # A symbolic selector cannot index a materialized Julia array.
+    all(isconst, Iterators.drop(args, 1)) || return x
     idx = try
         StableIndex{Int}(x)
     catch

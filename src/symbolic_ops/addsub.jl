@@ -274,7 +274,7 @@ function _add_small(::Type{T}, awb::AddWorkerBuffer{T}, terms, shape, nadds) whe
             newcoeff[] = newcoeff[] .+ term
         end
     end
-    zref[] > 0 && filter!(!(iszero ∘ last), result)
+    zref[] > 0 && _acvecdict_filter!((k, v) -> !_iszero(v), result)
     var = _finish_add(T, result, newcoeff[], type, shape)
     if !result_owned
         @match var begin

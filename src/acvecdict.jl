@@ -50,10 +50,10 @@ mathematical meaning; it exists to make lookups `O(log n)` and merges of two sor
 dicts linear-time. Per-key insertion/deletion is `O(n)` from vector shifting — bulk
 construction and sorted merges are the intended fast paths.
 """
-mutable struct ACVecDict{K} <: AbstractDict{K, Number}
-    const keyhashes::Vector{UInt}
-    const keys::Vector{K}
-    const vals::Vector{Number}
+struct ACVecDict{K} <: AbstractDict{K, Number}
+    keyhashes::Vector{UInt}
+    keys::Vector{K}
+    vals::Vector{Number}
 end
 
 function ACVecDict{K}() where {K}

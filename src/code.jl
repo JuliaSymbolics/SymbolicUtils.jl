@@ -1693,7 +1693,10 @@ include("faster_code.jl")
 
 ### Common subexprssion evaluation
 
+# A CSE-generated Let can itself be lowered by fast_toexpr. Its bindings must
+# remain distinct from the fast emitter's numbered locals.
 const CSE_PREFIX = Vector{UInt8}("##cse#")
+const CSE_BINDING_PREFIX = Vector{UInt8}("##cse_binding#")
 const IDXS_SYM_PREFIX = Vector{UInt8}("_")
 
 function get_numbered_symbol_with_prefix(prefix::Vector{UInt8}, idx)
@@ -1729,7 +1732,7 @@ Generates new symbol of type `T` with unique name in `state`.
 
     idx = state.varid[]
     state.varid[] += 1
-    name = get_cse_name(idx)
+    name = get_numbered_symbol_with_prefix(CSE_BINDING_PREFIX, idx)
     Sym{T}(name; type = symtype, shape = sh)
 end
 

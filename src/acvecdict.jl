@@ -447,18 +447,34 @@ in place and captured, not copied.
 """
 function ACVecDict_combine(ks::Vector{K}, vs::Vector{Number}; combine = +, dropzeros = false) where {K}
     n = length(ks)
-    keyhashes = Vector{UInt}(undef, n)
-    @inbounds for i in 1:n
-        keyhashes[i] = hash(ks[i])::UInt
+    if n == 0
+        return ACVecDict{K}(UInt[], K[], Number[])
     end
-    perm = sortperm(keyhashes; alg = Base.DEFAULT_UNSTABLE)
-    permute!(keyhashes, perm)
-    permute!(ks, perm)
-    permute!(vs, perm)
-    # Combine duplicates in-place. Duplicates are entries sharing a hash tie that
-    # compare `isequal`. Walk tie runs; within a run dedupe pairwise (runs are
-    # practically always length 1 for AC input, longer only when the same key is
-    # contributed repeatedly). The write pointer compacts the output.
+    # sort indices by key hash, then gather into fresh arrays. This allocates the
+    # permutation plus the output arrays — the same arrays the result dict needs
+    # anyway — instead of three allocating in-place permutations.
+    perm = Vector{Int}(undef, n)
+    @inbounds for i in 1:n
+        perm[i] = i
+    end
+    keyhashes_unsorted = Vector{UInt}(undef, n)
+    @inbounds for i in 1:n
+        keyhashes_unsorted[i] = hash(ks[i])::UInt
+    end
+    sort!(perm; alg = Base.DEFAULT_UNSTABLE, by = i -> keyhashes_unsorted[i])
+    keyhashes = Vector{UInt}(undef, n)
+    outks = Vector{K}(undef, n)
+    outvs = Vector{Number}(undef, n)
+    @inbounds for i in 1:n
+        p = perm[i]
+        keyhashes[i] = keyhashes_unsorted[p]
+        outks[i] = ks[p]
+        outvs[i] = vs[p]
+    end
+    # Combine duplicates. Duplicates are entries sharing a hash tie that compare
+    # `isequal`. Walk tie runs; within a run dedupe pairwise (runs are practically
+    # always length 1 for AC input, longer only when the same key is contributed
+    # repeatedly). The write pointer compacts the output in place.
     out = 0
     i = 1
     @inbounds while i <= n
@@ -467,31 +483,41 @@ function ACVecDict_combine(ks::Vector{K}, vs::Vector{Number}; combine = +, dropz
         while jend <= n && keyhashes[jend] == h
             jend += 1
         end
-        consumed = jend - i == 1 ? nothing : fill(false, jend - i)
-        for ii in i:(jend - 1)
-            consumed !== nothing && consumed[ii - i + 1] && continue
-            k = ks[ii]
-            v = vs[ii]
-            for jj in (ii + 1):(jend - 1)
-                consumed !== nothing && consumed[jj - i + 1] && continue
-                kj = ks[jj]
-                (kj === k || _ackey_isequal(kj, k)) || continue
-                v = combine(v, vs[jj])
-                consumed[jj - i + 1] = true
-            end
+        if jend - i == 1
+            v = outvs[i]
             if !dropzeros || !(iszero(v)::Bool)
                 out += 1
                 keyhashes[out] = h
-                ks[out] = k
-                vs[out] = v
+                outks[out] = outks[i]
+                outvs[out] = v
+            end
+        else
+            consumed = fill(false, jend - i)
+            for ii in i:(jend - 1)
+                consumed[ii - i + 1] && continue
+                k = outks[ii]
+                v = outvs[ii]
+                for jj in (ii + 1):(jend - 1)
+                    consumed[jj - i + 1] && continue
+                    kj = outks[jj]
+                    (kj === k || _ackey_isequal(kj, k)) || continue
+                    v = combine(v, outvs[jj])
+                    consumed[jj - i + 1] = true
+                end
+                if !dropzeros || !(iszero(v)::Bool)
+                    out += 1
+                    keyhashes[out] = h
+                    outks[out] = k
+                    outvs[out] = v
+                end
             end
         end
         i = jend
     end
     resize!(keyhashes, out)
-    resize!(ks, out)
-    resize!(vs, out)
-    return ACVecDict{K}(keyhashes, ks, vs)
+    resize!(outks, out)
+    resize!(outvs, out)
+    return ACVecDict{K}(keyhashes, outks, outvs)
 end
 
 """

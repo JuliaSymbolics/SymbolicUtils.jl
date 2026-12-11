@@ -190,7 +190,7 @@ function (awb::AddWorkerBuffer{T})(terms) where {T}
     end
 
     if nadds + nothers <= AC_MERGE_SMALL_INPUT_MAX
-        return _add_small(T, awb, terms, shape)
+        return _add_small(T, awb, terms, shape, nadds)
     else
         return _add_large(T, awb, terms, shape)
     end
@@ -200,12 +200,13 @@ end
 # dicts of ADD children pairwise with merge-sort-style iteration, insert the few
 # single terms into the sorted result. The per-term loop structure mirrors the
 # original worker so canonicalization behavior is identical.
-function _add_small(::Type{T}, awb::AddWorkerBuffer{T}, terms, shape) where {T}
+function _add_small(::Type{T}, awb::AddWorkerBuffer{T}, terms, shape, nadds) where {T}
     type::TypeT = symtype(Const{T}(first(terms)))
     newcoeff = Ref{Any}(0)
     zref = Ref(0)
     result = awb.dict
     result_owned = false  # true once `result` is a fresh merge output, not the buffer
+    adds_seen = 0
     for term in terms
         term = unwrap(term)
         if _is_array_of_symbolics(term)
@@ -219,15 +220,21 @@ function _add_small(::Type{T}, awb::AddWorkerBuffer{T}, terms, shape) where {T}
                     @match variant begin
                         AddMulVariant.ADD => begin
                             newcoeff[] = newcoeff[] .+ coeff
-                            if isempty(result) && !result_owned
-                                # seed the buffer with a bulk copy of the sorted vectors
+                            adds_seen += 1
+                            if adds_seen == 1 && nadds == 1 && !result_owned
+                                # single ADD in input, no merge: bulk-copy into buffer
                                 append!(result.keyhashes, dict.keyhashes)
                                 append!(result.keys, dict.keys)
                                 append!(result.vals, dict.vals)
                                 zref[] += count(iszero, dict.vals)
+                            elseif adds_seen == 1
+                                # first of several ADDs: merge with the empty buffer.
+                                # merging reads both inputs without mutating them,
+                                # so no defensive copy of `dict` is needed
+                                result = merge_acvecdicts(result, dict; dropzeros = true)
+                                result_owned = true
                             else
-                                merged = merge_acvecdicts(result, dict; dropzeros = true)
-                                result = merged
+                                result = merge_acvecdicts(result, dict; dropzeros = true)
                                 result_owned = true
                             end
                         end

@@ -345,16 +345,53 @@ function (mwb::MulWorkerBuffer{T})(terms) where {T}
         end
         flat_dicts = false
     end
-    for k in keys(num_dict)
-        haskey(den_dict, k) || continue
-        numexp = num_dict[k]
-        denexp = den_dict[k]
-        if (numexp >= denexp)::Bool
-            num_dict[k] = numexp - denexp
-            den_dict[k] = 0
-        else
-            num_dict[k] = 0
-            den_dict[k] = denexp - numexp
+    # Cancel common factors between numerator and denominator. Since both dicts are
+    # sorted by the same key hash this is a paired linear scan; non-shared keys are
+    # skipped without probing.
+    nh = num_dict.keyhashes
+    dh = den_dict.keyhashes
+    if !isempty(nh) && !isempty(dh)
+        nk = num_dict.keys
+        nv = num_dict.vals
+        dk = den_dict.keys
+        dv = den_dict.vals
+        i = 1
+        j = 1
+        @inbounds while i <= length(nh) && j <= length(dh)
+            hni = nh[i]
+            hdj = dh[j]
+            if hni < hdj
+                i += 1
+            elseif hdj < hni
+                j += 1
+            else
+                # equal hashes: scan the denominator tie run for a key equal to
+                # nk[i] (runs are practically always length 1)
+                matchj = 0
+                jj = j
+                while jj <= length(dh) && dh[jj] == hni
+                    if nk[i] === dk[jj] || _ackey_isequal(nk[i], dk[jj])
+                        matchj = jj
+                        break
+                    end
+                    jj += 1
+                end
+                if matchj != 0
+                    numexp = nv[i]
+                    denexp = dv[matchj]
+                    if (numexp >= denexp)::Bool
+                        nv[i] = numexp - denexp
+                        dv[matchj] = 0
+                    else
+                        nv[i] = 0
+                        dv[matchj] = denexp - numexp
+                    end
+                end
+                # den keys in this tie run that matched nothing are passed over
+                # naturally once the numerator hash moves past them; matched keys
+                # are zeroed regardless
+                i += 1
+            end
         end
     end
     filter!(kvp -> !iszero(kvp[2]), num_dict)

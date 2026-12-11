@@ -1110,6 +1110,8 @@ function handle_let_pair!(dargs::Vector{Assignment}, x::Union{DestructuredArgs, 
 end
 
 function toexpr(l::Let, st)
+    # A matrix introduced by a lexical let is not bound in its siblings.
+    l.let_block && (st = NameState(copy(st.rewrites)))
     if all(x->x isa Assignment && !(x.lhs isa DestructuredArgs), l.pairs)
         dargs = Vector{Assignment}(l.pairs)
     else
@@ -1736,7 +1738,10 @@ include("faster_code.jl")
 
 ### Common subexprssion evaluation
 
+# A CSE-generated Let can itself be lowered by fast_toexpr. Its bindings must
+# remain distinct from the fast emitter's numbered locals.
 const CSE_PREFIX = Vector{UInt8}("##cse#")
+const CSE_BINDING_PREFIX = Vector{UInt8}("##cse_binding#")
 const IDXS_SYM_PREFIX = Vector{UInt8}("_")
 
 function get_numbered_symbol_with_prefix(prefix::Vector{UInt8}, idx)
@@ -1772,7 +1777,7 @@ Generates new symbol of type `T` with unique name in `state`.
 
     idx = state.varid[]
     state.varid[] += 1
-    name = get_cse_name(idx)
+    name = get_numbered_symbol_with_prefix(CSE_BINDING_PREFIX, idx)
     Sym{T}(name; type = symtype, shape = sh)
 end
 
@@ -2431,5 +2436,6 @@ end
 # Helpers that the `codegen_function!` implementer contract documents and requires.
 @public declare!, enter_scope, exit_scope!, rollback!
 @public FUSE_BROADCASTS_KEY, FUSE_UNALIAS_KEY, FUSE_OUTPUT_ELTYPE_KEY, USE_LITERAL_POW_KEY
+@public SCALAR_WRITE_TABLES_KEY
 
 end

@@ -986,12 +986,6 @@ function codegen_function!(::Type{ArrayMaker{T}}, cs::CodegenState{T}, expr::Bas
     # of the output, like other regions, instead of scalarizing them.
     scalarize_single_element_regions = get(cs.rewrites, :scalarize_single_element_regions, true)::Bool
     D = length(sh)::Int
-    # Utility buffers
-    one_regions = ShapeVecT[]
-    negone_regions = ShapeVecT[]
-    other_regions = ShapeVecT[]
-    other_values = Any[]
-
     eltype_expr = declare!(cs, get_misc_identifier(cs), Expr(:call, eltype, output_buffer))
     old_fusion_eltype = get(cs.rewrites, FUSION_ELTYPE_KEY, nothing)::Union{Nothing, Symbol}
     cs.rewrites[FUSION_ELTYPE_KEY] = get(cs.rewrites, FUSE_OUTPUT_ELTYPE_KEY, false)::Bool ?
@@ -1000,46 +994,44 @@ function codegen_function!(::Type{ArrayMaker{T}}, cs::CodegenState{T}, expr::Bas
     negone_expr = Expr(:call, :(-), one_expr)
 
     function materialize_scalar_writes()
-        empty!(one_regions)
-        empty!(negone_regions)
-        empty!(other_regions)
-        empty!(other_values)
-        # Batch all writes of +-1 together
-        for region in keys(scalar_idxs)
+        scalar_regions = collect(keys(scalar_idxs))
+        idxs = CartesianIndex{D}[CartesianIndex{D}(Tuple(map(first, region))) for region in scalar_regions]
+        # The regions are distinct, so the order of the writes is free: write in the
+        # order of the memory of an `Array`.
+        order = sortperm(idxs)
+        idxs = idxs[order]
+        tables = scalar_write_tables(cs)
+        values = Any[]
+        isconst = Bool[]
+        for region in view(scalar_regions, order)
             _val = scalar_idxs[region]
-            if _val === 1
-                push!(one_regions, region)
-            elseif _val === -1
-                push!(negone_regions, region)
+            if _val === 1 || _val === -1
+                # Evaluated once for all the indices it is written to.
+                push!(values, _val === 1 ? one_expr : negone_expr)
+                push!(isconst, true)
+            elseif _val isa ScalarConstant
+                push!(values, _val.value)
+                push!(isconst, true)
             else
-                push!(other_regions, region)
-                push!(other_values, _val)
+                # Anything that is not a number is the name of a variable holding the value.
+                push!(values, _val)
+                push!(isconst, tables && _val isa Number)
             end
         end
-        if !isempty(one_regions)
-            idxs_buffer = Vector{CartesianIndex{D}}(map(CartesianIndex{D} ∘ Tuple ∘ Base.Fix1(map, first), one_regions))
-            # Directly interpolating an array into an expression avoids the allocation.
-            declare!(cs, :_, Expr(:call, batched_setindex!, output_buffer, one_expr, idxs_buffer))
+        return emit_scalar_writes!(cs, output_buffer, idxs, values, isconst, eltype_expr)
+    end
+
+    # The value of the element of a single-element region at `idx` in the IR: the number
+    # itself if it is a numeric constant that may be written from a table, and the name
+    # of the variable holding it otherwise.
+    function scalar_region_value(idx)
+        node = cs.ir[idx]
+        const_val = @match node begin
+            BSImpl.Const(; val) => val
+            _ => nothing
         end
-        if !isempty(negone_regions)
-            idxs_buffer = Vector{CartesianIndex{D}}(map(CartesianIndex{D} ∘ Tuple ∘ Base.Fix1(map, first), negone_regions))
-            declare!(cs, :_, Expr(:call, batched_setindex!, output_buffer, negone_expr, idxs_buffer))
-        end
-        # Use `Iterators.partition` to avoid creating overly large tuples
-        for (regs, vals) in zip(
-                Iterators.partition(other_regions, BATCHED_SETINDEX_BATCH_SIZE),
-                Iterators.partition(other_values, BATCHED_SETINDEX_BATCH_SIZE)
-            )
-            vals_expr = Expr(:tuple)
-            for val in vals
-                push!(vals_expr.args, Expr(:call, convert, eltype_expr, val))
-            end
-            idxs_expr = Expr(:tuple)
-            for reg in regs
-                push!(idxs_expr.args, CartesianIndex{D}(Tuple(map(first, reg))))
-            end
-            declare!(cs, :_, Expr(:call, batched_setindex!, output_buffer, vals_expr, idxs_expr))
-        end
+        (const_val isa Number && scalar_write_tables(cs)) || return cs(node)
+        return ScalarConstant(const_val)
     end
 
     for cur_region in Iterators.drop(eachindex(regions), ndrop)
@@ -1065,12 +1057,12 @@ function codegen_function!(::Type{ArrayMaker{T}}, cs::CodegenState{T}, expr::Bas
                 end
                 BSImpl.Term(; f) && if f === SymbolicUtils.array_literal end => begin
                     first_val_idx = Graphs.outneighbors(cs.ir.dependency_graph, val_idx)[2]
-                    scalar_idxs[region] = cs(cs.ir[first_val_idx])
+                    scalar_idxs[region] = scalar_region_value(first_val_idx)
                     true
                 end
                 BSImpl.Term(; f) && if f isa Union{DataType, UnionAll} && f <: StaticArraysCore.StaticArray end => begin
                     first_val_idx = Graphs.outneighbors(cs.ir.dependency_graph, val_idx)[1]
-                    scalar_idxs[region] = cs(cs.ir[first_val_idx])
+                    scalar_idxs[region] = scalar_region_value(first_val_idx)
                     true
                 end
                 # Any other value is an array expression. Scalarizing it indexes its inputs
@@ -1193,15 +1185,10 @@ function codegen_function!(
 
     eltype_expr = declare!(cs, get_misc_identifier(cs), Expr(:call, eltype, output_buffer))
     cart_idxs = CartesianIndices(Tuple(sh::ShapeVecT))
-    for iter in Iterators.partition(enumerate(Iterators.drop(args_idxs, 1)), BATCHED_SETINDEX_BATCH_SIZE)
-        vals_expr = Expr(:tuple)
-        idxs_expr = Expr(:tuple)
-        for (idx, arg_idx) in iter
-            push!(vals_expr.args, Expr(:call, convert, eltype_expr, cs(cs.ir[arg_idx])))
-            push!(idxs_expr.args, cart_idxs[idx])
-        end
-        declare!(cs, :_, Expr(:call, batched_setindex!, output_buffer, vals_expr, idxs_expr))
-    end
+    # In the order of the elements, as the constants among them are written with the rest.
+    idxs = vec(collect(cart_idxs))
+    values = Any[cs(cs.ir[arg_idx]) for arg_idx in Iterators.drop(args_idxs, 1)]
+    emit_scalar_writes!(cs, output_buffer, idxs, values, falses(length(values)), eltype_expr)
 
     return output_buffer
 end
@@ -1396,7 +1383,7 @@ function codegen_function!(
     ir = cs.ir
     neighbors = Graphs.outneighbors(ir.dependency_graph, expr_idx)
     entry, product, i, j = neighbors
-    scalar_path = SymbolicUtils._replicated_scalar_projection(ir, expr_idx, neighbors)
+    scalar_path = SymbolicUtils._replicated_scalar_projection(ir, neighbors)
     if scalar_path !== nothing
         column, row, projection = scalar_path
         if use_replication_scalar_binding(cs.rewrites, ir[entry], ir[column], projection)
@@ -1673,7 +1660,9 @@ function (cs::CodegenState{T})(l::Let) where {T}
     end
 
     if l.let_block
-        scs, bm = enter_scope(cs)
+        # The header and body share the local bindings, but the outer scope does not.
+        local_cs = CodegenState{T}(cs.expr, cs.block, cs.ir, cs.cache, copy(cs.rewrites), cs.misc_idx)
+        scs, bm = enter_scope(local_cs)
         for asg in dargs
             lhs = asg.lhs
             mark_replication_matrix_binding!(scs.rewrites, lhs)
@@ -1684,7 +1673,7 @@ function (cs::CodegenState{T})(l::Let) where {T}
         end
         bindings = exit_scope!(scs, bm)
 
-        scs, bm = enter_scope(cs)
+        scs, bm = enter_scope(local_cs)
         scs(l.body)
         body = exit_scope!(scs, bm)
         result = Expr(:let, bindings, body)
@@ -1768,6 +1757,153 @@ function (cs::CodegenState{T})(fn::Func) where {T}
     append!(fn_body.args, fn.pre)
     push!(fn_body.args, body)
     return declare!(cs, get_misc_identifier(cs), Expr(:function, fn_args, fn_body))
+end
+
+"""
+Key in `CodegenState.rewrites` that controls whether numeric constants among the
+single-element regions of an `ArrayMaker` are written from tables instead of like the
+other values (default `true`). See `emit_scalar_writes!`.
+
+The constants are written before the other values. Distinct indices of the output must
+refer to distinct storage locations: if indices share storage, as in a view with a repeated
+index, which value is left there is unspecified.
+"""
+const SCALAR_WRITE_TABLES_KEY = :scalar_write_tables
+
+# A numeric constant that is the value of a single-element region of an `ArrayMaker`. The
+# integers `1` and `-1` stand for `one` of the element type and its negation there.
+struct ScalarConstant
+    value::Number
+end
+
+# Whether constants may be taken out of the sight of a hook on the left-hand sides.
+function scalar_write_tables(cs::CodegenState)
+    return get(cs.rewrites, SCALAR_WRITE_TABLES_KEY, true)::Bool &&
+        get(cs.rewrites, LHS_HOOK_KEY, nothing) === nothing
+end
+
+"""
+Fewest numeric constants among the scalar writes of `emit_scalar_writes!` for them to be
+written from tables.
+"""
+const SCALAR_WRITE_TABLES_MIN = 16
+
+"""
+A numeric constant has to repeat at least this often among the scalar writes of
+`emit_scalar_writes!` to be written to a list of indices instead of from a table of
+values.
+"""
+const SCALAR_WRITE_REPEAT_MIN = 8
+
+"""
+    set_constants!(buffer, values, idxs)
+
+Write `values[i]`, converted to the element type of `buffer`, to index `idxs[i]` of it.
+"""
+@noinline function set_constants!(buffer::AbstractArray{T, D}, values::Vector, idxs::Vector{CartesianIndex{D}}) where {T, D}
+    @inbounds for i in eachindex(values, idxs)
+        buffer[idxs[i]] = convert(T, values[i])
+    end
+    return nothing
+end
+
+"""
+    fill_constant_at!(buffer, value, idxs)
+
+Write `value`, converted to the element type of `buffer`, to the indices `idxs` of it. It
+is converted for every index, so that the elements of an array of mutable numbers stay
+distinct objects.
+"""
+@noinline function fill_constant_at!(buffer::AbstractArray{T, D}, value, idxs::Vector{CartesianIndex{D}}) where {T, D}
+    @inbounds for idx in idxs
+        buffer[idx] = convert(T, value)
+    end
+    return nothing
+end
+
+"""
+    emit_scalar_writes!(cs, dest, idxs, values, isconst, eltype_expr)
+
+Generate the code that writes `values[k]`, converted to the element type of the array
+`dest`, to index `idxs[k]` of it, for every `k`. `eltype_expr` is the name of a variable
+holding that element type. This is the one place that decides how the scalar writes of
+the single-element regions of an `ArrayMaker` and of `array_literal` are generated.
+
+A value for which `isconst` holds is a constant, which the caller allows to be written
+before the other values and together with the constants identical to it. It is either
+
+- an expression, which is evaluated once and written to all the indices it is given for,
+  or
+- a number. If there are at least `SCALAR_WRITE_TABLES_MIN` of them, they and their
+  indices are arrays interpolated into the generated code, so that they cost no statement
+  each: a number repeating at least `SCALAR_WRITE_REPEAT_MIN` times with the list of its
+  indices, the others in one table of values per type. Otherwise they are written like
+  the other values.
+
+Only identical (`===`) constants count as a repeat, so every index is written with the
+very value given for it: equal numbers of different types, `NaN`s with different payloads
+and distinct mutable numbers such as `BigFloat`s stay apart.
+
+Any other value is the code of an expression that was already generated. Those are
+written in the order given, `BATCHED_SETINDEX_BATCH_SIZE` at a time.
+"""
+function emit_scalar_writes!(
+        cs::CodegenState, dest::Symbol, idxs::Vector{CartesianIndex{D}}, values::Vector{Any},
+        isconst::AbstractVector{Bool}, eltype_expr::Symbol
+    ) where {D}
+    numbers = count(k -> isconst[k] && !(values[k] isa Expr), eachindex(values)) >= SCALAR_WRITE_TABLES_MIN
+    tabled = Bool[isconst[k] && (numbers || values[k] isa Expr) for k in eachindex(values)]
+    any(tabled) && emit_constant_writes!(cs, dest, idxs[tabled], values[tabled], eltype_expr)
+    for ks in Iterators.partition(findall(!, tabled), BATCHED_SETINDEX_BATCH_SIZE)
+        vals_expr = Expr(:tuple)
+        idxs_expr = Expr(:tuple)
+        for k in ks
+            push!(vals_expr.args, Expr(:call, convert, eltype_expr, values[k]))
+            push!(idxs_expr.args, idxs[k])
+        end
+        declare!(cs, :_, Expr(:call, batched_setindex!, dest, vals_expr, idxs_expr))
+    end
+    return nothing
+end
+
+# The writes of the constants `values` to `idxs`, see `emit_scalar_writes!`.
+function emit_constant_writes!(
+        cs::CodegenState, dest::Symbol, idxs::Vector{CartesianIndex{D}}, values::Vector{Any},
+        eltype_expr::Symbol
+    ) where {D}
+    by_value = IdDict{Any, Vector{CartesianIndex{D}}}()
+    order = Any[]
+    for (idx, val) in zip(idxs, values)
+        vidxs = get!(by_value, val) do
+            push!(order, val)
+            CartesianIndex{D}[]
+        end
+        push!(vidxs, idx)
+    end
+    tables = Dict{DataType, Tuple{Vector{Any}, Vector{CartesianIndex{D}}}}()
+    table_types = DataType[]
+    for val in order
+        vidxs = by_value[val]
+        if val isa Expr
+            # Directly interpolating an array into an expression avoids the allocation.
+            declare!(cs, :_, Expr(:call, batched_setindex!, dest, val, vidxs))
+        elseif length(vidxs) >= SCALAR_WRITE_REPEAT_MIN
+            declare!(cs, :_, Expr(:call, fill_constant_at!, dest, val, vidxs))
+        else
+            VT = typeof(val)
+            vals, tidxs = get!(tables, VT) do
+                push!(table_types, VT)
+                (Any[], CartesianIndex{D}[])
+            end
+            append!(vals, Iterators.repeated(val, length(vidxs)))
+            append!(tidxs, vidxs)
+        end
+    end
+    for VT in table_types
+        vals, tidxs = tables[VT]
+        declare!(cs, :_, Expr(:call, set_constants!, dest, Vector{VT}(vals), tidxs))
+    end
+    return nothing
 end
 
 function (cs::CodegenState)(ex::SetArray)

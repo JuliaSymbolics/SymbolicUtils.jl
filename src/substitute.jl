@@ -924,29 +924,6 @@ end
 
 scalarization_function(::typeof(getindex)) = _getindex_scal
 
-function _skip_indexed_parent_scalarize(parent::BasicSymbolic{T}, parent_shape::ShapeVecT) where {T}
-    iscall(parent) || return false
-    f = operation(parent)
-    (f isa BasicSymbolic{T} || f isa Operator) && return true
-    sf = scalarization_function(f)
-    if sf === _inv_scal
-        return true
-    elseif sf === _default_scalarize
-        return is_array_shape(parent_shape)
-    elseif sf === _scalarize_rdiv
-        if isdiv(parent)
-            den = MData.variant_getfield(parent, BSImpl.Div, :den)
-            return is_array_shape(shape(den))
-        end
-        pargs = arguments(parent)
-        return length(pargs) >= 2 && is_array_shape(shape(pargs[2]))
-    elseif sf === _scalarize_ldiv
-        pargs = arguments(parent)
-        return !isempty(pargs) && is_array_shape(shape(pargs[1]))
-    end
-    return false
-end
-
 function _singleton_matmul(a, b)
     product = a * b
     return zero(product) + product
@@ -1177,34 +1154,27 @@ end
 function _getindex_scal(::typeof(getindex), x::BasicSymbolic{T}, ::Val{toplevel}) where {T, toplevel}
     sh = shape(x)
     if length(sh) > 0
-        toplevel && return [x[idx] for idx in eachindex(x)]
+        # Collection and unsupported operations keep their indexed representation.
         parent = arguments(x)[1]
-        f = iscall(parent) ? operation(parent) : nothing
-        if f === (+) || f === (/)
-            return [x[idx] for idx in eachindex(x)]
+        if !toplevel && iscall(parent) && operation(parent) === (*)
+            return [_scalarize_slice_entry(x[idx]) for idx in eachindex(x)]
         end
-        return [_scalarize_slice_entry(x[idx]) for idx in eachindex(x)]
+        return [x[idx] for idx in eachindex(x)]
     end
-
     args = MData.variant_getfield(x, BSImpl.Term, :args)
-    parent = args[1]
-    issym(parent) && return x
-    parent_shape = shape(parent)
-    parent_shape isa Unknown && return x
-    all(arg -> unwrap_const(arg) isa Integer, Iterators.drop(args, 1)) || return x
-    _skip_indexed_parent_scalarize(parent, parent_shape) && return x
-    if toplevel && iscall(parent) && operation(parent) === (*) && all(isconst, arguments(parent))
-        return substitute(x, EMPTY_DICT; fold = Val(true))
+    # A symbolic selector cannot index a materialized Julia array.
+    all(isconst, Iterators.drop(args, 1)) || return x
+    idx = try
+        StableIndex{Int}(x)
+    catch
+        nothing
+    end
+    if idx !== nothing
+        return getindex(scalarize(args[1]), idx)
     end
 
-    # Indexed lookups share the cached parent and only read from it.
-    values = scalarize_cached(parent, Val(false))
-    values isa AbstractArray || return x
-    idxs = ntuple(length(parent_shape)) do d
-        idx = unwrap_const(args[d + 1])::Integer
-        return idx - first(parent_shape[d]) + first(axes(values, d))
-    end
-    return values[idxs...]
+    idxs = Iterators.map((-), Iterators.map(unwrap_const, Iterators.drop(args, 1)), Iterators.map(Base.Fix2((-), 1) ∘ first, shape(args[1])))
+    return getindex(scalarize(args[1]), idxs...)
 end
 
 # `substitute.(arr, rules)` applies elementwise immediately and must not build a symbolic

@@ -93,6 +93,7 @@ SymbolicUtils.Code.fast_toexpr
 SymbolicUtils.Code.function_to_expr
 SymbolicUtils.Code.codegen_function!
 SymbolicUtils.Code.codegen!
+SymbolicUtils.Code.SCALAR_WRITE_TABLES_KEY
 SymbolicUtils.Code.declare!
 SymbolicUtils.Code.enter_scope
 SymbolicUtils.Code.exit_scope!

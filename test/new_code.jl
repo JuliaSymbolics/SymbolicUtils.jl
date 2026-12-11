@@ -1632,3 +1632,14 @@ end
     @test calls(lit, 1.0) == calls(ref, 1.0)
     @test calls(lit, -1.0) == calls(ref, -1.0)
 end
+
+@testset "Fast codegen preserves CSE locals" begin
+    @syms X[1:2, 1:1]::Float64 W[1:1, 1:1]::Float64
+    entries = SymbolicUtils.scalarize((X * ones(1, 3))[:, 2:3])
+    body = cse(MakeTuple((entries[1, 1], W[1, 1], entries[2, 2])))
+    f = Func([X, W], [], body)
+    input = view([1.0; 2.0;;], :, :)
+    for expr in (toexpr(f), Code.fast_toexpr(f, IRStructure{SymReal}(), Dict{Any, Any}()))
+        @test Base.invokelatest(eval(expr), input, [7.0;;]) === (1.0, 7.0, 2.0)
+    end
+end

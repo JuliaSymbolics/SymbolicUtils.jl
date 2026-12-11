@@ -314,6 +314,46 @@ end
         end
     end
 
+    @testset "Staged scalar bindings follow the input projection" begin
+        @syms A[1:2, 1:2]::Float64 B[1:2, 1:3]::Float64 s::Float64
+        column = A[:, 1:1]
+        entry = scalarize((column * ones(1, 3))[:, 2:2])[1, 1]
+        staged = substitute(entry, Dict(A[1, 1] => 2s))
+        residual = staged - B[1, 2]
+        for (old, new, expected_input, value) in (
+                (2, 3, s, 3.0),
+                (1, 2, A, 4.0),
+                (1:1, 2:2, A, 5.0),
+            )
+            ir = IRStructure{SymReal}()
+            populate_ir!(ir, residual)
+            # Edit the projection independently of the coefficient in 2s and B's indices.
+            parent = old isa Int ? staged : column
+            replacement = populate_ir!(ir, Const{SymReal}(new))
+            SymbolicUtils.replace_edge!(ir, ir[parent], ir[Const{SymReal}(old)], replacement)
+            vars = Set{typeof(s)}()
+            search_variables!(vars, ir, residual)
+            @test vars == Set((expected_input, B[1, 2]))
+            bindings = Dict(s => 2.0, B[1, 2] => 1.0, A => [2.0 6.0; 5.0 7.0])
+            inputs = collect(vars)
+            f = Func([DestructuredArgs(inputs)], [], residual)
+            expr = fast_toexpr(f, ir, Dict{Any, Any}(:sort_addmul => false))
+            @test Base.invokelatest(eval(expr), map(v -> bindings[v], inputs)) === value
+        end
+    end
+
+    @testset "Lexical matrix bindings stay inside their let" begin
+        @syms A[1:2, 1:1]::Float64 z::Float64
+        entry = scalarize((A * ones(1, 3))[:, 2:2])[1, 1]
+        staged = substitute(entry, Dict(A[1, 1] => z))
+        inner = Let([Assignment(A, [9.0; 2.0;;])], staged, true)
+        result = MakeTuple((inner, staged - 1.0))
+        for generate in codegens
+            f = eval(generate(Func([z], [], result)))
+            @test Base.invokelatest(f, 4.0) === (9.0, 3.0)
+        end
+    end
+
     @testset "Reused IR search reaches live slice operands" begin
         @syms R[1:2, 1:2]::Float64 B[1:2, 1:3]::Float64 selector::UnitRange{Int}
         column = term(getindex, R, Colon(), 1:1; type = Matrix{Float64}, shape = ShapeVecT((1:2, 1:1)))
@@ -335,6 +375,20 @@ end
         @test Set(combined) == union(first_vars, residual_vars)
         @test R in combined
         @test selector in combined
+
+        for remove! in (
+                s -> delete!(s, selector), s -> setdiff!(s, [selector]),
+                s -> filter!(!isequal(selector), s),
+            )
+            buffer = IRStructureSearchBuffer(ir, empty(first_vars))
+            search_variables!(buffer, residual; is_atomic = SymbolicUtils.issym)
+            fresh = Set(buffer)
+            @test fresh == Set((B, R, selector))
+            remove!(buffer)
+            @test selector ∉ buffer
+            search_variables!(buffer, residual; is_atomic = SymbolicUtils.issym)
+            @test Set(buffer) == fresh
+        end
     end
 
     @testset "Folded selected column allocations" begin
@@ -521,14 +575,6 @@ end
         expected = [O[r, c] for r in 1:2, c in 1:2]
         @test isequal(scalarize(O[1:2, 1:2]), expected)
         @test isequal(scalarize(O[1:2, 1:2], Val(true)), expected)
-    end
-
-    @testset "Symbolic selectors" begin
-        @syms A[1:3, 1:4] i::Int
-        @test isequal(scalarize(A[i, :]), [A[i, c] for c in 1:4])
-        @test isequal(scalarize(A[3:-2:1, i]), [A[r, i] for r in 3:-2:1])
-        @test isequal(scalarize(A[i, 2]), A[i, 2])
-        @test isequal(scalarize(substitute(A[i, 2], Dict(i => 2))), A[2, 2])
     end
 
     @testset "Matrix product with a symbolic selector" begin

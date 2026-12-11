@@ -527,16 +527,21 @@ function Base.delete!(s::IRStructureSearchBuffer{T}, x::BasicSymbolic{T}) where 
     # Deleting invalidates the cache. Find all nodes `isequal` to this one.
     defs = get(s.ir.weak_definitions, x, nothing)
     defs isa Vector{Int32} || return s
-    # Go through `defs`, walk the dependency tree backwards and delete any entries in
-    # `s.searched` that we find.
+    return _invalidate_search!(s, defs)
+end
+
+function _invalidate_search!(s::IRStructureSearchBuffer, idxs)
+    isempty(idxs) && return s
+    # Search can bypass intermediate nodes. An unsearched parent can still
+    # lead to a cached ancestor that depends on a removed variable.
     rdfs = RecursiveDFS(
         s.ir.dependency_graph;
-        neighbors_fn = FilteredNeighbors(in(s.searched), Graphs.inneighbors),
-        on_exit = Base.Fix1(delete!, s.searched)
+        neighbors_fn = Graphs.inneighbors,
+        on_exit = Base.Fix1(delete!, s.searched),
+        visited = get_cached_mask!(s.ir, length(s.ir))
     )
-    for def in defs
-        def in s.searched || continue
-        rdfs(def)
+    for idx in idxs
+        rdfs(idx)
     end
     return s
 end
@@ -555,17 +560,7 @@ function Base.setdiff!(s::IRStructureSearchBuffer{T}, ss...) where {T}
             end
         end
     end
-    isempty(idxs) && return s
-    rdfs = RecursiveDFS(
-        s.ir.dependency_graph;
-        neighbors_fn = FilteredNeighbors(in(s.searched), Graphs.inneighbors),
-        on_exit = Base.Fix1(delete!, s.searched)
-    )
-    for idx in idxs
-        idx in s.searched || continue
-        rdfs(idx)
-    end
-    return s
+    return _invalidate_search!(s, idxs)
 end
 
 function Base.filter!(pred::F, s::IRStructureSearchBuffer{T}) where {F, T}
@@ -580,17 +575,7 @@ function Base.filter!(pred::F, s::IRStructureSearchBuffer{T}) where {F, T}
             append!(idxs, defs)
         end
     end
-    isempty(idxs) && return s
-    rdfs = RecursiveDFS(
-        s.ir.dependency_graph;
-        neighbors_fn = FilteredNeighbors(in(s.searched), Graphs.inneighbors),
-        on_exit = Base.Fix1(delete!, s.searched)
-    )
-    for idx in idxs
-        idx in s.searched || continue
-        rdfs(idx)
-    end
-    return s
+    return _invalidate_search!(s, idxs)
 end
 
 # DFS postorder from `cur` that doesn't enter nodes in `searched`
@@ -607,12 +592,14 @@ function _unsearched_reachability!(
     return reachability
 end
 
-function _replicated_scalar_projection(ir::IRStructure, idx, neighbors)
+function _replicated_scalar_projection(ir::IRStructure, neighbors)
     entry, product, i = neighbors
     _is_replication_product(ir[product]) || return nothing
     column, row = Graphs.outneighbors(ir.dependency_graph, product)
     dirty = ir.non_canonical_idxs
-    any(in(dirty), (idx, entry, product, column, row)) && return nothing
+    # The output column j does not participate in the input projection. Check
+    # the live row index below, even when an edit marked the entry node dirty.
+    any(in(dirty), (entry, product, column, row)) && return nothing
 
     provenance = length(neighbors) == 5 ? unwrap_const(ir[neighbors[5]]) : nothing
     projection = _replicated_scalar_projection(ir[entry], ir[column], ir[row], ir[i], provenance)
@@ -625,7 +612,7 @@ function _variable_search_neighbors(ir::IRStructure, idx::Int32)
     expr = ir[idx]
     if iscall(expr) && operation(expr) === _replicated_column_entry
         entry, product, i, j = neighbors
-        _replicated_scalar_projection(ir, idx, neighbors) !== nothing && return (entry, j)
+        _replicated_scalar_projection(ir, neighbors) !== nothing && return (entry, j)
         _is_replication_product(ir[product]) || return (product, i, j)
         column, row = Graphs.outneighbors(ir.dependency_graph, product)
         left = ir[column]

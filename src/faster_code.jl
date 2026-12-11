@@ -1376,6 +1376,35 @@ function codegen_function_no_nanmath!(@nospecialize(op), cs::CodegenState{T}, ex
     return codegen!(cs, expr_idx, result)
 end
 
+function codegen_function!(
+        ::typeof(SymbolicUtils._replicated_column_entry), cs::CodegenState{T},
+        expr::BasicSymbolic{T}, expr_idx::Integer
+    ) where {T}
+    ir = cs.ir
+    neighbors = Graphs.outneighbors(ir.dependency_graph, expr_idx)
+    entry, product, i, j = neighbors
+    scalar_path = SymbolicUtils._replicated_scalar_projection(ir, neighbors)
+    if scalar_path !== nothing
+        column, row, projection = scalar_path
+        if use_replication_scalar_binding(cs.rewrites, ir[entry], ir[column], projection)
+            return codegen!(
+                cs, expr_idx,
+                Expr(:call, SymbolicUtils._replicated_scalar_entry, projection.scalar_type, codegen_ir!(cs, entry), codegen_ir!(cs, row), codegen_ir!(cs, j))
+            )
+        end
+    end
+
+    return codegen!(cs, expr_idx, Expr(:call, getindex, codegen_ir!(cs, product), codegen_ir!(cs, i), codegen_ir!(cs, j)))
+end
+
+function codegen_function!(
+        ::typeof(SymbolicUtils._shared_replicated_entry), cs::CodegenState{T},
+        expr::BasicSymbolic{T}, expr_idx::Integer
+    ) where {T}
+    entry = first(Graphs.outneighbors(cs.ir.dependency_graph, expr_idx))
+    return codegen!(cs, expr_idx, codegen_ir!(cs, entry))
+end
+
 function codegen_function!(@nospecialize(op), cs::CodegenState{T}, expr::BasicSymbolic{T}, expr_idx::Integer) where {T}
     # A wrapper of `broadcast` (see `is_elementwise_call`) fuses like `broadcast` itself.
     if get(cs.rewrites, FUSE_BROADCASTS_KEY, false)::Bool && is_elementwise_call(op)::Bool &&
@@ -1631,9 +1660,12 @@ function (cs::CodegenState{T})(l::Let) where {T}
     end
 
     if l.let_block
-        scs, bm = enter_scope(cs)
+        # The header and body share the local bindings, but the outer scope does not.
+        local_cs = CodegenState{T}(cs.expr, cs.block, cs.ir, cs.cache, copy(cs.rewrites), cs.misc_idx)
+        scs, bm = enter_scope(local_cs)
         for asg in dargs
             lhs = asg.lhs
+            mark_replication_matrix_binding!(scs.rewrites, lhs)
             if lhs isa BasicSymbolic{T} && iscall(lhs)
                 add_arg_to_rewrites!(scs.rewrites, lhs)
             end
@@ -1641,7 +1673,7 @@ function (cs::CodegenState{T})(l::Let) where {T}
         end
         bindings = exit_scope!(scs, bm)
 
-        scs, bm = enter_scope(cs)
+        scs, bm = enter_scope(local_cs)
         scs(l.body)
         body = exit_scope!(scs, bm)
         result = Expr(:let, bindings, body)
@@ -1651,6 +1683,7 @@ function (cs::CodegenState{T})(l::Let) where {T}
 
     for asg in dargs
         lhs = asg.lhs
+        mark_replication_matrix_binding!(cs.rewrites, lhs)
         if lhs isa BasicSymbolic{T} && iscall(lhs)
             add_arg_to_rewrites!(cs.rewrites, lhs)
         end

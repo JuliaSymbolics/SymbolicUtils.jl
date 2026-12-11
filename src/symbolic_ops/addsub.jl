@@ -58,30 +58,26 @@ const AC_MERGE_SMALL_INPUT_MAX = 3
 
 mutable struct AddWorkerBuffer{T}
     dict::ACDict{T}
-    # scratch `Dict` for the large-input fallback. Unlike the vector buffers it is
-    # never captured by a constructed object — it only accumulates before being
-    # converted into a sorted `ACVecDict` — so its capacity is genuinely reused
-    # across calls.
-    scratch::Dict{BasicSymbolic{T}, Number}
+    # flat accumulation buffers for large inputs. They are captured by the result
+    # dict (`ACVecDict_combine` permutes them in place), in which case they are
+    # replaced — the same ownership-transfer protocol as the small-path `dict`.
+    flatkeys::Vector{BasicSymbolic{T}}
+    flatvals::Vector{Number}
+    keyhashes::Vector{UInt}
+    perm::Vector{Int}
     busy::Bool
 end
 
 function AddWorkerBuffer{T}() where {T}
-    AddWorkerBuffer{T}(ACDict{T}(), Dict{BasicSymbolic{T}, Number}(), false)
+    AddWorkerBuffer{T}(ACDict{T}(), BasicSymbolic{T}[], Number[], UInt[], Int[], false)
 end
 
 function Base.empty!(awb::AddWorkerBuffer{T}) where {T}
     empty!(awb.dict)
-    # `empty!` on a `Dict` is `O(capacity)`: zeroing every slot. A scratch dict
-    # that once accumulated a very large input (e.g. a 100k-term sum) would cost
-    # that much on every subsequent small call, so replace it when its capacity
-    # is large — a fresh `Dict` is cheap.
-    scratch = awb.scratch
-    if length(scratch.keys) > 1024
-        awb.scratch = Dict{BasicSymbolic{T}, Number}()
-    else
-        empty!(scratch)
-    end
+    empty!(awb.flatkeys)
+    empty!(awb.flatvals)
+    empty!(awb.keyhashes)
+    empty!(awb.perm)
     return awb
 end
 
@@ -289,15 +285,16 @@ function _add_small(::Type{T}, awb::AddWorkerBuffer{T}, terms, shape, nadds) whe
     return var
 end
 
-# Large input: SymJ-style `Dict` fallback. Entries accumulate in the reused scratch
-# `Dict` (one probe per entry, duplicates combined incrementally) and are converted
-# to the sorted `ACVecDict` storage in a single pass at the end. The scratch dict is
-# never captured by the result, so its capacity is reused across calls — unlike the
-# vector buffers, which are transferred.
+# Large input: flat-buffer accumulation without per-entry probing (entries may
+# repeat), sorted and deduplicated once at the end. `ACVecDict_combine` permutes
+# the buffer vectors in place — the result dict captures them, so the buffers are
+# replaced when that happens (the same ownership-transfer protocol as `awb.dict`)
+# and their capacity is reused across calls otherwise.
 function _add_large(::Type{T}, awb::AddWorkerBuffer{T}, terms, shape) where {T}
     type::TypeT = symtype(Const{T}(first(terms)))
     newcoeff = Ref{Any}(0)
-    scratch = awb.scratch
+    flatkeys = awb.flatkeys
+    flatvals = awb.flatvals
     for term in terms
         term = unwrap(term)
         if _is_array_of_symbolics(term)
@@ -314,12 +311,14 @@ function _add_large(::Type{T}, awb::AddWorkerBuffer{T}, terms, shape) where {T}
                             dk = dict.keys
                             dv = dict.vals
                             @inbounds for i in eachindex(dk)
-                                _accumulate!(scratch, dk[i], dv[i])
+                                push!(flatkeys, dk[i])
+                                push!(flatvals, dv[i])
                             end
                         end
                         AddMulVariant.MUL => begin
                             newterm = Mul{T}(1, dict; shape, type, metadata)
-                            _accumulate!(scratch, newterm, coeff)
+                            push!(flatkeys, newterm)
+                            push!(flatvals, coeff)
                         end
                     end
                 end
@@ -327,12 +326,15 @@ function _add_large(::Type{T}, awb::AddWorkerBuffer{T}, terms, shape) where {T}
                     if is_array_shape(SymbolicUtils.shape(term))
                         coeff, arrterm = _split_arrterm_scalar_coeff(T, term)
                         if isconst(coeff)
-                            _accumulate!(scratch, arrterm, unwrap_const(coeff))
+                            push!(flatkeys, arrterm)
+                            push!(flatvals, unwrap_const(coeff))
                         else
-                            _accumulate!(scratch, term, 1)
+                            push!(flatkeys, term)
+                            push!(flatvals, 1)
                         end
                     else
-                        _accumulate!(scratch, term, 1)
+                        push!(flatkeys, term)
+                        push!(flatvals, 1)
                     end
                 end
             end
@@ -340,12 +342,23 @@ function _add_large(::Type{T}, awb::AddWorkerBuffer{T}, terms, shape) where {T}
             error(LazyString("Cannot operate on symbolics with different vartypes. Found `", T, "` and `", vartype(term), "`."))
         elseif term isa AbstractIrrational
             term = BSImpl.Term{T}(identity, ArgsT{T}((Const{T}(term),)); type = Real, shape = ShapeVecT())
-            _accumulate!(scratch, term, 1)
+            push!(flatkeys, term)
+            push!(flatvals, 1)
         else
             newcoeff[] = newcoeff[] .+ term
         end
     end
-    result = ACVecDict_from_dict(BasicSymbolic{T}, scratch; dropzeros = true)::ACDict{T}
+    if isempty(flatkeys)
+        result = ACDict{T}()
+    else
+        result = ACVecDict_combine(flatkeys, flatvals, awb.keyhashes, awb.perm; dropzeros = true)::ACDict{T}
+        # the result captured the buffer vectors (and the hash scratch): replace
+        # them so later calls start fresh
+        awb.flatkeys = BasicSymbolic{T}[]
+        awb.flatvals = Number[]
+        awb.keyhashes = UInt[]
+        awb.perm = Int[]
+    end
     return _finish_add(T, result, newcoeff[], type, shape)
 end
 

@@ -494,31 +494,69 @@ This is the core bulk-construction fast path: sorting `n` entries is
 is needed beyond the single hash computed per key. Input vectors are permuted
 in place and captured, not copied.
 """
-function ACVecDict_combine(ks::Vector{K}, vs::Vector{Number}; combine = +, dropzeros = false) where {K}
+# In-place permutation: `v` becomes `v[perm]` (`new[i] == old[perm[i]]`), rotating
+# cycles without allocating. `perm` is zeroed in the process. Verified against
+# `v[perm]` for random permutations.
+function _permute_inplace!(v::Vector, perm::Vector{Int})
+    @inbounds for i in eachindex(perm)
+        perm[i] == 0 && continue
+        tmp = v[i]
+        j = i
+        while true
+            src = perm[j]
+            perm[j] = 0
+            if src == i
+                v[j] = tmp
+                break
+            end
+            v[j] = v[src]
+            j = src
+        end
+    end
+    return v
+end
+
+function ACVecDict_combine(ks::Vector{K}, vs::Vector{Number}, keyhashes_buf::Vector{UInt}, perm_buf::Vector{Int}; combine = +, dropzeros = false) where {K}
     n = length(ks)
     if n == 0
         return ACVecDict{K}(UInt[], K[], Number[])
     end
-    # sort indices by key hash, then gather into fresh arrays. This allocates the
-    # permutation plus the output arrays — the same arrays the result dict needs
-    # anyway — instead of three allocating in-place permutations.
-    perm = Vector{Int}(undef, n)
+    # Hash each key once into the scratch buffers, sort the permutation by hash,
+    # then apply it in place to all three arrays. The input vectors are permuted
+    # in place and captured in the result — with task-local buffer vectors this
+    # means the buffers' capacity is genuinely reused (they are replaced only when
+    # the result keeps them, exactly like the small-path dict protocol).
+    resize!(keyhashes_buf, n)
+    resize!(perm_buf, n)
+    keyhashes = keyhashes_buf
+    perm = perm_buf
     @inbounds for i in 1:n
+        keyhashes[i] = hash(ks[i])::UInt
         perm[i] = i
     end
-    keyhashes_unsorted = Vector{UInt}(undef, n)
+    sort!(perm; alg = Base.DEFAULT_UNSTABLE, by = i -> keyhashes[i])
+    # apply the permutation to all three arrays in a single cycle-following pass,
+    # so `perm` is read once and no copies of it are needed
     @inbounds for i in 1:n
-        keyhashes_unsorted[i] = hash(ks[i])::UInt
-    end
-    sort!(perm; alg = Base.DEFAULT_UNSTABLE, by = i -> keyhashes_unsorted[i])
-    keyhashes = Vector{UInt}(undef, n)
-    outks = Vector{K}(undef, n)
-    outvs = Vector{Number}(undef, n)
-    @inbounds for i in 1:n
-        p = perm[i]
-        keyhashes[i] = keyhashes_unsorted[p]
-        outks[i] = ks[p]
-        outvs[i] = vs[p]
+        perm[i] == 0 && continue
+        h0 = keyhashes[i]
+        k0 = ks[i]
+        v0 = vs[i]
+        j = i
+        while true
+            src = perm[j]
+            perm[j] = 0
+            if src == i
+                keyhashes[j] = h0
+                ks[j] = k0
+                vs[j] = v0
+                break
+            end
+            keyhashes[j] = keyhashes[src]
+            ks[j] = ks[src]
+            vs[j] = vs[src]
+            j = src
+        end
     end
     # Combine duplicates. Duplicates are entries sharing a hash tie that compare
     # `isequal`. Walk tie runs; within a run dedupe pairwise (runs are practically
@@ -533,41 +571,48 @@ function ACVecDict_combine(ks::Vector{K}, vs::Vector{Number}; combine = +, dropz
             jend += 1
         end
         if jend - i == 1
-            v = outvs[i]
+            v = vs[i]
             if !dropzeros || !(iszero(v)::Bool)
                 out += 1
                 keyhashes[out] = h
-                outks[out] = outks[i]
-                outvs[out] = v
+                ks[out] = ks[i]
+                vs[out] = v
             end
         else
             consumed = fill(false, jend - i)
             for ii in i:(jend - 1)
                 consumed[ii - i + 1] && continue
-                k = outks[ii]
-                v = outvs[ii]
+                k = ks[ii]
+                v = vs[ii]
                 for jj in (ii + 1):(jend - 1)
                     consumed[jj - i + 1] && continue
-                    kj = outks[jj]
+                    kj = ks[jj]
                     (kj === k || _ackey_isequal(kj, k)) || continue
-                    v = combine(v, outvs[jj])
+                    v = combine(v, vs[jj])
                     consumed[jj - i + 1] = true
                 end
                 if !dropzeros || !(iszero(v)::Bool)
                     out += 1
                     keyhashes[out] = h
-                    outks[out] = k
-                    outvs[out] = v
+                    ks[out] = k
+                    vs[out] = v
                 end
             end
         end
         i = jend
     end
     resize!(keyhashes, out)
-    resize!(outks, out)
-    resize!(outvs, out)
-    return ACVecDict{K}(keyhashes, outks, outvs)
+    resize!(ks, out)
+    resize!(vs, out)
+    return ACVecDict{K}(keyhashes, ks, vs)
 end
+
+# Convenience wrapper allocating its own scratch (used outside the worker buffers).
+function ACVecDict_combine(ks::Vector{K}, vs::Vector{Number}; combine = +, dropzeros = false) where {K}
+    n = length(ks)
+    return ACVecDict_combine(ks, vs, Vector{UInt}(undef, n), Vector{Int}(undef, n); combine, dropzeros)
+end
+
 
 """
     $(TYPEDSIGNATURES)

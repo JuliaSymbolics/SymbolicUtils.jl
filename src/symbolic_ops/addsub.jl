@@ -70,9 +70,18 @@ function AddWorkerBuffer{T}() where {T}
     AddWorkerBuffer{T}(ACDict{T}(), Dict{BasicSymbolic{T}, Number}(), false)
 end
 
-function Base.empty!(awb::AddWorkerBuffer)
+function Base.empty!(awb::AddWorkerBuffer{T}) where {T}
     empty!(awb.dict)
-    empty!(awb.scratch)
+    # `empty!` on a `Dict` is `O(capacity)`: zeroing every slot. A scratch dict
+    # that once accumulated a very large input (e.g. a 100k-term sum) would cost
+    # that much on every subsequent small call, so replace it when its capacity
+    # is large — a fresh `Dict` is cheap.
+    scratch = awb.scratch
+    if length(scratch.keys) > 1024
+        awb.scratch = Dict{BasicSymbolic{T}, Number}()
+    else
+        empty!(scratch)
+    end
     return awb
 end
 

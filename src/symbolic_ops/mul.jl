@@ -298,11 +298,21 @@ function MulWorkerBuffer{T}() where {T}
                        Ref{PolyCoeffT}(1), Ref{PolyCoeffT}(1), false)
 end
 
-function Base.empty!(mwb::MulWorkerBuffer)
+function Base.empty!(mwb::MulWorkerBuffer{T}) where {T}
     empty!(mwb.num_dict)
     empty!(mwb.den_dict)
-    empty!(mwb.nscratch)
-    empty!(mwb.dscratch)
+    # see `AddWorkerBuffer`: replace over-capacity scratch dicts instead of paying
+    # the `O(capacity)` zeroing cost of `empty!` on every call
+    if length(mwb.nscratch.keys) > 1024
+        mwb.nscratch = Dict{BasicSymbolic{T}, Number}()
+    else
+        empty!(mwb.nscratch)
+    end
+    if length(mwb.dscratch.keys) > 1024
+        mwb.dscratch = Dict{BasicSymbolic{T}, Number}()
+    else
+        empty!(mwb.dscratch)
+    end
     mwb.num_coeff[] = 1
     mwb.den_coeff[] = 1
     return mwb

@@ -374,29 +374,33 @@ function _big_exact_poly(p)
     return DP.Polynomial(_widen_coeff.(MP.coefficients(p)), MP.monomials(p))
 end
 
+_rational_coeff(x::Complex) = complex(_rational_coeff(real(x)), _rational_coeff(imag(x)))
+_rational_coeff(x::Real) = Rational{BigInt}(x)
+
+function _rational_poly(p)
+    p = MP.polynomial(p)
+    return DP.Polynomial(_rational_coeff.(MP.coefficients(p)), MP.monomials(p))
+end
+
 """
     _is_multiple(p, g, q)
 
-Whether `p == q * g`, so that cancelling the candidate gcd `g` is valid.
-Exact coefficients must give a zero residual, checked in `BigInt` arithmetic so
-that Int64 wrap-around cannot hide a remainder. Each float residual may be at
-most `eps^(3/4)` (about `2e-12` for `Float64`) relative to the coefficient of `p`
-on the same monomial: the cancellation is then exact for a `p` whose nonzero
-coefficients are each perturbed by that relative amount. Other coefficient types
-are not checked and always return `true`.
+Whether `p == q * g` exactly, so that cancelling the candidate gcd `g` is valid.
+Exact coefficients are checked in `BigInt` arithmetic so that Int64 wrap-around
+cannot hide a remainder. Float coefficients are compared by their exact rational
+values, so a rounding-level remainder also rejects the cancellation, and
+non-finite floats are never cancelled. Other coefficient types are not checked
+and always return `true`.
 """
 function _is_multiple(p, g, q)
     T = promote_type(map(x -> eltype(MP.coefficients(MP.polynomial(x))), (p, g, q))...)
-    if T <: Union{AbstractFloat, Complex{<:AbstractFloat}}
-        p = MP.polynomial(p)
-        rtol = eps(real(T))^(3 // 4)
-        return all(MP.terms(p - q * g)) do t
-            abs(MP.coefficient(t)) <= rtol * abs(MP.coefficient(p, MP.monomial(t)))
-        end
-    end
-    T <: _ExactCoeff || return true
-    return iszero(_big_exact_poly(p) - _big_exact_poly(q) * _big_exact_poly(g))
+    T <: _ExactCoeff && return iszero(_big_exact_poly(p) - _big_exact_poly(q) * _big_exact_poly(g))
+    T <: Union{AbstractFloat, Complex{<:AbstractFloat}} || return true
+    all(x -> all(isfinite, MP.coefficients(MP.polynomial(x))), (p, g, q)) || return false
+    return iszero(_rational_poly(p) - _rational_poly(q) * _rational_poly(g))
 end
+
+_same_coeffs(p, g) = p === g || MP.coefficients(p) == MP.coefficients(g)
 
 function _checked_cancel(p1, p2, g)
     q1 = MP.div_multiple(p1, g)
@@ -444,6 +448,9 @@ function _simplify_div(num::BasicSymbolic{T}, den::BasicSymbolic{T}, widen::Bool
     else
         factor = safe_gcd(partial_poly1, partial_poly2)
         isone(factor) && return num, den
+        # Mixed rational/float coefficients are rounded to float for the gcd;
+        # cancelling would then replace the given fraction by the rounded one.
+        _same_coeffs(partial_poly1, g1) && _same_coeffs(partial_poly2, g2) || return num, den
         qs = _checked_cancel(g1, g2, factor)
         if qs === nothing && _overflow_prone(factor)
             qs = _big_checked_cancel(g1, g2)

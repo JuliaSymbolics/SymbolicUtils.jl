@@ -221,8 +221,9 @@ function _add_small(::Type{T}, awb::AddWorkerBuffer{T}, terms, shape, nadds) whe
                         AddMulVariant.ADD => begin
                             newcoeff[] = newcoeff[] .+ coeff
                             adds_seen += 1
-                            if adds_seen == 1 && nadds == 1 && !result_owned
-                                # single ADD in input, no merge: bulk-copy into buffer
+                            if adds_seen == 1 && nadds == 1 && !result_owned && isempty(result)
+                                # single ADD in input and nothing accumulated yet:
+                                # bulk-copy into buffer without probing
                                 append!(result.keyhashes, dict.keyhashes)
                                 append!(result.keys, dict.keys)
                                 append!(result.vals, dict.vals)

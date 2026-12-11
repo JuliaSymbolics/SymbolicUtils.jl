@@ -335,32 +335,83 @@ function merge_acvecdicts(A::ACVecDict{K}, B::ACVecDict{K};
             vals[out] = combineright(bv[j])
             j += 1
         else
-            # equal hashes: compare keys to disambiguate the tie run
-            ka = ak[i]
-            kb = bk[j]
-            if ka === kb || _ackey_isequal(ka, kb)
-                v = combine(av[i], bv[j])
-                if !dropzeros || !(iszero(v)::Bool)
+            # equal hashes: merge the two tie runs pairwise. Runs are practically
+            # always length 1 (the common case is handled without allocation);
+            # equal keys combine, unmatched keys pass through. `isequal` keys in
+            # the same dict cannot occur in canonical input, so cross-matching
+            # ambiguity does not arise in practice.
+            h = ha
+            iend = i + 1
+            while iend <= na && ah[iend] == h
+                iend += 1
+            end
+            jstart = j
+            jend = j + 1
+            while jend <= nb && bh[jend] == h
+                jend += 1
+            end
+            if iend - i == 1 && jend - jstart == 1
+                # fast path: singleton runs
+                ka = ak[i]
+                kb = bk[jstart]
+                if ka === kb || _ackey_isequal(ka, kb)
+                    v = combine(av[i], bv[jstart])
+                    if !dropzeros || !(iszero(v)::Bool)
+                        out += 1
+                        keyhashes[out] = h
+                        keys[out] = ka
+                        vals[out] = v
+                    end
+                else
                     out += 1
-                    keyhashes[out] = ha
+                    keyhashes[out] = h
                     keys[out] = ka
-                    vals[out] = v
+                    vals[out] = av[i]
+                    out += 1
+                    keyhashes[out] = h
+                    keys[out] = kb
+                    vals[out] = combineright(bv[jstart])
                 end
                 i += 1
-                j += 1
-            elseif objectid(ka) < objectid(kb)
-                out += 1
-                keyhashes[out] = ha
-                keys[out] = ka
-                vals[out] = av[i]
-                i += 1
-            else
-                out += 1
-                keyhashes[out] = hb
-                keys[out] = kb
-                vals[out] = combineright(bv[j])
-                j += 1
+                j = jend
+                continue
             end
+            bmatched = fill(false, jend - jstart)
+            while i < iend
+                ka = ak[i]
+                matchj = 0
+                for jj in jstart:(jend - 1)
+                    bmatched[jj - jstart + 1] && continue
+                    kb = bk[jj]
+                    ka === kb || _ackey_isequal(ka, kb) || continue
+                    matchj = jj
+                    break
+                end
+                if matchj != 0
+                    bmatched[matchj - jstart + 1] = true
+                    v = combine(av[i], bv[matchj])
+                    if !dropzeros || !(iszero(v)::Bool)
+                        out += 1
+                        keyhashes[out] = h
+                        keys[out] = ka
+                        vals[out] = v
+                    end
+                else
+                    out += 1
+                    keyhashes[out] = h
+                    keys[out] = ka
+                    vals[out] = av[i]
+                end
+                i += 1
+            end
+            for jj in jstart:(jend - 1)
+                bmatched[jj - jstart + 1] && continue
+                out += 1
+                keyhashes[out] = h
+                keys[out] = bk[jj]
+                vals[out] = combineright(bv[jj])
+            end
+            j = jend
         end
     end
     @inbounds while i <= na
@@ -381,6 +432,52 @@ function merge_acvecdicts(A::ACVecDict{K}, B::ACVecDict{K};
     resize!(keys, out)
     resize!(vals, out)
     return ACVecDict{K}(keyhashes, keys, vals)
+end
+
+"""
+    $(TYPEDSIGNATURES)
+
+Add `val` to the value associated with `k` in parallel unsorted vectors
+`keys`/`vals`, appending a new entry if absent. Uses `get` on the `index` dict
+(a `Dict{K, Int}` mapping key → position) for `O(1)` lookup. This is the
+accumulation structure used for bulk dict construction — vectors are sorted into
+an [`ACVecDict`](@ref) once at the end rather than maintaining sorted order
+throughout.
+"""
+function _accumulate_flat!(keys::Vector{K}, vals::Vector{Number}, index::Dict{K, Int}, k::K, val) where {K}
+    pos = get(index, k, 0)
+    if pos != 0
+        @inbounds vals[pos] = vals[pos] + val
+    else
+        push!(keys, k)
+        push!(vals, val)
+        index[k] = length(keys)
+    end
+    return nothing
+end
+
+"""
+    $(TYPEDSIGNATURES)
+
+Merge sorted dict `A` with a fresh key set given as parallel flat vectors
+`bkeys`/`bvals` (keys unique, unsorted) into a newly allocated [`ACVecDict`](@ref).
+Values for keys present in both combine with `combine`; values of keys unique to
+`bkeys` are passed through `combineright` first. Entries whose final value
+`iszero` are dropped when `dropzeros` is true. This is the SymJ-style fallback
+merge: sort the small side once (`O(n log n)`), then merge linearly.
+"""
+function merge_acvecdict_flat(A::ACVecDict{K}, bkeys::Vector{K}, bvals::Vector{Number};
+                              combine = +, combineright = identity, dropzeros = false) where {K}
+    nb = length(bkeys)
+    keyhashes = Vector{UInt}(undef, nb)
+    @inbounds for i in 1:nb
+        keyhashes[i] = hash(bkeys[i])::UInt
+    end
+    perm = sortperm(keyhashes; alg = Base.DEFAULT_UNSTABLE)
+    permute!(keyhashes, perm)
+    permute!(bkeys, perm)
+    permute!(bvals, perm)
+    return merge_acvecdicts(A, ACVecDict{K}(keyhashes, bkeys, bvals); combine, combineright, dropzeros)
 end
 
 """

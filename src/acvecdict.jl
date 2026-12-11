@@ -257,14 +257,56 @@ function Base.filter!(f, d::ACVecDict)
     return d
 end
 
-function Base.isequal(d1::ACVecDict, d2::ACVecDict)
-    length(d1) == length(d2) || return false
-    for (k1, v1) in d1
-        idx, found = _acvecdict_search(d2, k1)
-        found || return false
-        isequal(@inbounds(d2.vals[idx]), v1) || return false
+# Compare two sorted ACVecDicts pairwise in linear time. Tie runs (equal hashes)
+# are compared as multisets since insertion order within a run can differ between
+# two otherwise-equal dicts. Runs are practically always length 1. `keyeq(a, b)`
+# is the key equality predicate, `valeq(a, b)` the value equality predicate.
+function _acvecdict_pairs_isequal(d1::ACVecDict, d2::ACVecDict, keyeq, valeq)
+    n = length(d1)
+    n == length(d2) || return false
+    kh1 = d1.keyhashes
+    kh2 = d2.keyhashes
+    i = 1
+    @inbounds while i <= n
+        h = kh1[i]
+        kh2[i] == h || return false
+        # tie run extents (length-1 fast path)
+        e1 = i + 1
+        while e1 <= n && kh1[e1] == h
+            e1 += 1
+        end
+        e2 = i + 1
+        while e2 <= n && kh2[e2] == h
+            e2 += 1
+        end
+        (e1 - i) == (e2 - i) || return false
+        if e1 - i == 1
+            keyeq(d1.keys[i], d2.keys[i]) || return false
+            valeq(d1.vals[i], d2.vals[i]) || return false
+        else
+            matched = fill(false, e1 - i)
+            for ii in i:(e1 - 1)
+                k1 = d1.keys[ii]
+                v1 = d1.vals[ii]
+                found = false
+                for jj in i:(e2 - 1)
+                    matched[jj - i + 1] && continue
+                    if keyeq(k1, d2.keys[jj]) && valeq(v1, d2.vals[jj])
+                        matched[jj - i + 1] = true
+                        found = true
+                        break
+                    end
+                end
+                found || return false
+            end
+        end
+        i = e1
     end
     return true
+end
+
+function Base.isequal(d1::ACVecDict, d2::ACVecDict)
+    return _acvecdict_pairs_isequal(d1, d2, isequal, isequal)
 end
 Base.isequal(d1::ACVecDict, d2::AbstractDict) = invoke(isequal, Tuple{AbstractDict, AbstractDict}, d1, d2)
 Base.isequal(d1::AbstractDict, d2::ACVecDict) = invoke(isequal, Tuple{AbstractDict, AbstractDict}, d1, d2)

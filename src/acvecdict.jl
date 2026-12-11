@@ -235,14 +235,16 @@ function Base.delete!(d::ACVecDict{K}, k::K) where {K}
     return d
 end
 
-function Base.filter!(f, d::ACVecDict)
+# Like `Base.filter!` but the predicate is called as `f(key, value)` — avoids
+# materializing a `Pair` per entry, which is pure allocation churn in tight loops
+# (the cancellation filter in `mul_worker`).
+function _acvecdict_filter!(f, d::ACVecDict)
     n = length(d.keys)
-    # two-pass compaction without auxiliary storage: first pass counts so exact
-    # length is known; entries are only moved when a drop was seen, so the common
-    # no-drop case touches memory once
+    # two-pass compaction without auxiliary storage: entries are only moved when
+    # a drop was seen, so the common no-drop case touches memory once
     firstdrop = 0
     @inbounds for i in 1:n
-        if !f(d.keys[i] => d.vals[i])
+        if !f(d.keys[i], d.vals[i])
             firstdrop = i
             break
         end
@@ -250,7 +252,7 @@ function Base.filter!(f, d::ACVecDict)
     firstdrop == 0 && return d
     out = firstdrop - 1
     @inbounds for i in firstdrop:n
-        f(d.keys[i] => d.vals[i]) || continue
+        f(d.keys[i], d.vals[i]) || continue
         out += 1
         if out != i
             d.keyhashes[out] = d.keyhashes[i]
@@ -263,6 +265,11 @@ function Base.filter!(f, d::ACVecDict)
     resize!(d.vals, out)
     return d
 end
+
+function Base.filter!(f, d::ACVecDict)
+    return _acvecdict_filter!((k, v) -> f(k => v), d)
+end
+
 
 # Compare two sorted ACVecDicts pairwise in linear time. Tie runs (equal hashes)
 # are compared as multisets since insertion order within a run can differ between
@@ -405,7 +412,7 @@ function merge_acvecdicts(A::ACVecDict{K}, B::ACVecDict{K};
                 kb = bk[jstart]
                 if ka === kb || _ackey_isequal(ka, kb)
                     v = combine(av[i], bv[jstart])
-                    if !dropzeros || !(iszero(v)::Bool)
+                    if !dropzeros || !_iszero(v)
                         out += 1
                         keyhashes[out] = h
                         keys[out] = ka
@@ -439,7 +446,7 @@ function merge_acvecdicts(A::ACVecDict{K}, B::ACVecDict{K};
                 if matchj != 0
                     bmatched[matchj - jstart + 1] = true
                     v = combine(av[i], bv[matchj])
-                    if !dropzeros || !(iszero(v)::Bool)
+                    if !dropzeros || !_iszero(v)
                         out += 1
                         keyhashes[out] = h
                         keys[out] = ka
@@ -575,7 +582,7 @@ function ACVecDict_combine(ks::Vector{K}, vs::Vector{Number}, keyhashes_buf::Vec
         end
         if jend - i == 1
             v = vs[i]
-            if !dropzeros || !(iszero(v)::Bool)
+            if !dropzeros || !_iszero(v)
                 out += 1
                 keyhashes[out] = h
                 ks[out] = ks[i]
@@ -594,7 +601,7 @@ function ACVecDict_combine(ks::Vector{K}, vs::Vector{Number}, keyhashes_buf::Vec
                     v = combine(v, vs[jj])
                     consumed[jj - i + 1] = true
                 end
-                if !dropzeros || !(iszero(v)::Bool)
+                if !dropzeros || !_iszero(v)
                     out += 1
                     keyhashes[out] = h
                     ks[out] = k
@@ -643,7 +650,7 @@ function ACVecDict_from_dict(::Type{K}, d::Dict{K, Number}; dropzeros = false) w
     ks = ks_unsorted[perm]
     vs = map(last, pairs)[perm]
     result = ACVecDict{K}(keyhashes, ks, vs)
-    dropzeros && filter!(kvp -> !(iszero(kvp[2])::Bool), result)
+    dropzeros && _acvecdict_filter!((k, v) -> !_iszero(v), result)
     return result
 end
 
@@ -674,9 +681,9 @@ function _accumulate!(h::ACVecDict{K}, key::K, val, zref::Base.RefValue{Int}) wh
     if found
         v2 = @inbounds h.vals[idx] + val
         @inbounds h.vals[idx] = v2
-        iszero(v2) && (zref[] += 1)
+        _iszero(v2) && (zref[] += 1)
     else
-        iszero(val) && (zref[] += 1)
+        _iszero(val) && (zref[] += 1)
         insert!(h.keyhashes, idx, kh)
         insert!(h.keys, idx, key)
         insert!(h.vals, idx, val)

@@ -246,7 +246,7 @@ function _mul_combine_small(::Type{T}, buf::ACDict{T}, muls, singles) where {T}
     for (k, v) in singles
         _accumulate!(result, k, v, zref)
     end
-    zref[] > 0 && filter!(!(iszero ∘ last), result)
+    zref[] > 0 && _acvecdict_filter!((k, v) -> !_iszero(v), result)
     return result
 end
 
@@ -519,8 +519,8 @@ function (mwb::MulWorkerBuffer{T})(terms) where {T}
             end
         end
     end
-    filter!(kvp -> !iszero(kvp[2]), num_dict)
-    filter!(kvp -> !iszero(kvp[2]), den_dict)
+    _acvecdict_filter!((k, v) -> !_iszero(v), num_dict)
+    _acvecdict_filter!((k, v) -> !_iszero(v), den_dict)
 
     ntrivialcoeff = _isone(num_coeff[])::Bool
     dtrivialcoeff = _isone(den_coeff[])::Bool

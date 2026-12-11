@@ -147,7 +147,7 @@ function ^(a::BasicSymbolic{T}, b::Union{AbstractArray{<:Number}, Number, BasicS
                 else
                     coeff = _exact_coeff_pow(coeff, b)
                     dict = copy(dict)
-                    map!(Base.Fix1(*, b), values(dict))
+                    map!(Base.Fix1(*, b), dict.vals)
                     return BSImpl.AddMul{T}(coeff, dict, variant; shape, type)
                 end
             end

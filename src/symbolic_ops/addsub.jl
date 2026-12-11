@@ -211,7 +211,7 @@ function -(a::BasicSymbolic{T}) where {T}
                 AddMulVariant.ADD => begin
                     coeff = -coeff
                     dict = copy(dict)
-                    map!(-, values(dict))
+                    map!(-, dict.vals)
                     return BSImpl.AddMul{T}(coeff, dict, variant; shape, type)
                 end
                 AddMulVariant.MUL => begin

@@ -112,26 +112,21 @@ function isequal_addmuldict(d1::ACDict{T}, d2::ACDict{T}, full::Bool) where {T}
     full || return isequal(d1, d2)
     d1 === d2 && return true
     length(d1) == length(d2) || return false
-    # The keys of `d2` were hashed under COMPARE_FULL=false, so lookups must run
-    # under that scope. It only has to cover `ht_keyindex`; `isequal_somescalar`
-    # does not read COMPARE_FULL, so the scope is hoisted out of the loop instead
-    # of being set and restored per entry. `ht_keyindex` + direct slot access
-    # does one probe per key instead of two (`getkey` + `getindex`).
-    @manually_scope COMPARE_FULL => false begin
-        for (k, v) in d1
-            idx = Base.ht_keyindex(d2, k)
-            idx < 0 && return false
-            @inbounds k2 = d2.keys[idx]
-            @inbounds v2 = d2.vals[idx]
-            # `isequal_bsimpl` must run with COMPARE_FULL=full: its `full` arg
-            # covers the structural checks, but the metadata path compares
-            # arbitrary values through `isequal`, which reads COMPARE_FULL when
-            # it reaches a BasicSymbolic. Identical keys skip the call entirely,
-            # so the restore happens only for non-interned keys.
-            ok = isequal_somescalar(v, v2) && typeof(v) === typeof(v2) &&
-                 (k === k2 || @manually_scope(COMPARE_FULL => full, isequal_bsimpl(k, k2, true)))
-            ok || return false
-        end
+    # Both dicts are sorted by the same key hashes, so this is a linear scan over
+    # `d1` with a binary-search probe into `d2` per key. Identical keys skip the
+    # expensive structural comparison entirely.
+    for (k, v) in d1
+        idx, found = _acvecdict_search(d2, k)
+        found || return false
+        @inbounds k2 = d2.keys[idx]
+        @inbounds v2 = d2.vals[idx]
+        # `isequal_bsimpl` must run with COMPARE_FULL=full: its `full` arg
+        # covers the structural checks, but the metadata path compares
+        # arbitrary values through `isequal`, which reads COMPARE_FULL when
+        # it reaches a BasicSymbolic. Identical keys skip the call entirely.
+        ok = isequal_somescalar(v, v2) && typeof(v) === typeof(v2) &&
+             (k === k2 || @manually_scope(COMPARE_FULL => full, isequal_bsimpl(k, k2, true)))
+        ok || return false
     end
     return true
 end
@@ -165,6 +160,10 @@ function isequal_rangesdict(d1::RangesT{T}, d2::RangesT{T}, full) where {T}
 end
 
 isequal_bsimpl(::BSImpl.Type, ::BSImpl.Type, ::Bool) = false
+
+# `ACVecDict` is included before the ADT; this overload installs structural
+# equality as the key comparison once `isequal_bsimpl` exists.
+@inline _ackey_isequal(a::BSImpl.Type{T}, b::BSImpl.Type{T}) where {T} = isequal_bsimpl(a, b, false)
 
 function isequal_argsvec(v1::ArgsT{T}, v2::ArgsT{T}, full::Bool) where {T}
     @union_split_smallvec v1 begin
@@ -393,10 +392,8 @@ this limit only an exponentially-spread sample of the remaining entries is
 hashed (like `hash_argsvec` for long argument vectors), so the cost of hashing
 very large `AddMul` dicts stays sublinear in their size.
 
-Note that unlike an argument vector, a dict has no canonical order: two `isequal`
-dicts built by different insertion sequences may iterate differently and so hash
-different sampled subsets. The resulting hash inconsistency only degrades
-deduplication in the hashcons table; `isequal_addmuldict` is unaffected.
+Since `ACDict` entries are stored sorted by key hash, iteration order is canonical:
+two `isequal` dicts iterate in the same order and hash identical sampled subsets.
 """
 const ADDMULDICT_HASH_LIMIT = 512
 

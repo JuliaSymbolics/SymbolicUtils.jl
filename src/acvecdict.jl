@@ -1,0 +1,420 @@
+"""
+    $(TYPEDSIGNATURES)
+
+Key equality inside `ACVecDict` lookups. Defined as a function so the method can be
+overloaded for `BasicSymbolic` keys after `isequal_bsimpl` is available (the data
+structure is included before the ADT to break the type circularity). The fallback is
+plain `isequal`.
+"""
+@inline _ackey_isequal(a, b) = isequal(a, b)
+
+###
+### ACVecDict: flat sorted-vector dictionary for `AddMul` storage.
+###
+### Keys are `BasicSymbolic{T}` terms sorted by ascending `hash(key)` (the cached
+### metadata-free structural hash), with ties broken by object identity. Lookup is
+### binary search. Small instances (at most `ACVECDICT_LINEAR_SCAN_MAX` entries) use
+### a linear scan instead since the keys' hashes are monotonic anyway and the scan
+### avoids binary search branch misprediction. Mutation is insertion-sort style
+### shifting, so insertion is only cheap near the end. Large mutation-heavy
+### workloads (built entry-by-entry, like `add_worker` over many terms) are
+### therefore never stored directly in an `ACVecDict`; the workers accumulate in a
+### flat unsorted buffer or a `Dict` and sort once at the end.
+###
+
+"""
+    $(TYPEDEF)
+
+Maximum number of entries for which `ACVecDict` lookups use a linear scan over the
+hash array instead of binary search. Linear scan of up to 8 `UInt`s is cheaper than
+binary search in practice and the hashes fit in a couple of cache lines.
+"""
+const ACVECDICT_LINEAR_SCAN_MAX = 8
+
+"""
+    $(TYPEDEF)
+
+An `AbstractDict{K, Number}` storing keys and values in parallel flat vectors,
+sorted by `hash` of the key. This is the storage type of [`BSImpl.AddMul`](@ref)
+dictionaries (see [`ACDict`](@ref)), where `K = BasicSymbolic{T}`.
+
+# Fields
+
+$(TYPEDFIELDS)
+
+# Details
+
+The sort order is `hash(k)` ascending with ties grouped together (disambiguated at
+lookup time by `isequal`). Iteration order is therefore deterministic but has no
+mathematical meaning; it exists to make lookups `O(log n)` and merges of two sorted
+dicts linear-time. Per-key insertion/deletion is `O(n)` from vector shifting — bulk
+construction and sorted merges are the intended fast paths.
+"""
+mutable struct ACVecDict{K} <: AbstractDict{K, Number}
+    const keyhashes::Vector{UInt}
+    const keys::Vector{K}
+    const vals::Vector{Number}
+end
+
+function ACVecDict{K}() where {K}
+    ACVecDict{K}(UInt[], K[], Number[])
+end
+
+"""
+    $(TYPEDSIGNATURES)
+
+Construct an `ACVecDict` from parallel key/value vectors, sorting them by key hash.
+The input vectors are not copied; they must be freshly allocated.
+"""
+function ACVecDict{K}(keys::Vector{K}, vals::Vector{Number}) where {K}
+    length(keys) == length(vals) ||
+        throw(ArgumentError("Keys and values must have the same length."))
+    n = length(keys)
+    keyhashes = Vector{UInt}(undef, n)
+    @inbounds for i in 1:n
+        keyhashes[i] = hash(keys[i])
+    end
+    perm = sortperm(keyhashes; alg = Base.DEFAULT_UNSTABLE)
+    permute!(keyhashes, perm)
+    permute!(keys, perm)
+    permute!(vals, perm)
+    return ACVecDict{K}(keyhashes, keys, vals)
+end
+
+function ACVecDict{K}(p::Pair) where {K}
+    k, v = p
+    return ACVecDict{K}(UInt[hash(k)], K[k], Number[v])
+end
+
+function ACVecDict{K}(p1::Pair, ps::Pair...) where {K}
+    return ACVecDict{K}((p1, ps...))
+end
+
+"""
+    $(TYPEDSIGNATURES)
+
+Construct an `ACVecDict` of key type `K` from key-value pairs.
+"""
+function ACVecDict{K}(kvpairs) where {K}
+    ks = K[]
+    vs = Number[]
+    for (k, v) in kvpairs
+        push!(ks, k)
+        push!(vs, v)
+    end
+    if length(ks) <= 1
+        keyhashes = Vector{UInt}(undef, length(ks))
+        @inbounds for i in eachindex(ks)
+            keyhashes[i] = hash(ks[i])
+        end
+        return ACVecDict{K}(keyhashes, ks, vs)
+    end
+    return ACVecDict{K}(ks, vs)
+end
+
+Base.IteratorSize(::Type{<:ACVecDict}) = Base.HasLength()
+Base.length(d::ACVecDict) = length(d.keys)
+Base.isempty(d::ACVecDict) = isempty(d.keys)
+
+@inline function Base.iterate(d::ACVecDict, i::Int = 1)
+    i > length(d.keys) && return nothing
+    return (@inbounds(d.keys[i] => d.vals[i]), i + 1)
+end
+
+Base.keys(d::ACVecDict) = d.keys
+Base.values(d::ACVecDict) = d.vals
+
+function Base.copy(d::ACVecDict{K}) where {K}
+    ACVecDict{K}(copy(d.keyhashes), copy(d.keys), copy(d.vals))
+end
+
+function Base.empty!(d::ACVecDict)
+    empty!(d.keyhashes)
+    empty!(d.keys)
+    empty!(d.vals)
+    return d
+end
+
+function Base.sizehint!(d::ACVecDict, n::Integer)
+    sizehint!(d.keyhashes, n)
+    sizehint!(d.keys, n)
+    sizehint!(d.vals, n)
+    return d
+end
+
+"""
+    $(TYPEDSIGNATURES)
+
+Find key `k` in the sorted vectors of `d`. Returns `(idx, found)`: if `found`, `idx`
+is the index of `k`; otherwise `idx` is the insertion point that keeps the arrays
+sorted (the index at which `k` should be inserted).
+"""
+@inline function _acvecdict_search(d::ACVecDict{K}, k::K) where {K}
+    h = hash(k)::UInt
+    hashes = d.keyhashes
+    ks = d.keys
+    n = length(hashes)
+    if n <= ACVECDICT_LINEAR_SCAN_MAX
+        @inbounds for i in 1:n
+            hi = hashes[i]
+            hi < h && continue
+            hi > h && return (i, false)
+            # equal hash: scan the tie run
+            j = i
+            while j <= n && hashes[j] == h
+                kj = ks[j]
+                kj === k && return (j, true)
+                _ackey_isequal(kj, k) && return (j, true)
+                j += 1
+            end
+            return (i, false)
+        end
+        return (n + 1, false)
+    end
+    # binary search for the first index with hash >= h
+    lo = 1
+    hi = n + 1
+    @inbounds while lo < hi
+        mid = (lo + hi) >>> 1
+        if hashes[mid] < h
+            lo = mid + 1
+        else
+            hi = mid
+        end
+    end
+    # scan the tie run at lo
+    j = lo
+    @inbounds while j <= n && hashes[j] == h
+        kj = ks[j]
+        kj === k && return (j, true)
+        _ackey_isequal(kj, k) && return (j, true)
+        j += 1
+    end
+    return (lo, false)
+end
+
+function Base.haskey(d::ACVecDict{K}, k::K) where {K}
+    _acvecdict_search(d, k)[2]
+end
+
+function Base.getindex(d::ACVecDict{K}, k::K) where {K}
+    idx, found = _acvecdict_search(d, k)
+    found || throw(KeyError(k))
+    return @inbounds d.vals[idx]
+end
+
+function Base.get(d::ACVecDict{K}, k::K, default) where {K}
+    idx, found = _acvecdict_search(d, k)
+    return found ? @inbounds(d.vals[idx]) : default
+end
+
+function Base.setindex!(d::ACVecDict{K}, v, k::K) where {K}
+    v = convert(Number, v)::Number
+    idx, found = _acvecdict_search(d, k)
+    if found
+        @inbounds d.vals[idx] = v
+        return d
+    end
+    insert!(d.keyhashes, idx, hash(k)::UInt)
+    insert!(d.keys, idx, k)
+    insert!(d.vals, idx, v)
+    return d
+end
+
+function Base.delete!(d::ACVecDict{K}, k::K) where {K}
+    idx, found = _acvecdict_search(d, k)
+    if found
+        deleteat!(d.keyhashes, idx)
+        deleteat!(d.keys, idx)
+        deleteat!(d.vals, idx)
+    end
+    return d
+end
+
+function Base.filter!(f, d::ACVecDict)
+    keep = Vector{Bool}(undef, length(d))
+    n = 0
+    @inbounds for i in eachindex(d.keys)
+        k = d.keys[i]
+        v = d.vals[i]
+        keep[i] = f(k => v)
+        n += keep[i]
+    end
+    n == length(d) && return d
+    out = 0
+    @inbounds for i in eachindex(d.keys)
+        keep[i] || continue
+        out += 1
+        if out != i
+            d.keyhashes[out] = d.keyhashes[i]
+            d.keys[out] = d.keys[i]
+            d.vals[out] = d.vals[i]
+        end
+    end
+    resize!(d.keyhashes, n)
+    resize!(d.keys, n)
+    resize!(d.vals, n)
+    return d
+end
+
+function Base.isequal(d1::ACVecDict, d2::ACVecDict)
+    length(d1) == length(d2) || return false
+    for (k1, v1) in d1
+        idx, found = _acvecdict_search(d2, k1)
+        found || return false
+        isequal(@inbounds(d2.vals[idx]), v1) || return false
+    end
+    return true
+end
+Base.isequal(d1::ACVecDict, d2::AbstractDict) = invoke(isequal, Tuple{AbstractDict, AbstractDict}, d1, d2)
+Base.isequal(d1::AbstractDict, d2::ACVecDict) = invoke(isequal, Tuple{AbstractDict, AbstractDict}, d1, d2)
+
+function Base.:(==)(d1::ACVecDict, d2::ACVecDict)
+    length(d1) == length(d2) || return false
+    for (k1, v1) in d1
+        idx, found = _acvecdict_search(d2, k1)
+        found || return false
+        (@inbounds(d2.vals[idx]) == v1)::Bool || return false
+    end
+    return true
+end
+Base.:(==)(d1::ACVecDict, d2::AbstractDict) = invoke(==, Tuple{AbstractDict, AbstractDict}, d1, d2)
+Base.:(==)(d1::AbstractDict, d2::ACVecDict) = invoke(==, Tuple{AbstractDict, AbstractDict}, d1, d2)
+
+function Base.hash(d::ACVecDict, h::UInt)
+    hv = Base.hasha_seed % UInt
+    for (k, v) in d
+        hv ⊻= hash(k, hash(v, zero(UInt)))
+    end
+    return hash(hv, h)
+end
+
+###
+### Merging
+###
+
+"""
+    $(TYPEDSIGNATURES)
+
+Merge two sorted `ACVecDict`s `A` and `B` into a freshly-allocated result using paired
+linear iteration. `combine(vA, vB)` computes the value for keys present in both;
+`combineright(vB)` transforms values of keys present only in `B` (defaults to
+identity). Keys whose combined value `iszero` are dropped when `dropzeros` is true.
+`op` selects addition- or multiplication-flavored behavior purely for dispatch
+clarity; it does not change the merge itself.
+"""
+function merge_acvecdicts(A::ACVecDict{K}, B::ACVecDict{K};
+                          combine = +, combineright = identity, dropzeros = false) where {K}
+    na = length(A)
+    nb = length(B)
+    keyhashes = Vector{UInt}(undef, na + nb)
+    keys = Vector{K}(undef, na + nb)
+    vals = Vector{Number}(undef, na + nb)
+    ah = A.keyhashes
+    ak = A.keys
+    av = A.vals
+    bh = B.keyhashes
+    bk = B.keys
+    bv = B.vals
+    i = 1
+    j = 1
+    out = 0
+    @inbounds while i <= na && j <= nb
+        ha = ah[i]
+        hb = bh[j]
+        if ha < hb
+            out += 1
+            keyhashes[out] = ha
+            keys[out] = ak[i]
+            vals[out] = av[i]
+            i += 1
+        elseif hb < ha
+            out += 1
+            keyhashes[out] = hb
+            keys[out] = bk[j]
+            vals[out] = combineright(bv[j])
+            j += 1
+        else
+            # equal hashes: compare keys to disambiguate the tie run
+            ka = ak[i]
+            kb = bk[j]
+            if ka === kb || _ackey_isequal(ka, kb)
+                v = combine(av[i], bv[j])
+                if !dropzeros || !(iszero(v)::Bool)
+                    out += 1
+                    keyhashes[out] = ha
+                    keys[out] = ka
+                    vals[out] = v
+                end
+                i += 1
+                j += 1
+            elseif objectid(ka) < objectid(kb)
+                out += 1
+                keyhashes[out] = ha
+                keys[out] = ka
+                vals[out] = av[i]
+                i += 1
+            else
+                out += 1
+                keyhashes[out] = hb
+                keys[out] = kb
+                vals[out] = combineright(bv[j])
+                j += 1
+            end
+        end
+    end
+    @inbounds while i <= na
+        out += 1
+        keyhashes[out] = ah[i]
+        keys[out] = ak[i]
+        vals[out] = av[i]
+        i += 1
+    end
+    @inbounds while j <= nb
+        out += 1
+        keyhashes[out] = bh[j]
+        keys[out] = bk[j]
+        vals[out] = combineright(bv[j])
+        j += 1
+    end
+    resize!(keyhashes, out)
+    resize!(keys, out)
+    resize!(vals, out)
+    return ACVecDict{K}(keyhashes, keys, vals)
+end
+
+"""
+    $(TYPEDSIGNATURES)
+
+Copy the entries of `src` into `dst`, preserving sorted order when `dst` is empty.
+`dst` must be empty; this is a bulk-load fast path mirroring `_dict_copy_into!`.
+"""
+function _acvecdict_copy_into!(dst::ACVecDict{K}, src::ACVecDict{K}) where {K}
+    isempty(dst) || throw(ArgumentError("Destination must be empty."))
+    append!(dst.keyhashes, src.keyhashes)
+    append!(dst.keys, src.keys)
+    append!(dst.vals, src.vals)
+    return dst
+end
+
+"""
+    $(TYPEDSIGNATURES)
+
+Add `val` to the value stored at `key` in `h`, inserting `val` if absent. `zref`, when
+given, counts entries whose value is or becomes zero. Mutation of an `ACVecDict` is
+O(n) due to insertion shifting; this is only appropriate for small dicts.
+"""
+function _accumulate!(h::ACVecDict{K}, key::K, val, zref::Base.RefValue{Int}) where {K}
+    idx, found = _acvecdict_search(h, key)
+    if found
+        v2 = @inbounds h.vals[idx] + val
+        @inbounds h.vals[idx] = v2
+        iszero(v2) && (zref[] += 1)
+    else
+        iszero(val) && (zref[] += 1)
+        insert!(h.keyhashes, idx, hash(key)::UInt)
+        insert!(h.keys, idx, key)
+        insert!(h.vals, idx, val)
+    end
+    return h
+end

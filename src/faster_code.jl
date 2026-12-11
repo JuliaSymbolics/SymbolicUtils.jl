@@ -1878,11 +1878,16 @@ const SETARRAY_MIN_RUN = 8
 
 # The numbers that `SetArray` writes from tables: `unwrap` is known to leave them alone, and
 # storing one of them from a table is the same as storing it from a literal.
-const SetArrayLiteral = Union{
-    Bool, Base.BitInteger, Base.IEEEFloat, BigInt, BigFloat,
-    Rational{<:Union{Base.BitInteger, BigInt}}, Complex{<:Union{Base.BitInteger, Base.IEEEFloat}},
+const SetArrayMachineInt = Union{
+    Int8, Int16, Int32, Int64, Int128, UInt8, UInt16, UInt32, UInt64, UInt128,
 }
-const SetArrayIndex = Union{Base.BitInteger, CartesianIndex}
+const SetArrayMachineFloat = Union{Float16, Float32, Float64}
+const SetArrayLiteral = Union{
+    Bool, SetArrayMachineInt, SetArrayMachineFloat, BigInt, BigFloat,
+    Rational{<:Union{SetArrayMachineInt, BigInt}},
+    Complex{<:Union{SetArrayMachineInt, SetArrayMachineFloat}},
+}
+const SetArrayIndex = Union{SetArrayMachineInt, CartesianIndex}
 
 """
     setarray_constant_run!(arr, indices, values, Val(inbounds))

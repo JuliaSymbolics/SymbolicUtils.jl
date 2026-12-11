@@ -57,7 +57,9 @@ mutable struct ACVecDict{K} <: AbstractDict{K, Number}
 end
 
 function ACVecDict{K}() where {K}
-    ACVecDict{K}(UInt[], K[], Number[])
+    # small initial capacity: most AC dicts in practice have a handful of entries,
+    # and growing an empty vector costs a geometric sequence of reallocations
+    ACVecDict{K}(sizehint!(UInt[], 4), sizehint!(K[], 4), sizehint!(Number[], 4))
 end
 
 """
@@ -150,47 +152,7 @@ is the index of `k`; otherwise `idx` is the insertion point that keeps the array
 sorted (the index at which `k` should be inserted).
 """
 @inline function _acvecdict_search(d::ACVecDict{K}, k::K) where {K}
-    h = hash(k)::UInt
-    hashes = d.keyhashes
-    ks = d.keys
-    n = length(hashes)
-    if n <= ACVECDICT_LINEAR_SCAN_MAX
-        @inbounds for i in 1:n
-            hi = hashes[i]
-            hi < h && continue
-            hi > h && return (i, false)
-            # equal hash: scan the tie run
-            j = i
-            while j <= n && hashes[j] == h
-                kj = ks[j]
-                kj === k && return (j, true)
-                _ackey_isequal(kj, k) && return (j, true)
-                j += 1
-            end
-            return (i, false)
-        end
-        return (n + 1, false)
-    end
-    # binary search for the first index with hash >= h
-    lo = 1
-    hi = n + 1
-    @inbounds while lo < hi
-        mid = (lo + hi) >>> 1
-        if hashes[mid] < h
-            lo = mid + 1
-        else
-            hi = mid
-        end
-    end
-    # scan the tie run at lo
-    j = lo
-    @inbounds while j <= n && hashes[j] == h
-        kj = ks[j]
-        kj === k && return (j, true)
-        _ackey_isequal(kj, k) && return (j, true)
-        j += 1
-    end
-    return (lo, false)
+    return _acvecdict_search_hashed(d, k, hash(k)::UInt)
 end
 
 function Base.haskey(d::ACVecDict{K}, k::K) where {K}
@@ -210,15 +172,57 @@ end
 
 function Base.setindex!(d::ACVecDict{K}, v, k::K) where {K}
     v = convert(Number, v)::Number
-    idx, found = _acvecdict_search(d, k)
+    h = hash(k)::UInt
+    idx, found = _acvecdict_search_hashed(d, k, h)
     if found
         @inbounds d.vals[idx] = v
         return d
     end
-    insert!(d.keyhashes, idx, hash(k)::UInt)
+    insert!(d.keyhashes, idx, h)
     insert!(d.keys, idx, k)
     insert!(d.vals, idx, v)
     return d
+end
+
+# `_acvecdict_search` with the key hash precomputed.
+@inline function _acvecdict_search_hashed(d::ACVecDict{K}, k::K, h::UInt) where {K}
+    hashes = d.keyhashes
+    ks = d.keys
+    n = length(hashes)
+    if n <= ACVECDICT_LINEAR_SCAN_MAX
+        @inbounds for i in 1:n
+            hi = hashes[i]
+            hi < h && continue
+            hi > h && return (i, false)
+            j = i
+            while j <= n && hashes[j] == h
+                kj = ks[j]
+                kj === k && return (j, true)
+                _ackey_isequal(kj, k) && return (j, true)
+                j += 1
+            end
+            return (i, false)
+        end
+        return (n + 1, false)
+    end
+    lo = 1
+    hi = n + 1
+    @inbounds while lo < hi
+        mid = (lo + hi) >>> 1
+        if hashes[mid] < h
+            lo = mid + 1
+        else
+            hi = mid
+        end
+    end
+    j = lo
+    @inbounds while j <= n && hashes[j] == h
+        kj = ks[j]
+        kj === k && return (j, true)
+        _ackey_isequal(kj, k) && return (j, true)
+        j += 1
+    end
+    return (lo, false)
 end
 
 function Base.delete!(d::ACVecDict{K}, k::K) where {K}
@@ -232,18 +236,21 @@ function Base.delete!(d::ACVecDict{K}, k::K) where {K}
 end
 
 function Base.filter!(f, d::ACVecDict)
-    keep = Vector{Bool}(undef, length(d))
-    n = 0
-    @inbounds for i in eachindex(d.keys)
-        k = d.keys[i]
-        v = d.vals[i]
-        keep[i] = f(k => v)
-        n += keep[i]
+    n = length(d.keys)
+    # two-pass compaction without auxiliary storage: first pass counts so exact
+    # length is known; entries are only moved when a drop was seen, so the common
+    # no-drop case touches memory once
+    firstdrop = 0
+    @inbounds for i in 1:n
+        if !f(d.keys[i] => d.vals[i])
+            firstdrop = i
+            break
+        end
     end
-    n == length(d) && return d
-    out = 0
-    @inbounds for i in eachindex(d.keys)
-        keep[i] || continue
+    firstdrop == 0 && return d
+    out = firstdrop - 1
+    @inbounds for i in firstdrop:n
+        f(d.keys[i] => d.vals[i]) || continue
         out += 1
         if out != i
             d.keyhashes[out] = d.keyhashes[i]
@@ -251,9 +258,9 @@ function Base.filter!(f, d::ACVecDict)
             d.vals[out] = d.vals[i]
         end
     end
-    resize!(d.keyhashes, n)
-    resize!(d.keys, n)
-    resize!(d.vals, n)
+    resize!(d.keyhashes, out)
+    resize!(d.keys, out)
+    resize!(d.vals, out)
     return d
 end
 
@@ -584,14 +591,15 @@ given, counts entries whose value is or becomes zero. Mutation of an `ACVecDict`
 O(n) due to insertion shifting; this is only appropriate for small dicts.
 """
 function _accumulate!(h::ACVecDict{K}, key::K, val, zref::Base.RefValue{Int}) where {K}
-    idx, found = _acvecdict_search(h, key)
+    kh = hash(key)::UInt
+    idx, found = _acvecdict_search_hashed(h, key, kh)
     if found
         v2 = @inbounds h.vals[idx] + val
         @inbounds h.vals[idx] = v2
         iszero(v2) && (zref[] += 1)
     else
         iszero(val) && (zref[] += 1)
-        insert!(h.keyhashes, idx, hash(key)::UInt)
+        insert!(h.keyhashes, idx, kh)
         insert!(h.keys, idx, key)
         insert!(h.vals, idx, val)
     end

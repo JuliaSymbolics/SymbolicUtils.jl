@@ -582,25 +582,21 @@ conversion costs one iteration plus one sort.
 function ACVecDict_from_dict(::Type{K}, d::Dict{K, Number}; dropzeros = false) where {K}
     n = length(d)
     n == 0 && return ACVecDict{K}()
-    keyhashes = Vector{UInt}(undef, n)
-    ks = Vector{K}(undef, n)
-    vs = Vector{Number}(undef, n)
-    out = 0
-    for (k, v) in d
-        dropzeros && (iszero(v)::Bool) && continue
-        out += 1
-        @inbounds keyhashes[out] = hash(k)::UInt
-        @inbounds ks[out] = k
-        @inbounds vs[out] = v
-    end
-    resize!(keyhashes, out)
-    resize!(ks, out)
-    resize!(vs, out)
-    perm = sortperm(keyhashes; alg = Base.DEFAULT_UNSTABLE)
-    permute!(keyhashes, perm)
-    permute!(ks, perm)
-    permute!(vs, perm)
-    return ACVecDict{K}(keyhashes, ks, vs)
+    # Collect the keys, hash them once with `map`, then sort a permutation of the
+    # hash vector and gather. `sort!(ks, by = hash)` is cleaner but evaluates
+    # `hash` — which for `BasicSymbolic` keys is the whole cached-hash dispatch
+    # chain — once per comparison, and costs ~5x more than the extra pass at
+    # 100k-entry scale.
+    pairs = collect(d)
+    ks_unsorted = map(first, pairs)
+    keyhashes_unsorted = map(hash, ks_unsorted)
+    perm = sortperm(keyhashes_unsorted; alg = Base.DEFAULT_UNSTABLE)
+    keyhashes = keyhashes_unsorted[perm]
+    ks = ks_unsorted[perm]
+    vs = map(last, pairs)[perm]
+    result = ACVecDict{K}(keyhashes, ks, vs)
+    dropzeros && filter!(kvp -> !(iszero(kvp[2])::Bool), result)
+    return result
 end
 
 """

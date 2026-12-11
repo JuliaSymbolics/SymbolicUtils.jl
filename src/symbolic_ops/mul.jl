@@ -146,11 +146,11 @@ function _split_arrterm_scalar_coeff(::Type{T}, ex::BasicSymbolic{T}) where {T}
 end
 _split_arrterm_scalar_coeff(::Type{T}, ex) where {T} = one_of_vartype(T), Const{T}(ex)
 
-# Appends `(key, exp)` pairs of one factor of `mul_worker` to the parallel vectors
-# `keys`/`vals` without deduplication. For MUL children the whole dict is appended
-# verbatim — duplicates are combined when the vectors are sorted at the end.
-# Constant factors multiply into `num_coeff`; `Div` recurses with num/den swapped.
-function _mul_accumulate_flat!(::Type{T}, keys, vals, num_coeff, den_coeff, dkeys, dvals, term) where {T}
+# Accumulates `(key, exp)` pairs of one factor of `mul_worker` into the scratch
+# `Dict` `acc` (duplicates combined incrementally by the dict itself). For MUL
+# children the whole dict is merged entry-by-entry. Constant factors multiply into
+# `num_coeff`; `Div` recurses with num/den swapped.
+function _mul_accumulate_dict!(::Type{T}, acc, num_coeff, den_coeff, dacc, term) where {T}
     @nospecialize term
     if term isa BasicSymbolic{T}
         @match term begin
@@ -160,30 +160,26 @@ function _mul_accumulate_flat!(::Type{T}, keys, vals, num_coeff, den_coeff, dkey
                 dk = dict.keys
                 dv = dict.vals
                 @inbounds for i in eachindex(dk)
-                    push!(keys, dk[i])
-                    push!(vals, dv[i])
+                    _accumulate!(acc, dk[i], dv[i])
                 end
             end
             BSImpl.Term(; f, args) && if f === (^) && !isconst(args[1]) && isconst(args[2]) end => begin
                 base, exp = args
-                push!(keys, base)
-                push!(vals, unwrap_const(exp))
+                _accumulate!(acc, base, unwrap_const(exp))
             end
             BSImpl.Div(; num, den) => begin
-                _mul_accumulate_flat!(T, keys, vals, num_coeff, den_coeff, dkeys, dvals, num)
-                _mul_accumulate_flat!(T, dkeys, dvals, den_coeff, num_coeff, keys, vals, den)
+                _mul_accumulate_dict!(T, acc, num_coeff, den_coeff, dacc, num)
+                _mul_accumulate_dict!(T, dacc, den_coeff, num_coeff, acc, den)
             end
             x => begin
-                push!(keys, x)
-                push!(vals, 1)
+                _accumulate!(acc, x, 1)
             end
         end
     elseif term isa BasicSymbolic{SymReal} || term isa BasicSymbolic{SafeReal}
         error(LazyString("Cannot operate on symbolics with different vartypes. Found `", T, "` and `", vartype(term), "`."))
     elseif term isa AbstractIrrational
         base = BSImpl.Term{T}(identity, ArgsT{T}((Const{T}(term),)); type = Real, shape = ShapeVecT())
-        push!(keys, base)
-        push!(vals, 1)
+        _accumulate!(acc, base, 1)
     else
         num_coeff[] *= term
     end
@@ -287,10 +283,10 @@ end
 mutable struct MulWorkerBuffer{T}
     num_dict::ACDict{T}
     den_dict::ACDict{T}
-    nflatkeys::Vector{BasicSymbolic{T}}
-    nflatvals::Vector{Number}
-    dflatkeys::Vector{BasicSymbolic{T}}
-    dflatvals::Vector{Number}
+    # scratch dicts for the large-input fallback (see `AddWorkerBuffer.scratch` —
+    # never captured, so capacity is reused across calls)
+    nscratch::Dict{BasicSymbolic{T}, Number}
+    dscratch::Dict{BasicSymbolic{T}, Number}
     const num_coeff::Base.RefValue{PolyCoeffT}
     const den_coeff::Base.RefValue{PolyCoeffT}
     busy::Bool
@@ -298,18 +294,15 @@ end
 
 function MulWorkerBuffer{T}() where {T}
     MulWorkerBuffer{T}(ACDict{T}(), ACDict{T}(),
-                       BasicSymbolic{T}[], Number[],
-                       BasicSymbolic{T}[], Number[],
+                       Dict{BasicSymbolic{T}, Number}(), Dict{BasicSymbolic{T}, Number}(),
                        Ref{PolyCoeffT}(1), Ref{PolyCoeffT}(1), false)
 end
 
 function Base.empty!(mwb::MulWorkerBuffer)
     empty!(mwb.num_dict)
     empty!(mwb.den_dict)
-    empty!(mwb.nflatkeys)
-    empty!(mwb.nflatvals)
-    empty!(mwb.dflatkeys)
-    empty!(mwb.dflatvals)
+    empty!(mwb.nscratch)
+    empty!(mwb.dscratch)
     mwb.num_coeff[] = 1
     mwb.den_coeff[] = 1
     return mwb
@@ -356,10 +349,8 @@ function (mwb::MulWorkerBuffer{T})(terms) where {T}
 
     use_flat = length(terms) > AC_MERGE_SMALL_INPUT_MAX
     if use_flat
-        nfk = mwb.nflatkeys
-        nfv = mwb.nflatvals
-        dfk = mwb.dflatkeys
-        dfv = mwb.dflatvals
+        ns = mwb.nscratch
+        ds = mwb.dscratch
         for term in terms
             term = unwrap(term)
             if _is_array_of_symbolics(term)
@@ -369,7 +360,7 @@ function (mwb::MulWorkerBuffer{T})(terms) where {T}
             type = promote_symtype(*, type, symtype(term))
             if is_array_shape(sh)
                 coeff, arrterm = _split_arrterm_scalar_coeff(T, term)
-                _mul_accumulate_flat!(T, nfk, nfv, num_coeff, den_coeff, dfk, dfv, coeff)
+                _mul_accumulate_dict!(T, ns, num_coeff, den_coeff, ds, coeff)
                 if iscall(arrterm) && operation(arrterm) === (*)
                     append!(arrterms, arguments(arrterm))
                 else
@@ -377,14 +368,10 @@ function (mwb::MulWorkerBuffer{T})(terms) where {T}
                 end
                 continue
             end
-            _mul_accumulate_flat!(T, nfk, nfv, num_coeff, den_coeff, dfk, dfv, term)
+            _mul_accumulate_dict!(T, ns, num_coeff, den_coeff, ds, term)
         end
-        num_dict = isempty(nfk) ? ACDict{T}() : ACVecDict_combine(nfk, nfv)::ACDict{T}
-        den_dict = isempty(dfk) ? ACDict{T}() : ACVecDict_combine(dfk, dfv)::ACDict{T}
-        mwb.nflatkeys = BasicSymbolic{T}[]
-        mwb.nflatvals = Number[]
-        mwb.dflatkeys = BasicSymbolic{T}[]
-        mwb.dflatvals = Number[]
+        num_dict = ACVecDict_from_dict(BasicSymbolic{T}, ns)::ACDict{T}
+        den_dict = ACVecDict_from_dict(BasicSymbolic{T}, ds)::ACDict{T}
         flat_dicts = true
     else
         # Small input. When no input can contribute a whole dict (no MUL children,

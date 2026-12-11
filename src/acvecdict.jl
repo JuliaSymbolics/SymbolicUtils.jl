@@ -572,6 +572,40 @@ end
 """
     $(TYPEDSIGNATURES)
 
+Convert a `Dict` into a sorted [`ACVecDict`](@ref) in one pass: entries are copied
+into fresh vectors, hashes computed once per key, sorted once. Keys of a `Dict` are
+already unique so no deduplication pass is needed; entries whose value `iszero` are
+dropped when `dropzeros` is true (zero values arise from cancellation during
+accumulation). The output arrays are exactly what the result dict needs, so the
+conversion costs one iteration plus one sort.
+"""
+function ACVecDict_from_dict(::Type{K}, d::Dict{K, Number}; dropzeros = false) where {K}
+    n = length(d)
+    n == 0 && return ACVecDict{K}()
+    keyhashes = Vector{UInt}(undef, n)
+    ks = Vector{K}(undef, n)
+    vs = Vector{Number}(undef, n)
+    out = 0
+    for (k, v) in d
+        dropzeros && (iszero(v)::Bool) && continue
+        out += 1
+        @inbounds keyhashes[out] = hash(k)::UInt
+        @inbounds ks[out] = k
+        @inbounds vs[out] = v
+    end
+    resize!(keyhashes, out)
+    resize!(ks, out)
+    resize!(vs, out)
+    perm = sortperm(keyhashes; alg = Base.DEFAULT_UNSTABLE)
+    permute!(keyhashes, perm)
+    permute!(ks, perm)
+    permute!(vs, perm)
+    return ACVecDict{K}(keyhashes, ks, vs)
+end
+
+"""
+    $(TYPEDSIGNATURES)
+
 Copy the entries of `src` into `dst`, preserving sorted order when `dst` is empty.
 `dst` must be empty; this is a bulk-load fast path mirroring `_dict_copy_into!`.
 """

@@ -98,11 +98,16 @@ Convert a dictionary into standardized `ACDict{T}` format for `AddMul`.
 """
 function parse_dict(::Type{T}, dict::AbstractDict) where {T}
     dict isa ACDict{T} && return dict
-    _dict = ACDict{T}()
+    ks = BasicSymbolic{T}[]
+    vs = Number[]
+    sizehint!(ks, length(dict))
+    sizehint!(vs, length(dict))
     for (k, v) in dict
-        _dict[k] = v
+        push!(ks, k)
+        push!(vs, v)
     end
-    return _dict::ACDict{T}
+    isempty(ks) && return ACDict{T}()
+    return ACVecDict{BasicSymbolic{T}}(ks, vs)::ACDict{T}
 end
 
 """

@@ -58,19 +58,21 @@ const AC_MERGE_SMALL_INPUT_MAX = 3
 
 mutable struct AddWorkerBuffer{T}
     dict::ACDict{T}
-    flatkeys::Vector{BasicSymbolic{T}}
-    flatvals::Vector{Number}
+    # scratch `Dict` for the large-input fallback. Unlike the vector buffers it is
+    # never captured by a constructed object — it only accumulates before being
+    # converted into a sorted `ACVecDict` — so its capacity is genuinely reused
+    # across calls.
+    scratch::Dict{BasicSymbolic{T}, Number}
     busy::Bool
 end
 
 function AddWorkerBuffer{T}() where {T}
-    AddWorkerBuffer{T}(ACDict{T}(), BasicSymbolic{T}[], Number[], false)
+    AddWorkerBuffer{T}(ACDict{T}(), Dict{BasicSymbolic{T}, Number}(), false)
 end
 
 function Base.empty!(awb::AddWorkerBuffer)
     empty!(awb.dict)
-    empty!(awb.flatkeys)
-    empty!(awb.flatvals)
+    empty!(awb.scratch)
     return awb
 end
 
@@ -278,16 +280,15 @@ function _add_small(::Type{T}, awb::AddWorkerBuffer{T}, terms, shape, nadds) whe
     return var
 end
 
-# Large input: flat-buffer accumulation without per-entry probing (entries may
-# repeat), sorted and deduplicated once at the end. This is `O(n log n)` dominated
-# by the sort instead of `O(n)` hash-table probes, but each push is allocation-free
-# and needs no hashing — faster in practice for the canonical mostly-unique input,
-# and avoids the `O(n^2)` insertion cost of maintaining sorted order throughout.
+# Large input: SymJ-style `Dict` fallback. Entries accumulate in the reused scratch
+# `Dict` (one probe per entry, duplicates combined incrementally) and are converted
+# to the sorted `ACVecDict` storage in a single pass at the end. The scratch dict is
+# never captured by the result, so its capacity is reused across calls — unlike the
+# vector buffers, which are transferred.
 function _add_large(::Type{T}, awb::AddWorkerBuffer{T}, terms, shape) where {T}
     type::TypeT = symtype(Const{T}(first(terms)))
     newcoeff = Ref{Any}(0)
-    flatkeys = awb.flatkeys
-    flatvals = awb.flatvals
+    scratch = awb.scratch
     for term in terms
         term = unwrap(term)
         if _is_array_of_symbolics(term)
@@ -304,14 +305,12 @@ function _add_large(::Type{T}, awb::AddWorkerBuffer{T}, terms, shape) where {T}
                             dk = dict.keys
                             dv = dict.vals
                             @inbounds for i in eachindex(dk)
-                                push!(flatkeys, dk[i])
-                                push!(flatvals, dv[i])
+                                _accumulate!(scratch, dk[i], dv[i])
                             end
                         end
                         AddMulVariant.MUL => begin
                             newterm = Mul{T}(1, dict; shape, type, metadata)
-                            push!(flatkeys, newterm)
-                            push!(flatvals, coeff)
+                            _accumulate!(scratch, newterm, coeff)
                         end
                     end
                 end
@@ -319,15 +318,12 @@ function _add_large(::Type{T}, awb::AddWorkerBuffer{T}, terms, shape) where {T}
                     if is_array_shape(SymbolicUtils.shape(term))
                         coeff, arrterm = _split_arrterm_scalar_coeff(T, term)
                         if isconst(coeff)
-                            push!(flatkeys, arrterm)
-                            push!(flatvals, unwrap_const(coeff))
+                            _accumulate!(scratch, arrterm, unwrap_const(coeff))
                         else
-                            push!(flatkeys, term)
-                            push!(flatvals, 1)
+                            _accumulate!(scratch, term, 1)
                         end
                     else
-                        push!(flatkeys, term)
-                        push!(flatvals, 1)
+                        _accumulate!(scratch, term, 1)
                     end
                 end
             end
@@ -335,16 +331,12 @@ function _add_large(::Type{T}, awb::AddWorkerBuffer{T}, terms, shape) where {T}
             error(LazyString("Cannot operate on symbolics with different vartypes. Found `", T, "` and `", vartype(term), "`."))
         elseif term isa AbstractIrrational
             term = BSImpl.Term{T}(identity, ArgsT{T}((Const{T}(term),)); type = Real, shape = ShapeVecT())
-            push!(flatkeys, term)
-            push!(flatvals, 1)
+            _accumulate!(scratch, term, 1)
         else
             newcoeff[] = newcoeff[] .+ term
         end
     end
-    result = isempty(flatkeys) ? ACDict{T}() : ACVecDict_combine(flatkeys, flatvals; dropzeros = true)::ACDict{T}
-    # `flatkeys`/`flatvals` are captured in `result`: replace the buffers.
-    awb.flatkeys = BasicSymbolic{T}[]
-    awb.flatvals = Number[]
+    result = ACVecDict_from_dict(BasicSymbolic{T}, scratch; dropzeros = true)::ACDict{T}
     return _finish_add(T, result, newcoeff[], type, shape)
 end
 

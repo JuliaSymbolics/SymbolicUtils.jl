@@ -532,9 +532,12 @@ function ACVecDict_combine(ks::Vector{K}, vs::Vector{Number}, keyhashes_buf::Vec
     perm = perm_buf
     @inbounds for i in 1:n
         keyhashes[i] = hash(ks[i])::UInt
-        perm[i] = i
     end
-    sort!(perm; alg = Base.DEFAULT_UNSTABLE, by = i -> keyhashes[i])
+    # NOTE: `sort!(perm, by = i -> keyhashes[i])` looks equivalent but is ~60x
+    # slower at n ≈ 100 — the `by` key is re-evaluated per comparison through a
+    # closure with a bounds-checked array lookup. `sortperm!` on the raw `UInt`
+    # vector hits Julia's fast integer sort.
+    sortperm!(perm, keyhashes; alg = Base.DEFAULT_UNSTABLE, initialized = false)
     # apply the permutation to all three arrays in a single cycle-following pass,
     # so `perm` is read once and no copies of it are needed
     @inbounds for i in 1:n

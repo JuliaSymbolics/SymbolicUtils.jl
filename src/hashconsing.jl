@@ -453,16 +453,29 @@ function hash_addmuldict(d::ACDict, h::UInt, full::Bool)
     n = length(d)
     h = hash(n, h)
     m = min(n, ADDMULDICT_HASH_LIMIT)
-    i, skip = n, 1   # next tail position to sample; descends n, n-1, n-3, n-7, ...
-    pos = 0
-    for (k, v) in d
-        pos += 1
-        pos <= m || pos == i || continue
-        pos == i && (i -= skip; skip <<= 1)
-        h1 = hash_somescalar(v, zero(UInt))
-        full && (h1 = hash_maybe_fntype(typeof(v), h1))
-        h1 = hash_bsimpl(k, h1, full)
+    ks = d.keys
+    vs = d.vals
+    # dense prefix: since the dict is a flat vector this is direct indexing,
+    # mirroring `hash_argsvec` — no pair iteration or slot walking
+    @inbounds for pos in 1:m
+        h1 = hash_somescalar(vs[pos], zero(UInt))
+        full && (h1 = hash_maybe_fntype(typeof(vs[pos]), h1))
+        h1 = hash_bsimpl(ks[pos], h1, full)
         hv ⊻= h1
+    end
+    # exponentially-spread tail sample: positions n, n-1, n-3, n-7, ...
+    i = n
+    skip = 1
+    while i > m
+        h = hash(i, h)
+        @inbounds begin
+            h1 = hash_somescalar(vs[i], zero(UInt))
+            full && (h1 = hash_maybe_fntype(typeof(vs[i]), h1))
+            h1 = hash_bsimpl(ks[i], h1, full)
+        end
+        hv ⊻= h1
+        i -= skip
+        skip <<= 1
     end
     return hash(hv, h)
 end

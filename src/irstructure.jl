@@ -527,16 +527,21 @@ function Base.delete!(s::IRStructureSearchBuffer{T}, x::BasicSymbolic{T}) where 
     # Deleting invalidates the cache. Find all nodes `isequal` to this one.
     defs = get(s.ir.weak_definitions, x, nothing)
     defs isa Vector{Int32} || return s
-    # Go through `defs`, walk the dependency tree backwards and delete any entries in
-    # `s.searched` that we find.
+    return _invalidate_search!(s, defs)
+end
+
+function _invalidate_search!(s::IRStructureSearchBuffer, idxs)
+    isempty(idxs) && return s
+    # Search can bypass intermediate nodes. An unsearched parent can still
+    # lead to a cached ancestor that depends on a removed variable.
     rdfs = RecursiveDFS(
         s.ir.dependency_graph;
-        neighbors_fn = FilteredNeighbors(in(s.searched), Graphs.inneighbors),
-        on_exit = Base.Fix1(delete!, s.searched)
+        neighbors_fn = Graphs.inneighbors,
+        on_exit = Base.Fix1(delete!, s.searched),
+        visited = get_cached_mask!(s.ir, length(s.ir))
     )
-    for def in defs
-        def in s.searched || continue
-        rdfs(def)
+    for idx in idxs
+        rdfs(idx)
     end
     return s
 end
@@ -555,17 +560,7 @@ function Base.setdiff!(s::IRStructureSearchBuffer{T}, ss...) where {T}
             end
         end
     end
-    isempty(idxs) && return s
-    rdfs = RecursiveDFS(
-        s.ir.dependency_graph;
-        neighbors_fn = FilteredNeighbors(in(s.searched), Graphs.inneighbors),
-        on_exit = Base.Fix1(delete!, s.searched)
-    )
-    for idx in idxs
-        idx in s.searched || continue
-        rdfs(idx)
-    end
-    return s
+    return _invalidate_search!(s, idxs)
 end
 
 function Base.filter!(pred::F, s::IRStructureSearchBuffer{T}) where {F, T}
@@ -580,31 +575,54 @@ function Base.filter!(pred::F, s::IRStructureSearchBuffer{T}) where {F, T}
             append!(idxs, defs)
         end
     end
-    isempty(idxs) && return s
-    rdfs = RecursiveDFS(
-        s.ir.dependency_graph;
-        neighbors_fn = FilteredNeighbors(in(s.searched), Graphs.inneighbors),
-        on_exit = Base.Fix1(delete!, s.searched)
-    )
-    for idx in idxs
-        idx in s.searched || continue
-        rdfs(idx)
-    end
-    return s
+    return _invalidate_search!(s, idxs)
 end
 
 # DFS postorder from `cur` that doesn't enter nodes in `searched`
 function _unsearched_reachability!(
-        reachability::Vector{Int32}, g::OrderedDiGraph{Int32}, visited::BitVector,
+        reachability::Vector{Int32}, ir::IRStructure, visited::BitVector,
         searched::BitSet, cur::Int32
     )
     visited[cur] = true
-    for nbor in Graphs.outneighbors(g, cur)
+    for nbor in _variable_search_neighbors(ir, cur)
         (visited[nbor] || nbor in searched) && continue
-        _unsearched_reachability!(reachability, g, visited, searched, nbor)
+        _unsearched_reachability!(reachability, ir, visited, searched, nbor)
     end
     push!(reachability, cur)
     return reachability
+end
+
+function _replicated_scalar_projection(ir::IRStructure, neighbors)
+    entry, product, i = neighbors
+    _is_replication_product(ir[product]) || return nothing
+    column, row = Graphs.outneighbors(ir.dependency_graph, product)
+    dirty = ir.non_canonical_idxs
+    # The output column j does not participate in the input projection. Check
+    # the live row index below, even when an edit marked the entry node dirty.
+    any(in(dirty), (entry, product, column, row)) && return nothing
+
+    provenance = length(neighbors) == 5 ? unwrap_const(ir[neighbors[5]]) : nothing
+    projection = _replicated_scalar_projection(ir[entry], ir[column], ir[row], ir[i], provenance)
+    projection === nothing && return nothing
+    return (column, row, projection)
+end
+
+function _variable_search_neighbors(ir::IRStructure, idx::Int32)
+    neighbors = Graphs.outneighbors(ir.dependency_graph, idx)
+    expr = ir[idx]
+    if iscall(expr) && operation(expr) === _replicated_column_entry
+        entry, product, i, j = neighbors
+        _replicated_scalar_projection(ir, neighbors) !== nothing && return (entry, j)
+        _is_replication_product(ir[product]) || return (product, i, j)
+        column, row = Graphs.outneighbors(ir.dependency_graph, product)
+        left = ir[column]
+        if iscall(left) && operation(left) === getindex
+            # Visit the live arguments even when the stored slice is an atomic variable.
+            return (Graphs.outneighbors(ir.dependency_graph, column)..., row, i, j)
+        end
+        return (column, row, i, j)
+    end
+    return neighbors
 end
 
 function search_variables!(
@@ -626,12 +644,12 @@ function search_variables!(
     empty!(reachability)
     # Whatever a searched node reaches was handled when it was searched
     _unsearched_reachability!(
-        reachability, ir.dependency_graph, get_cached_mask!(ir, length(ir)), buffer.searched, idx
+        reachability, ir, get_cached_mask!(ir, length(ir)), buffer.searched, idx
     )
     pop!(reachability)
 
     mask = get_cached_mask!(ir, length(ir))
-    for arg_i in Graphs.outneighbors(ir.dependency_graph, idx)
+    for arg_i in _variable_search_neighbors(ir, idx)
         mask[arg_i] = true
     end
 
@@ -645,7 +663,7 @@ function search_variables!(
             continue
         end
         recurse(cur) || continue
-        for arg_i in Graphs.outneighbors(ir.dependency_graph, cur_i)
+        for arg_i in _variable_search_neighbors(ir, cur_i)
             mask[arg_i] = true
         end
     end
@@ -848,7 +866,7 @@ function substitute_ir!(sub::IRSubstituter{Fold, T}, idx::Int32) where {Fold, T}
         # We will already have processed the children since we're iterating
         # reachable nodes in topological order (dependencies before dependents)
         children = Graphs.outneighbors(ir.dependency_graph, i)
-        if Fold && !(operation(sym) isa BasicSymbolic{T}) && all(isconst ∘ Base.Fix1(getindex, ir), children)
+        if Fold && _can_fold_ir_call(ir, sym, children)
             modified[i] = true
             push!(queue, i)
             can_fold = true
@@ -871,7 +889,7 @@ function substitute_ir!(sub::IRSubstituter{Fold, T}, idx::Int32) where {Fold, T}
     children = Graphs.outneighbors(ir.dependency_graph, idx)
     # As in the loop above, `idx` folds if it calls a function on constants, even
     # when nothing below it changed
-    can_fold |= Fold && !(operation(idxsym) isa BasicSymbolic{T}) && all(isconst ∘ Base.Fix1(getindex, ir), children)
+    can_fold |= Fold && _can_fold_ir_call(ir, idxsym, children)
     if !any(Base.Fix1(getindex, modified), children) && !(Fold && can_fold)
         return sub.cache[idx] = idx
     end
@@ -903,6 +921,9 @@ function substitute_ir!(sub::IRSubstituter{Fold, T}, idx::Int32) where {Fold, T}
                 can_fold = false
             end
         end
+        if op === _replicated_column_entry && operation(i_sym) === op
+            _normalize_replicated_entry!(i_sym, args)
+        end
         # Get the new symbolic expression
         newsym = if Fold
             can_fold &= !(op isa BasicSymbolic{T})
@@ -916,6 +937,14 @@ function substitute_ir!(sub::IRSubstituter{Fold, T}, idx::Int32) where {Fold, T}
 
     # `idx` was in the queue, so it is now in the cache
     return sub.cache[idx]
+end
+
+function _can_fold_ir_call(ir::IRStructure, sym::BasicSymbolic, children)
+    op = operation(sym)
+    return !(op isa BasicSymbolic) && (
+        all(isconst ∘ Base.Fix1(getindex, ir), children) ||
+            (op === _replicated_column_entry && _can_fold_replicated_column(arguments(sym)))
+    )
 end
 
 function (sub::IRSubstituter{Fold, T})(expr::BasicSymbolic{T}) where {Fold, T}

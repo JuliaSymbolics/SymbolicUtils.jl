@@ -813,3 +813,21 @@ end
         @test isempty(Graphs.outneighbors(ir.dependency_graph, read_idx))
     end
 end
+
+@testset "Removing inputs across unsearched IR nodes" begin
+    @syms a
+    root = sin(a)
+    for remove! in (s -> delete!(s, a), s -> setdiff!(s, [a]), s -> filter!(!isequal(a), s))
+        ir = IRStructure{SymReal}()
+        buffer = SymbolicUtils.IRStructureSearchBuffer(ir, Set{typeof(a)}())
+        SymbolicUtils.search_variables!(buffer, root)
+        @test Set(buffer) == Set([a])
+        # Insert a dependency that has never been searched between two cached nodes.
+        intermediate = populate_ir!(ir, cos(a))
+        SymbolicUtils.replace_edge!(ir, ir[root], ir[a], intermediate)
+        remove!(buffer)
+        @test isempty(buffer)
+        SymbolicUtils.search_variables!(buffer, root)
+        @test Set(buffer) == Set([a])
+    end
+end

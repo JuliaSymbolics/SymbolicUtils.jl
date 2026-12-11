@@ -190,6 +190,66 @@ function _mul_accumulate_flat!(::Type{T}, keys, vals, num_coeff, den_coeff, dkey
     return nothing
 end
 
+# Classify the contribution of one factor of `mul_worker` for the small-input path:
+# MUL children contribute their whole sorted dict as a merge operand; everything
+# else contributes a single `(key, exponent)` pair. Constants multiply into
+# `num_coeff`; `Div` recursion splits contributions across the num/den sides.
+function _mul_classify!(::Type{T}, muls, singles, denmuls, densingles, num_coeff, den_coeff, term) where {T}
+    @nospecialize term
+    if term isa BasicSymbolic{T}
+        @match term begin
+            BSImpl.Const(; val) => (num_coeff[] *= val)
+            BSImpl.AddMul(; coeff, dict, variant) && if variant == AddMulVariant.MUL end => begin
+                num_coeff[] *= coeff
+                push!(muls, dict)
+            end
+            BSImpl.Term(; f, args) && if f === (^) && !isconst(args[1]) && isconst(args[2]) end => begin
+                base, exp = args
+                push!(singles, (base, unwrap_const(exp)))
+            end
+            BSImpl.Div(; num, den) => begin
+                _mul_classify!(T, muls, singles, denmuls, densingles, num_coeff, den_coeff, num)
+                _mul_classify!(T, denmuls, densingles, muls, singles, den_coeff, num_coeff, den)
+            end
+            x => begin
+                push!(singles, (x, 1))
+            end
+        end
+    elseif term isa BasicSymbolic{SymReal} || term isa BasicSymbolic{SafeReal}
+        error(LazyString("Cannot operate on symbolics with different vartypes. Found `", T, "` and `", vartype(term), "`."))
+    elseif term isa AbstractIrrational
+        base = BSImpl.Term{T}(identity, ArgsT{T}((Const{T}(term),)); type = Real, shape = ShapeVecT())
+        push!(singles, (base, 1))
+    else
+        num_coeff[] *= term
+    end
+    return nothing
+end
+
+# Combine the classified contributions of one side (numerator or denominator) of a
+# small-input `mul_worker` into a result dict: the sorted MUL-child dicts are merged
+# pairwise (linear time, no rehashing) and the single entries inserted afterwards.
+# `buf` is the task-local buffer dict; it is used as the result exactly when no
+# merge operands exist (so the caller's ownership protocol applies), since merges
+# produce fresh objects.
+function _mul_combine_small(::Type{T}, buf::ACDict{T}, muls, singles) where {T}
+    acc = nothing
+    for md in muls
+        if acc === nothing
+            acc = copy(md)
+        else
+            acc = merge_acvecdicts(acc, md)
+        end
+    end
+    result = acc === nothing ? buf : acc::ACDict{T}
+    zref = Ref(0)
+    for (k, v) in singles
+        _accumulate!(result, k, v, zref)
+    end
+    zref[] > 0 && filter!(!(iszero ∘ last), result)
+    return result
+end
+
 function _mul_worker!(::Type{T}, num_coeff, den_coeff, num_dict, den_dict, term) where {T}
     @nospecialize term
     if term isa BasicSymbolic{T}
@@ -283,6 +343,9 @@ function (mwb::MulWorkerBuffer{T})(terms) where {T}
     den_dict = mwb.den_dict
     den_coeff = mwb.den_coeff
     arrterms = BasicSymbolic{T}[]
+    # tracks whether the dicts in use are the task-local buffers (ownership
+    # transfer applies) or fresh merge outputs/combined dicts (does not)
+    flat_dicts = false
 
     # We're multiplying numbers here. If we don't take the `eltype`
     # and the first element is an array, `promote_symtype` may fail
@@ -324,24 +387,68 @@ function (mwb::MulWorkerBuffer{T})(terms) where {T}
         mwb.dflatvals = Number[]
         flat_dicts = true
     else
+        # Small input. When no input can contribute a whole dict (no MUL children,
+        # no divisions), insertion directly into the buffer is cheapest. Otherwise
+        # classify contributions into merge operands and single entries: sorted
+        # merging is linear in the total size, while per-entry insertion into
+        # sorted vectors is quadratic in the number of entries.
+        needs_merge = false
         for term in terms
             term = unwrap(term)
-            if _is_array_of_symbolics(term)
-                term = Const{T}(term)
-            end
-            sh = shape(term)
-            type = promote_symtype(*, type, symtype(term))
-            if is_array_shape(sh)
-                coeff, arrterm = _split_arrterm_scalar_coeff(T, term)
-                _mul_worker!(T, num_coeff, den_coeff, num_dict, den_dict, coeff)
-                if iscall(arrterm) && operation(arrterm) === (*)
-                    append!(arrterms, arguments(arrterm))
-                else
-                    push!(arrterms, arrterm)
+            if term isa BasicSymbolic{T}
+                if (MData.isa_variant(term, BSImpl.AddMul{T}) && term.variant === AddMulVariant.MUL && length(term.dict) > 2) ||
+                   MData.isa_variant(term, BSImpl.Div{T})
+                    needs_merge = true
+                    break
                 end
-                continue
             end
-            _mul_worker!(T, num_coeff, den_coeff, num_dict, den_dict, term)
+        end
+        if !needs_merge
+            for term in terms
+                term = unwrap(term)
+                if _is_array_of_symbolics(term)
+                    term = Const{T}(term)
+                end
+                sh = shape(term)
+                type = promote_symtype(*, type, symtype(term))
+                if is_array_shape(sh)
+                    coeff, arrterm = _split_arrterm_scalar_coeff(T, term)
+                    _mul_worker!(T, num_coeff, den_coeff, num_dict, den_dict, coeff)
+                    if iscall(arrterm) && operation(arrterm) === (*)
+                        append!(arrterms, arguments(arrterm))
+                    else
+                        push!(arrterms, arrterm)
+                    end
+                    continue
+                end
+                _mul_worker!(T, num_coeff, den_coeff, num_dict, den_dict, term)
+            end
+        else
+            nummuls = Any[]
+            denmuls = Any[]
+            numsingles = Tuple{Any, Any}[]
+            densingles = Tuple{Any, Any}[]
+            for term in terms
+                term = unwrap(term)
+                if _is_array_of_symbolics(term)
+                    term = Const{T}(term)
+                end
+                sh = shape(term)
+                type = promote_symtype(*, type, symtype(term))
+                if is_array_shape(sh)
+                    coeff, arrterm = _split_arrterm_scalar_coeff(T, term)
+                    _mul_classify!(T, nummuls, numsingles, denmuls, densingles, num_coeff, den_coeff, coeff)
+                    if iscall(arrterm) && operation(arrterm) === (*)
+                        append!(arrterms, arguments(arrterm))
+                    else
+                        push!(arrterms, arrterm)
+                    end
+                    continue
+                end
+                _mul_classify!(T, nummuls, numsingles, denmuls, densingles, num_coeff, den_coeff, term)
+            end
+            num_dict = _mul_combine_small(T, num_dict, nummuls, numsingles)
+            den_dict = _mul_combine_small(T, den_dict, denmuls, densingles)
         end
         flat_dicts = false
     end

@@ -267,12 +267,54 @@ expand(x, _...) = x
 
 ## Rational Polynomial form with Div
 
+_negatable(c::Integer) = -c > 0
+_negatable(c::Rational) = _negatable(numerator(c))
+_negatable(c) = true
+_neg_real(c) = c isa Real && c < 0 && _negatable(c)
+
+# True when `-x` flips every coefficient of `x` to a positive value without
+# overflow. Sums with any positive or non-real coefficient are not negated.
+function _is_negated(x)
+    isconst(x) && return _neg_real(unwrap_const(x))
+    ismul(x) && return _neg_real(x.coeff)
+    if isadd(x)
+        c = x.coeff
+        return (c isa Real && iszero(c) || _neg_real(c)) && all(_neg_real, values(x.dict))
+    end
+    return false
+end
+
+function _unnegate_even_pows(x::BasicSymbolic{T})::BasicSymbolic{T} where {T}
+    if ispow(x)
+        base, ex = arguments(x)
+        e = unwrap_const(ex)
+        if e isa Integer && iseven(e) && isadd(base) && _is_negated(base)
+            return maketerm(typeof(x), ^, [-base, ex], metadata(x))
+        end
+    elseif ismul(x)
+        args = arguments(x)
+        newargs = map(_unnegate_even_pows, args)
+        all(splat(===), zip(args, newargs)) && return x
+        return maketerm(typeof(x), *, newargs, metadata(x))
+    end
+    return x
+end
+
+function _sign_normalized_div(num::BasicSymbolic, den::BasicSymbolic)
+    num = _unnegate_even_pows(num)
+    den = _unnegate_even_pows(den)
+    if _is_negated(num) && _is_negated(den)
+        num, den = -num, -den
+    end
+    return num / den
+end
+
 function simplify_div(d::T)::T where {T <: BasicSymbolic}
     isdiv(d) || return d
     d.simplified && return d
     num, den = simplify_div(d.num, d.den)
     isequal(num, d) && return d
-    return simplify_fractions(num) / simplify_fractions(den)
+    return _sign_normalized_div(simplify_fractions(num), simplify_fractions(den))
 end
 
 function canonicalize_coeffs!(coeffs::Vector{PolyCoeffT})

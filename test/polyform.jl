@@ -342,3 +342,52 @@ end
             (va + vb // big(big_den)) * (va - vb)
     end
 end
+
+struct NegFracTag end
+
+@testset "fractions with negated numerator and denominator (Symbolics.jl#1773)" begin
+    @syms V1 R1 C1 s VIN R2 x y z
+    e = (-V1) / (-1 - R1 * C1 * s)
+    @test isequal(simplify_fractions(e), V1 / (1 + R1 * C1 * s))
+    @test isequal(simplify(e), V1 / (1 + R1 * C1 * s))
+    a = (-R2 * VIN) / (-R1 - R2)
+    b = (-VIN) / (-R1 - R2)
+    @test isequal(simplify(a), (R2 * VIN) / (R1 + R2))
+    @test isequal(simplify(b), VIN / (R1 + R2))
+    @test isequal(simplify(a * b), (R2 * VIN^2) / (R1 + R2)^2)
+    @test isequal(simplify_fractions((-2x) / (-x^2 - x)), 2 / (1 + x))
+
+    @testset "mixed or positive signs are left alone" for ex in (
+            (x - 1) / (y - 2), (-x) / (y + 1), (x + 1) / (-y - 1),
+            (x - 1)^2 / (y + 1), (-1 - x)^3 / (-y),
+        )
+        @test isequal(simplify_fractions(ex), ex)
+    end
+
+    @testset "complex coefficients" for (ex, val) in (
+            ((x + im) / (y + 1), (3 + im) / 6),
+            ((im * x) / y, 3im / 5),
+            ((-x + im * y) / (1 + y), (-3 + 5im) / 6),
+        )
+        @test unwrap_const(substitute(simplify_fractions(ex), Dict(x => 3, y => 5))) ≈ val
+    end
+    @test unwrap_const(substitute(simplify((x + im) / (y + 1)), Dict(x => 3, y => 5))) ≈
+        (3 + im) / 6
+
+    m = typemin(Int)
+    vals = Dict(x => big(2), y => big(3))
+    for (ex, expected) in (
+            ((m * x - 1) / (y - 2), 2big(m) - 1),
+            ((m * x - 1) / (-y - 2), (2big(m) - 1) // -5),
+            ((m + x) / (m + y), (big(m) + 2) // (big(m) + 3)),
+        )
+        @test unwrap_const(substitute(simplify_fractions(ex), vals)) == expected
+    end
+
+    p = setmetadata((1 + x)^2, NegFracTag, :keep)
+    q = setmetadata((1 + x) * z, NegFracTag, :keep)
+    for num in (p, q)
+        res = simplify_fractions(num / y)
+        @test getmetadata(arguments(res)[1], NegFracTag, :lost) === :keep
+    end
+end

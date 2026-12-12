@@ -1,25 +1,16 @@
-name: Benchmark a pull request
-
+name: Benchmark this PR
 on:
-  pull_request_target:
-    branches:
-      - master
-      - v4
-
-permissions:
-  pull-requests: write
+  pull_request:             # no need for pull_request_target
+    branches: [ master ]
+# no permissions needed
 
 jobs:
   bench:
-    name: "Benchmarks"
-    strategy:
-      matrix:
-        version:
-          - "1"
-          - "lts"
     runs-on: ubuntu-latest
     steps:
       - uses: MilesCranmer/AirspeedVelocity.jl@action-v1
         with:
-          julia-version: "${{ matrix.version }}"
-          script: "benchmark/benchmarks.jl"
+          julia-version: '1'
+          job-summary: 'true'
+          script: 'benchmark/benchmarks.jl'
+

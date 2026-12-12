@@ -180,7 +180,7 @@ function (awb::AddWorkerBuffer{T})(terms) where {T}
         if term isa BasicSymbolic{T}
             if isadd(term)
                 nadds += 1
-            elseif MData.isa_variant(term, BSImpl.Const)
+            elseif isconst(term)
                 # folds into coefficient
             else
                 nothers += 1
@@ -229,13 +229,9 @@ function _add_small(::Type{T}, awb::AddWorkerBuffer{T}, terms, shape, nadds) whe
                                 append!(result.keys, dict.keys)
                                 append!(result.vals, dict.vals)
                                 zref[] += count(iszero, dict.vals)
-                            elseif adds_seen == 1
-                                # first of several ADDs: merge with the empty buffer.
+                            else
                                 # merging reads both inputs without mutating them,
                                 # so no defensive copy of `dict` is needed
-                                result = merge_vecdicts(result, dict; dropzeros = true)
-                                result_owned = true
-                            else
                                 result = merge_vecdicts(result, dict; dropzeros = true)
                                 result_owned = true
                             end

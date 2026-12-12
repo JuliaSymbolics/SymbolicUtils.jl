@@ -1,33 +1,23 @@
 """
     $(TYPEDSIGNATURES)
 
-Key equality inside `VecDict` lookups. Defined as a function so the method can be
-overloaded for `BasicSymbolic` keys after `isequal_bsimpl` is available (the data
-structure is included before the ADT to break the type circularity). The fallback is
-plain `isequal`.
+Key equality inside `VecDict` lookups. Overloaded for `BasicSymbolic` keys in
+`hashconsing.jl` once `isequal_bsimpl` is available (this file is included before
+the ADT to break the type circularity).
 """
 @inline _vecdict_isequal(a, b) = isequal(a, b)
 
 ###
-### VecDict: flat sorted-vector dictionary for `AddMul` storage.
-###
-### Keys are `BasicSymbolic{T}` terms sorted by ascending `hash(key)` (the cached
-### metadata-free structural hash), with ties broken by object identity. Lookup is
-### binary search. Small instances (at most `VECDICT_LINEAR_SCAN_MAX` entries) use
-### a linear scan instead since the keys' hashes are monotonic anyway and the scan
-### avoids binary search branch misprediction. Mutation is insertion-sort style
-### shifting, so insertion is only cheap near the end. Large mutation-heavy
-### workloads (built entry-by-entry, like `add_worker` over many terms) are
-### therefore never stored directly in a `VecDict`; the workers accumulate in a
-### flat unsorted buffer or a `Dict` and sort once at the end.
+### VecDict: flat sorted-vector dictionary for `AddMul` storage. Keys are sorted
+### by ascending `hash(key)`; ties are disambiguated at lookup time. Mutation is
+### insertion-sort style shifting (O(n) near the front), so bulk construction
+### accumulates flat and sorts once instead of inserting entry-by-entry.
 ###
 
 """
     $(TYPEDEF)
 
-Maximum number of entries for which `VecDict` lookups use a linear scan over the
-hash array instead of binary search. Linear scan of up to 8 `UInt`s is cheaper than
-binary search in practice and the hashes fit in a couple of cache lines.
+Maximum size at which `VecDict` lookups use a linear scan instead of binary search.
 """
 const VECDICT_LINEAR_SCAN_MAX = 8
 
@@ -44,21 +34,16 @@ $(TYPEDFIELDS)
 
 # Details
 
-The sort order is `hash(k)` ascending with ties grouped together (disambiguated at
-lookup time by `isequal`). Iteration order is therefore deterministic but has no
-mathematical meaning; it exists to make lookups `O(log n)` and merges of two sorted
-dicts linear-time. Per-key insertion/deletion is `O(n)` from vector shifting — bulk
-construction and sorted merges are the intended fast paths.
+Sort order is `hash(k)` ascending, ties disambiguated by [`_vecdict_isequal`](@ref).
+Lookups are `O(log n)`, merging two sorted dicts is linear-time, and per-key
+insertion/deletion is `O(n)` from vector shifting — bulk construction and sorted
+merges are the intended fast paths.
 
 !!! note
-    Key equality inside all lookups, merges and bulk construction goes through
-    [`_vecdict_isequal`](@ref), which for `BasicSymbolic` keys is
-    `isequal_bsimpl(a, b, false)` — the *non-full* comparison. Correspondingly,
     `BasicSymbolic` keys are NEVER stored or sorted using the full
-    (metadata-including) hash: `keyhashes` always holds the metadata-free
-    structural hash. A `VecDict` therefore cannot distinguish keys that differ
-    only in metadata, and it is incorrect to use one in a context where such a
-    distinction matters.
+    (metadata-including) hash: `keyhashes` holds only the metadata-free structural
+    hash, and key equality is `isequal_bsimpl(a, b, false)`. A `VecDict` cannot
+    distinguish keys differing only in metadata.
 """
 struct VecDict{K, V} <: AbstractDict{K, V}
     keyhashes::Vector{UInt}
@@ -66,9 +51,8 @@ struct VecDict{K, V} <: AbstractDict{K, V}
     vals::Vector{V}
 end
 
-# inner constructor of the fully-parametrized type: hits the struct constructor
-# directly. small initial capacity: most AC dicts in practice have a handful of
-# entries, and growing an empty vector costs a geometric sequence of reallocations
+# capacity 4 up front: most AC dicts are small, and empty vectors grow through a
+# geometric reallocation sequence
 function VecDict{K, V}() where {K, V}
     return VecDict{K, V}(sizehint!(UInt[], 4), sizehint!(K[], 4), sizehint!(V[], 4))
 end
@@ -78,8 +62,8 @@ VecDict{K}() where {K} = VecDict{K, Number}()
 """
     $(TYPEDSIGNATURES)
 
-Construct a `VecDict` from parallel key/value vectors, sorting them by key hash.
-The input vectors are not copied; they must be freshly allocated.
+Sort parallel key/value vectors by key hash into a `VecDict`. The input vectors
+are captured, not copied — they must be freshly allocated.
 """
 function (::Type{VecDict{K, V}})(keys::Vector{K}, vals::Vector{V}) where {K, V}
     length(keys) == length(vals) ||
@@ -181,9 +165,8 @@ end
 """
     $(TYPEDSIGNATURES)
 
-Find key `k` in the sorted vectors of `d`. Returns `(idx, found)`: if `found`, `idx`
-is the index of `k`; otherwise `idx` is the insertion point that keeps the arrays
-sorted (the index at which `k` should be inserted).
+Returns `(idx, found)`: `idx` is the index of `k` if `found`, else the sorted
+insertion point.
 """
 @inline function _vecdict_search(d::VecDict{K}, k::K) where {K}
     return _vecdict_search_hashed(d, k, hash(k)::UInt)
@@ -269,13 +252,11 @@ function Base.delete!(d::VecDict{K}, k::K) where {K}
     return d
 end
 
-# Like `Base.filter!` but the predicate is called as `f(key, value)` — avoids
-# materializing a `Pair` per entry, which is pure allocation churn in tight loops
-# (the cancellation filter in `mul_worker`).
+# Like `Base.filter!` but the predicate is called as `f(key, value)` — no `Pair`
+# allocation per entry.
 function _vecdict_filter!(f, d::VecDict)
     n = length(d.keys)
-    # two-pass compaction without auxiliary storage: entries are only moved when
-    # a drop was seen, so the common no-drop case touches memory once
+    # entries only move after the first drop, so the no-drop case scans once
     firstdrop = 0
     @inbounds for i in 1:n
         if !f(d.keys[i], d.vals[i])
@@ -305,10 +286,8 @@ function Base.filter!(f, d::VecDict)
 end
 
 
-# Compare two sorted VecDicts pairwise in linear time. Tie runs (equal hashes)
-# are compared as multisets since insertion order within a run can differ between
-# two otherwise-equal dicts. Runs are practically always length 1. `keyeq(a, b)`
-# is the key equality predicate, `valeq(a, b)` the value equality predicate.
+# Linear pairwise scan of two sorted VecDicts. Tie runs are compared as multisets
+# since insertion order within a run can differ; runs are practically length 1.
 function _vecdict_pairs_isequal(d1::VecDict, d2::VecDict, keyeq, valeq)
     n = length(d1)
     n == length(d2) || return false
@@ -378,12 +357,10 @@ Base.:(==)(d1::AbstractDict, d2::VecDict) = invoke(==, Tuple{AbstractDict, Abstr
 """
     $(TYPEDSIGNATURES)
 
-Merge two sorted `VecDict`s `A` and `B` into a freshly-allocated result using paired
-linear iteration. `combine(vA, vB)` computes the value for keys present in both;
-`combineright(vB)` transforms values of keys present only in `B` (defaults to
-identity). Keys whose combined value `iszero` are dropped when `dropzeros` is true.
-`op` selects addition- or multiplication-flavored behavior purely for dispatch
-clarity; it does not change the merge itself.
+Merge two sorted `VecDict`s into a freshly-allocated result by paired linear
+iteration. `combine(vA, vB)` computes values for shared keys, `combineright(vB)`
+transforms values of keys only in `B` (defaults to identity). Keys whose combined
+value `_iszero` are dropped when `dropzeros` is true.
 """
 function merge_vecdicts(A::VecDict{K, V}, B::VecDict{K, V};
                           combine = +, combineright = identity, dropzeros = false) where {K, V}
@@ -417,11 +394,8 @@ function merge_vecdicts(A::VecDict{K, V}, B::VecDict{K, V};
             vals[out] = combineright(bv[j])
             j += 1
         else
-            # equal hashes: merge the two tie runs pairwise. Runs are practically
-            # always length 1 (the common case is handled without allocation);
-            # equal keys combine, unmatched keys pass through. `isequal` keys in
-            # the same dict cannot occur in canonical input, so cross-matching
-            # ambiguity does not arise in practice.
+            # equal hashes: merge the two tie runs pairwise — singleton-run fast
+            # path below, multiset matching in the general case
             h = ha
             iend = i + 1
             while iend <= na && ah[iend] == h
@@ -516,20 +490,8 @@ function merge_vecdicts(A::VecDict{K, V}, B::VecDict{K, V};
     return VecDict{K, V}(keyhashes, keys, vals)
 end
 
-"""
-    $(TYPEDSIGNATURES)
-
-Construct a `VecDict` from parallel key/value vectors which may contain
-duplicate keys, sorting by key hash and combining duplicates with `combine`.
-Entries whose combined value `iszero` are dropped when `dropzeros` is true.
-This is the core bulk-construction fast path: sorting `n` entries is
-`O(n log n)` and the combine pass is linear, so no per-entry hash-table probing
-is needed beyond the single hash computed per key. Input vectors are permuted
-in place and captured, not copied.
-"""
-# In-place permutation: `v` becomes `v[perm]` (`new[i] == old[perm[i]]`), rotating
-# cycles without allocating. `perm` is zeroed in the process. Verified against
-# `v[perm]` for random permutations.
+# In-place permutation: `v` becomes `v[perm]` by rotating cycles; `perm` is
+# zeroed in the process.
 function _permute_inplace!(v::Vector, perm::Vector{Int})
     @inbounds for i in eachindex(perm)
         perm[i] == 0 && continue
@@ -549,16 +511,21 @@ function _permute_inplace!(v::Vector, perm::Vector{Int})
     return v
 end
 
+"""
+    $(TYPEDSIGNATURES)
+
+Bulk-construct a `VecDict` from parallel vectors which may contain duplicate keys:
+hash each key once into `keyhashes_buf`, sort, apply the permutation in place, and
+combine duplicates in one linear pass. Input vectors are permuted in place and
+captured, not copied — passing task-local buffers means their capacity is genuinely
+reused. Entries whose combined value `_iszero` are dropped when `dropzeros`.
+"""
 function VecDict_combine(ks::Vector{K}, vs::Vector{V}, keyhashes_buf::Vector{UInt}, perm_buf::Vector{Int}; combine = +, dropzeros = false) where {K, V}
     n = length(ks)
     if n == 0
         return VecDict{K, V}(UInt[], K[], V[])
     end
-    # Hash each key once into the scratch buffers, sort the permutation by hash,
-    # then apply it in place to all three arrays. The input vectors are permuted
-    # in place and captured in the result — with task-local buffer vectors this
-    # means the buffers' capacity is genuinely reused (they are replaced only when
-    # the result keeps them, exactly like the small-path dict protocol).
+    # hash once, sort the permutation, apply it to all three arrays in place
     resize!(keyhashes_buf, n)
     resize!(perm_buf, n)
     keyhashes = keyhashes_buf
@@ -566,13 +533,11 @@ function VecDict_combine(ks::Vector{K}, vs::Vector{V}, keyhashes_buf::Vector{UIn
     @inbounds for i in 1:n
         keyhashes[i] = hash(ks[i])::UInt
     end
-    # NOTE: `sort!(perm, by = i -> keyhashes[i])` looks equivalent but is ~60x
-    # slower at n ≈ 100 — the `by` key is re-evaluated per comparison through a
-    # closure with a bounds-checked array lookup. `sortperm!` on the raw `UInt`
-    # vector hits Julia's fast integer sort.
+    # NOTE: `sort!(perm, by = i -> keyhashes[i])` is ~60x slower — the closure
+    # `by` key re-evaluates per comparison. `sortperm!` on the raw UInt vector
+    # hits the fast integer sort.
     sortperm!(perm, keyhashes; alg = Base.DEFAULT_UNSTABLE, initialized = false)
-    # apply the permutation to all three arrays in a single cycle-following pass,
-    # so `perm` is read once and no copies of it are needed
+    # single cycle-following pass over all three arrays; zeroed entries are done
     @inbounds for i in 1:n
         perm[i] == 0 && continue
         h0 = keyhashes[i]
@@ -594,10 +559,8 @@ function VecDict_combine(ks::Vector{K}, vs::Vector{V}, keyhashes_buf::Vector{UIn
             j = src
         end
     end
-    # Combine duplicates. Duplicates are entries sharing a hash tie that compare
-    # `isequal`. Walk tie runs; within a run dedupe pairwise (runs are practically
-    # always length 1 for AC input, longer only when the same key is contributed
-    # repeatedly). The write pointer compacts the output in place.
+    # combine duplicates: walk tie runs, dedupe pairwise within each run,
+    # compacting output in place. Runs are practically always length 1.
     out = 0
     i = 1
     @inbounds while i <= n
@@ -653,21 +616,15 @@ end
 """
     $(TYPEDSIGNATURES)
 
-Convert a `Dict` into a sorted [`VecDict`](@ref) in one pass: entries are copied
-into fresh vectors, hashes computed once per key, sorted once. Keys of a `Dict` are
-already unique so no deduplication pass is needed; entries whose value `iszero` are
-dropped when `dropzeros` is true (zero values arise from cancellation during
-accumulation). The output arrays are exactly what the result dict needs, so the
-conversion costs one iteration plus one sort.
+Convert a `Dict` into a sorted [`VecDict`](@ref): collect entries, hash each key
+once, sort once. Keys are already unique so no dedup pass is needed; zero-valued
+entries (from cancellation) are dropped when `dropzeros` is true.
 """
 function VecDict_from_dict(::Type{K}, d::Dict{K, V}; dropzeros = false) where {K, V}
     n = length(d)
     n == 0 && return VecDict{K, V}()
-    # Collect the keys, hash them once with `map`, then sort a permutation of the
-    # hash vector and gather. `sort!(ks, by = hash)` is cleaner but evaluates
-    # `hash` — which for `BasicSymbolic` keys is the whole cached-hash dispatch
-    # chain — once per comparison, and costs ~5x more than the extra pass at
-    # 100k-entry scale.
+    # `sort!(ks, by = hash)` is ~5x slower at 100k scale: it re-hashes per
+    # comparison through the cached-hash dispatch chain.
     pairs = collect(d)
     ks_unsorted = map(first, pairs)
     keyhashes_unsorted = map(hash, ks_unsorted)
@@ -683,8 +640,7 @@ end
 """
     $(TYPEDSIGNATURES)
 
-Copy the entries of `src` into `dst`, preserving sorted order when `dst` is empty.
-`dst` must be empty; this is a bulk-load fast path mirroring `_dict_copy_into!`.
+Bulk-copy the entries of `src` into `dst`, which must be empty.
 """
 function _vecdict_copy_into!(dst::VecDict{K}, src::VecDict{K}) where {K}
     isempty(dst) || throw(ArgumentError("Destination must be empty."))
@@ -697,9 +653,8 @@ end
 """
     $(TYPEDSIGNATURES)
 
-Add `val` to the value stored at `key` in `h`, inserting `val` if absent. `zref`, when
-given, counts entries whose value is or becomes zero. Mutation of a `VecDict` is
-O(n) due to insertion shifting; this is only appropriate for small dicts.
+Add `val` to the value at `key`, inserting if absent. `zref` counts entries whose
+value is or becomes zero. Insertion is `O(n)` — appropriate only for small dicts.
 """
 function _accumulate!(h::VecDict{K}, key::K, val, zref::Base.RefValue{Int}) where {K}
     kh = hash(key)::UInt

@@ -34,7 +34,7 @@ import SymbolicUtils: @matchable, BasicSymbolic, Sym, Term, iscall, operation, a
                       symtype, vartype, add_worker, search_variables!, @union_split_smallvec,
                       ArrayMaker, TypeT, ShapeT, SymReal, SafeReal, TreeReal, _unreachable, unwrap,
                       AddMulVariant, _isone, Fill, IRStructure, populate_ir!, FnType,
-                      ifelse_branching
+                      ifelse_branching, get_canonical_expr!
 using Moshi.Match: @match
 import TaskLocalValues: TaskLocalValue
 import Graphs
@@ -2334,6 +2334,27 @@ function apply_optimization_rules(ir::IRStructure, expr, rules)
     end
 
     ir, expr
+end
+
+"""
+    apply_optimization_rules(ir::IRStructure, rules; roots) -> (new_ir, nodes)
+
+Apply `rules` to the nodes of `ir` at the indices `roots`, an integer or an array of integers,
+and return the updated IR with the node at each index. Each rule gets the nodes as stored at the
+indices; the returned nodes are rebuilt from the dependency graph with `get_canonical_expr!`
+where a node below them was replaced. When a transformer returns the root it was given, each
+index keeps naming its node in the returned IR; when it returns a different root, as one that
+builds a fresh IR does, the indices move to that root's nodes in the returned IR.
+"""
+function apply_optimization_rules(ir::IRStructure, rules; roots)
+    if rules !== nothing
+        for rule in sort(rules, by = x -> x.priority)
+            expr = map(Base.Fix1(getindex, ir), roots)
+            ir, new_expr = apply_optimization_rule(ir, expr, rule)
+            new_expr === expr || (roots = populate_ir!(ir, new_expr))
+        end
+    end
+    return ir, map(i -> get_canonical_expr!(ir, Int32(i)), roots)
 end
 
 @public LazyState, create_array, cse_inside_expr, fast_toexpr, function_to_expr, get_rewrites

@@ -45,6 +45,7 @@ if GROUP == "Core"
                 include("scalar_write_tables.jl")
             end
             @safetestset "Fused broadcast codegen" begin include("fused_broadcast.jl") end
+            @safetestset "Element-only indexing codegen" begin include("index_elements.jl") end
             @safetestset "Symbolic codegen primitives" begin include("symbolic_codegen_primitives.jl") end
             @safetestset "CSE" begin include("cse.jl") end
             @safetestset "Conditionals" begin include("conditionals.jl") end

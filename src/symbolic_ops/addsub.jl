@@ -53,9 +53,6 @@ const AC_MERGE_SMALL_INPUT_MAX = 3
 
 mutable struct AddWorkerBuffer{T}
     dict::ACDict{T}
-    # flat accumulation buffers for large inputs. They are captured by the result
-    # dict (`VecDict_combine` permutes them in place), in which case they are
-    # replaced — the same ownership-transfer protocol as the small-path `dict`.
     flatkeys::Vector{BasicSymbolic{T}}
     flatvals::Vector{Number}
     keyhashes::Vector{UInt}

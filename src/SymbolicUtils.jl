@@ -192,6 +192,7 @@ include("polyform.jl")
 include("ordering.jl")
 
 # Default rules for expression simplification
+include("power_sums.jl")
 include("simplify_rules.jl")
 
 # API = simplify + substitute

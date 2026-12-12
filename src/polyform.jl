@@ -334,15 +334,44 @@ function poly_to_gcd_form(p::PolynomialT)
     return DP.Polynomial(cs, MP.monomials(p))
 end
 
+# `MP.gcd` decides "approximately zero" with an absolute tolerance, so float
+# polynomials are rescaled by a power of two (exact) to unit magnitude first.
+# Returns the rescaled polynomial and the factor applied.
+function _scale_for_gcd(p, univariate)
+    cs = MP.coefficients(p)
+    T = eltype(cs)
+    T <: Union{AbstractFloat, Complex{<:AbstractFloat}} || return p, true
+    m = maximum(abs, cs; init = zero(real(T)))
+    (iszero(m) || !isfinite(m)) && return p, true
+    s = ldexp(one(real(T)), -exponent(m))
+    (iszero(s) || !isfinite(s)) && return p, true
+    scaled = cs .* s
+    # An underflowed term would be deleted from the monomials shared with `p`;
+    # MP's multivariate gcd can also crash on an operand it reads as partly zero.
+    any(univariate ? iszero : MP.isapproxzero, scaled) && return p, true
+    return DP.Polynomial(scaled, MP.monomials(p)), s
+end
+
+function _gcd_operand(p::PolynomialT, univariate)
+    return first(_scale_for_gcd(poly_to_gcd_form(p), univariate))
+end
+
 function safe_gcd(p1::Union{PolyVarT, PolynomialT}, p2::Union{PolyVarT, PolynomialT})
+    univariate = length(union(MP.variables(p1), MP.variables(p2))) <= 1
     if p1 isa PolyVarT && p2 isa PolyVarT
         return gcd(p1, p2)
     elseif p1 isa PolyVarT && p2 isa PolynomialT
-        return gcd(p1, poly_to_gcd_form(p2))
+        return gcd(p1, _gcd_operand(p2, univariate))
     elseif p1 isa PolynomialT && p2 isa PolyVarT
-        return gcd(poly_to_gcd_form(p1), p2)
+        return gcd(_gcd_operand(p1, univariate), p2)
     elseif p1 isa PolynomialT && p2 isa PolynomialT
-        return gcd(poly_to_gcd_form(p1), poly_to_gcd_form(p2))
+        a, s1 = _scale_for_gcd(poly_to_gcd_form(p1), univariate)
+        b, s2 = _scale_for_gcd(poly_to_gcd_form(p2), univariate)
+        g = gcd(a, b)
+        # Undo the denominator's scaling so that a denominator which divides the
+        # numerator cancels to 1, unless the quotient would then leave float range.
+        keep = iszero(MP.maxdegree(g)) || !isfinite(s1 / s2) || !isfinite(s2 / s1)
+        return keep || isone(s2) ? g : g * inv(s2)
     end
 end
 
@@ -353,18 +382,37 @@ function _big_exact_poly(p)
     return DP.Polynomial(_widen_coeff.(MP.coefficients(p)), MP.monomials(p))
 end
 
+_has_negative_exponent(p) = any(m -> any(<(0), MP.exponents(m)), MP.monomials(MP.polynomial(p)))
+
+_rational_coeff(x::Complex) = complex(_rational_coeff(real(x)), _rational_coeff(imag(x)))
+_rational_coeff(x::Real) = Rational{BigInt}(x)
+
+function _rational_poly(p)
+    p = MP.polynomial(p)
+    return DP.Polynomial(_rational_coeff.(MP.coefficients(p)), MP.monomials(p))
+end
+
 """
     _is_multiple(p, g, q)
 
-Whether `p == q * g` exactly, checked in `BigInt` arithmetic so that Int64
-wrap-around cannot hide a remainder. Polynomials with inexact coefficients are
-not checked and always return `true`.
+Whether `p == q * g` exactly, so that cancelling the candidate gcd `g` is valid.
+Exact coefficients are checked in `BigInt` arithmetic so that Int64 wrap-around
+cannot hide a remainder. Float coefficients are compared by their exact rational
+values, so a rounding-level remainder also rejects the cancellation, and
+non-finite floats are never cancelled. Other coefficient types are not checked.
+A `q` with negative exponents that `p` lacks is rejected: `MP.div_multiple`
+returns one when a monomial `g` does not divide every term.
 """
 function _is_multiple(p, g, q)
+    _has_negative_exponent(q) && !_has_negative_exponent(p) && return false
     T = promote_type(map(x -> eltype(MP.coefficients(MP.polynomial(x))), (p, g, q))...)
-    T <: _ExactCoeff || return true
-    return iszero(_big_exact_poly(p) - _big_exact_poly(q) * _big_exact_poly(g))
+    T <: _ExactCoeff && return iszero(_big_exact_poly(p) - _big_exact_poly(q) * _big_exact_poly(g))
+    T <: Union{AbstractFloat, Complex{<:AbstractFloat}} || return true
+    all(x -> all(isfinite, MP.coefficients(MP.polynomial(x))), (p, g, q)) || return false
+    return iszero(_rational_poly(p) - _rational_poly(q) * _rational_poly(g))
 end
+
+_same_coeffs(p, g) = p === g || MP.coefficients(p) == MP.coefficients(g)
 
 function _checked_cancel(p1, p2, g)
     q1 = MP.div_multiple(p1, g)
@@ -412,6 +460,9 @@ function _simplify_div(num::BasicSymbolic{T}, den::BasicSymbolic{T}, widen::Bool
     else
         factor = safe_gcd(partial_poly1, partial_poly2)
         isone(factor) && return num, den
+        # Mixed rational/float coefficients are rounded to float for the gcd;
+        # cancelling would then replace the given fraction by the rounded one.
+        _same_coeffs(partial_poly1, g1) && _same_coeffs(partial_poly2, g2) || return num, den
         qs = _checked_cancel(g1, g2, factor)
         if qs === nothing && _overflow_prone(factor)
             qs = _big_checked_cancel(g1, g2)

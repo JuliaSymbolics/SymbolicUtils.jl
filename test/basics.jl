@@ -74,6 +74,17 @@ include("utils.jl")
         @test shape(k) == ShapeVecT([1:2])
         @test k.type == FnType{Tuple, Vector{Int}, Nothing}
     end
+
+    @testset "bare `Complex` defaults to `Complex{Real}`" begin
+        @syms z::Complex w[1:2]::Complex f(::Complex)::Complex g(..)[1:2]::Complex
+        @test symtype(z) == Complex{Real}
+        @test symtype(w) == Vector{Complex{Real}}
+        @test symtype(w[1]) == Complex{Real}
+        @test symtype(f) == FnType{Tuple{Complex}, Complex{Real}, Nothing}
+        @test symtype(f(z)) == Complex{Real}
+        @test symtype(f(1 + 2im)) == Complex{Real}
+        @test symtype(g) == FnType{Tuple, Vector{Complex{Real}}, Nothing}
+    end
 end
 
 @testset "hashing" begin

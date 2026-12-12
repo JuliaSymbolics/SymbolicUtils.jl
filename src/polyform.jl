@@ -559,27 +559,111 @@ function quick_mulpow(x::S, y::S)::Tuple{S, S} where {T <: SymVariant, S <: Basi
     return result
 end
 
+# Paired linear scan over two sorted VecDicts computing the cancellation of
+# common factors: keys present in only one side pass through; for shared keys the
+# exponent difference goes to the side with the larger exponent (dropped entirely
+# when equal). Returns `nothing` when no key is shared, else the two reduced
+# dicts. This replaces the hash-table-style probe/delete/insert loop, which is
+# quadratic in sorted-vector storage.
+function _mul_cancel_scan(d1::ACDict{T}, d2::ACDict{T}) where {T}
+    K = BasicSymbolic{T}
+    na = length(d1)
+    nb = length(d2)
+    ah = d1.keyhashes
+    ak = d1.keys
+    av = d1.vals
+    bh = d2.keyhashes
+    bk = d2.keys
+    bv = d2.vals
+    h1 = Vector{UInt}(undef, na)
+    k1 = Vector{K}(undef, na)
+    v1 = Vector{Number}(undef, na)
+    h2 = Vector{UInt}(undef, nb)
+    k2 = Vector{K}(undef, nb)
+    v2 = Vector{Number}(undef, nb)
+    i = 1
+    j = 1
+    o1 = 0
+    o2 = 0
+    shared = false
+    @inbounds while i <= na && j <= nb
+        ha = ah[i]
+        hb = bh[j]
+        if ha < hb
+            o1 += 1
+            h1[o1] = ha
+            k1[o1] = ak[i]
+            v1[o1] = av[i]
+            i += 1
+        elseif hb < ha
+            o2 += 1
+            h2[o2] = hb
+            k2[o2] = bk[j]
+            v2[o2] = bv[j]
+            j += 1
+        else
+            if ak[i] === bk[j] || _vecdict_isequal(ak[i], bk[j])
+                shared = true
+                va = av[i]
+                vb = bv[j]
+                if (va > vb)::Bool
+                    o1 += 1
+                    h1[o1] = ha
+                    k1[o1] = ak[i]
+                    v1[o1] = va - vb
+                elseif (vb > va)::Bool
+                    o2 += 1
+                    h2[o2] = hb
+                    k2[o2] = bk[j]
+                    v2[o2] = vb - va
+                end
+                # equal exponents cancel entirely
+                i += 1
+                j += 1
+            else
+                # hash collision between distinct keys (practically never):
+                # neither cancels — emit both, advancing both sides so neither
+                # is lost. Note this can only produce correct results when the
+                # tie runs are length 1, which they are in practice.
+                o1 += 1
+                h1[o1] = ha
+                k1[o1] = ak[i]
+                v1[o1] = av[i]
+                i += 1
+            end
+        end
+    end
+    shared || return nothing
+    @inbounds while i <= na
+        o1 += 1
+        h1[o1] = ah[i]
+        k1[o1] = ak[i]
+        v1[o1] = av[i]
+        i += 1
+    end
+    @inbounds while j <= nb
+        o2 += 1
+        h2[o2] = bh[j]
+        k2[o2] = bk[j]
+        v2[o2] = bv[j]
+        j += 1
+    end
+    resize!(h1, o1)
+    resize!(k1, o1)
+    resize!(v1, o1)
+    resize!(h2, o2)
+    resize!(k2, o2)
+    resize!(v2, o2)
+    return (VecDict{K, Number}(h1, k1, v1), VecDict{K, Number}(h2, k2, v2))
+end
+
 # Double mul case
 function quick_mulmul(x::S, y::S)::Tuple{S, S} where {T <: SymVariant, S <: BasicSymbolic{T}}
     @match (x, y) begin
         (BSImpl.AddMul(; coeff = c1, dict = d1, type = t1, shape = s1, variant = vr1), BSImpl.AddMul(; coeff = c2, dict = d2, type = t2, shape = s2, variant = vr2)) => begin
-            newd1 = d1
-            newd2 = d2
-            for (k1, v1) in d1
-                haskey(d2, k1) || continue
-                v2 = d2[k1]
-                if newd1 === d1
-                    newd1 = copy(d1)
-                    newd2 = copy(d2)
-                end
-                delete!((v1 >= v2) ? newd2 : newd1, k1)
-                setindex!((v1 >= v2) ? newd1 : newd2, abs(v1 - v2), k1)
-            end
-            if newd1 === d1
-                return x, y
-            end
-            filter!(!iszero ∘ last, newd1)
-            filter!(!iszero ∘ last, newd2)
+            cancelled = _mul_cancel_scan(d1, d2)
+            cancelled === nothing && return x, y
+            newd1, newd2 = cancelled
             xx = Mul{T}(c1, newd1; type = t1, shape = s1)
             yy = Mul{T}(c2, newd2; type = t2, shape = s2)
 

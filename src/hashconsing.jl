@@ -111,29 +111,14 @@ allows avoiding repeatedly accessing a `TaskLocalValue`, which can be slow.
 function isequal_addmuldict(d1::ACDict{T}, d2::ACDict{T}, full::Bool) where {T}
     full || return isequal(d1, d2)
     d1 === d2 && return true
-    length(d1) == length(d2) || return false
-    # The keys of `d2` were hashed under COMPARE_FULL=false, so lookups must run
-    # under that scope. It only has to cover `ht_keyindex`; `isequal_somescalar`
-    # does not read COMPARE_FULL, so the scope is hoisted out of the loop instead
-    # of being set and restored per entry. `ht_keyindex` + direct slot access
-    # does one probe per key instead of two (`getkey` + `getindex`).
-    @manually_scope COMPARE_FULL => false begin
-        for (k, v) in d1
-            idx = Base.ht_keyindex(d2, k)
-            idx < 0 && return false
-            @inbounds k2 = d2.keys[idx]
-            @inbounds v2 = d2.vals[idx]
-            # `isequal_bsimpl` must run with COMPARE_FULL=full: its `full` arg
-            # covers the structural checks, but the metadata path compares
-            # arbitrary values through `isequal`, which reads COMPARE_FULL when
-            # it reaches a BasicSymbolic. Identical keys skip the call entirely,
-            # so the restore happens only for non-interned keys.
-            ok = isequal_somescalar(v, v2) && typeof(v) === typeof(v2) &&
-                 (k === k2 || @manually_scope(COMPARE_FULL => full, isequal_bsimpl(k, k2, true)))
-            ok || return false
-        end
+    # The pairwise scan is shared with plain `VecDict` equality; only the key and
+    # value comparisons differ. `isequal_bsimpl` needs COMPARE_FULL=full restored
+    # for its metadata path — paid only for keys that are not `===`.
+    keyeq = function (k, k2)
+        k === k2 || @manually_scope(COMPARE_FULL => true, isequal_bsimpl(k, k2, true))
     end
-    return true
+    valeq = (v, v2) -> isequal_somescalar(v, v2) && typeof(v) === typeof(v2)
+    return _vecdict_pairs_isequal(d1, d2, keyeq, valeq)
 end
 
 """
@@ -165,6 +150,10 @@ function isequal_rangesdict(d1::RangesT{T}, d2::RangesT{T}, full) where {T}
 end
 
 isequal_bsimpl(::BSImpl.Type, ::BSImpl.Type, ::Bool) = false
+
+# `VecDict` is included before the ADT; this overload installs structural
+# equality as the key comparison once `isequal_bsimpl` exists.
+@inline _vecdict_isequal(a::BSImpl.Type{T}, b::BSImpl.Type{T}) where {T} = isequal_bsimpl(a, b, false)
 
 function isequal_argsvec(v1::ArgsT{T}, v2::ArgsT{T}, full::Bool) where {T}
     @union_split_smallvec v1 begin
@@ -393,10 +382,8 @@ this limit only an exponentially-spread sample of the remaining entries is
 hashed (like `hash_argsvec` for long argument vectors), so the cost of hashing
 very large `AddMul` dicts stays sublinear in their size.
 
-Note that unlike an argument vector, a dict has no canonical order: two `isequal`
-dicts built by different insertion sequences may iterate differently and so hash
-different sampled subsets. The resulting hash inconsistency only degrades
-deduplication in the hashcons table; `isequal_addmuldict` is unaffected.
+Since `ACDict` entries are stored sorted by key hash, iteration order is canonical:
+two `isequal` dicts iterate in the same order and hash identical sampled subsets.
 """
 const ADDMULDICT_HASH_LIMIT = 512
 
@@ -417,16 +404,29 @@ function hash_addmuldict(d::ACDict, h::UInt, full::Bool)
     n = length(d)
     h = hash(n, h)
     m = min(n, ADDMULDICT_HASH_LIMIT)
-    i, skip = n, 1   # next tail position to sample; descends n, n-1, n-3, n-7, ...
-    pos = 0
-    for (k, v) in d
-        pos += 1
-        pos <= m || pos == i || continue
-        pos == i && (i -= skip; skip <<= 1)
-        h1 = hash_somescalar(v, zero(UInt))
-        full && (h1 = hash_maybe_fntype(typeof(v), h1))
-        h1 = hash_bsimpl(k, h1, full)
+    ks = d.keys
+    vs = d.vals
+    # dense prefix: since the dict is a flat vector this is direct indexing,
+    # mirroring `hash_argsvec` — no pair iteration or slot walking
+    @inbounds for pos in 1:m
+        h1 = hash_somescalar(vs[pos], zero(UInt))
+        full && (h1 = hash_maybe_fntype(typeof(vs[pos]), h1))
+        h1 = hash_bsimpl(ks[pos], h1, full)
         hv ⊻= h1
+    end
+    # exponentially-spread tail sample: positions n, n-1, n-3, n-7, ...
+    i = n
+    skip = 1
+    while i > m
+        h = hash(i, h)
+        @inbounds begin
+            h1 = hash_somescalar(vs[i], zero(UInt))
+            full && (h1 = hash_maybe_fntype(typeof(vs[i]), h1))
+            h1 = hash_bsimpl(ks[i], h1, full)
+        end
+        hv ⊻= h1
+        i -= skip
+        skip <<= 1
     end
     return hash(hv, h)
 end

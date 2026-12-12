@@ -248,7 +248,7 @@ Core ADT for symbolic expressions.
     end
     struct AddMul
         const coeff::Any
-        const dict::Dict{BasicSymbolicImpl.Type{T}, Number}
+        const dict::VecDict{BasicSymbolicImpl.Type{T}, Number}
         const variant::AddMulVariant.T
         const metadata::MetadataT
         const shape::ShapeT
@@ -341,8 +341,13 @@ const ROArgsT{T} = ReadOnlyVector{BasicSymbolic{T}, ArgsT{T}}
 The type of the dictionary stored in [`BSImpl.AddMul`](@ref). Passing this to the
 [`SymbolicUtils.Add`](@ref) or [`SymbolicUtils.Mul`](@ref) constructors will avoid
 allocating a new dictionary.
+
+This is a [`VecDict`](@ref): a flat sorted-vector associative structure with
+binary-search lookup. Note that unlike the former `Dict` storage, per-key mutation
+is `O(n)` — build instances bulk-sorted or via the merge helpers in
+`src/vecdict.jl` rather than entry-by-entry insertion.
 """
-const ACDict{T} = Dict{BasicSymbolic{T}, Number}
+const ACDict{T} = VecDict{BasicSymbolic{T}, Number}
 
 # Add `val` to the value stored at `key` in `h`, inserting `val` if `key` is absent.
 function _accumulate!(h::AbstractDict, key, val)
@@ -370,25 +375,10 @@ function _accumulate!(h::Dict{K, V}, key::K, val) where {K, V}
     end
     return h
 end
-# Copy `src` into `dst` without rehashing: the slot/key/val arrays are memcpy'd
-# and the metadata fields replicated. Reuses `dst`'s arrays when the capacity
-# already matches (the common case for the task-local accumulation buffers).
-function _dict_copy_into!(dst::Dict{K, V}, src::Dict{K, V}) where {K, V}
-    if length(dst.keys) == length(src.keys)
-        copyto!(dst.slots, src.slots)
-        copyto!(dst.keys, src.keys)
-        copyto!(dst.vals, src.vals)
-    else
-        dst.slots = copy(src.slots)
-        dst.keys = copy(src.keys)
-        dst.vals = copy(src.vals)
-    end
-    dst.ndel = src.ndel
-    dst.count = src.count
-    dst.age = src.age
-    dst.idxfloor = src.idxfloor
-    dst.maxprobe = src.maxprobe
-    return dst
+# Copy `src` into `dst` without rehashing: since both are sorted by key hash this is
+# a contiguous copy of the three parallel arrays. `dst` must be empty.
+function _dict_copy_into!(dst::ACDict{T}, src::ACDict{T}) where {T}
+    return _vecdict_copy_into!(dst, src)
 end
 # `zref` counts entries whose value became zero — either produced by a
 # cancelling `+` on a hit, or copied in verbatim from a non-canonical dict.

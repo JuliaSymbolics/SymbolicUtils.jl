@@ -123,10 +123,8 @@ preferred over the `BSImpl.AddMul{T}` constructor.
         if _isone(v)
             @match k begin
                 BSImpl.AddMul(; coeff = c2, dict = d2, variant) && if variant === AddMulVariant.ADD end => begin
-                    empty!(dict)
-                    for (k, v) in d2
-                        dict[k] = -v
-                    end
+                    dict = copy(d2)
+                    map!(-, dict.vals)
                     return BSImpl.AddMul{T}(-c2, dict, variant; kw...)
                 end
                 _ => nothing

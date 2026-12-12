@@ -146,6 +146,108 @@ function _split_arrterm_scalar_coeff(::Type{T}, ex::BasicSymbolic{T}) where {T}
 end
 _split_arrterm_scalar_coeff(::Type{T}, ex) where {T} = one_of_vartype(T), Const{T}(ex)
 
+# Append the `(key, exp)` pairs of one factor to `keys`/`vals` (no dedup —
+# `VecDict_combine` handles that). `Div` recurses with num/den sides swapped.
+function _mul_accumulate_flat!(::Type{T}, keys::Vector{BasicSymbolic{T}}, vals::Vector{Number},
+                               num_coeff::Ref{PolyCoeffT}, den_coeff::Ref{PolyCoeffT},
+                               dkeys::Vector{BasicSymbolic{T}}, dvals::Vector{Number}, term) where {T}
+    @nospecialize term
+    if term isa BasicSymbolic{T}
+        @match term begin
+            BSImpl.Const(; val) => (num_coeff[] *= val)
+            BSImpl.AddMul(; coeff, dict, variant) && if variant == AddMulVariant.MUL end => begin
+                num_coeff[] *= coeff
+                dk = dict.keys
+                dv = dict.vals
+                @inbounds for i in eachindex(dk)
+                    push!(keys, dk[i])
+                    push!(vals, dv[i])
+                end
+            end
+            BSImpl.Term(; f, args) && if f === (^) && !isconst(args[1]) && isconst(args[2]) end => begin
+                base, exp = args
+                push!(keys, base)
+                push!(vals, unwrap_const(exp))
+            end
+            BSImpl.Div(; num, den) => begin
+                _mul_accumulate_flat!(T, keys, vals, num_coeff, den_coeff, dkeys, dvals, num)
+                _mul_accumulate_flat!(T, dkeys, dvals, den_coeff, num_coeff, keys, vals, den)
+            end
+            x => begin
+                push!(keys, x)
+                push!(vals, 1)
+            end
+        end
+    elseif term isa BasicSymbolic{SymReal} || term isa BasicSymbolic{SafeReal}
+        error(LazyString("Cannot operate on symbolics with different vartypes. Found `", T, "` and `", vartype(term), "`."))
+    elseif term isa AbstractIrrational
+        base = BSImpl.Term{T}(identity, ArgsT{T}((Const{T}(term),)); type = Real, shape = ShapeVecT())
+        push!(keys, base)
+        push!(vals, 1)
+    else
+        num_coeff[] *= term
+    end
+    return nothing
+end
+
+# Classify one factor for the small-input path: MUL children contribute their
+# whole dict to `muls` as a merge operand, everything else a `(key, exp)` pair in
+# `singles`. `Div` recurses with num/den sides swapped.
+function _mul_classify!(::Type{T}, muls::Vector{ACDict{T}}, singles::Vector{Tuple{BasicSymbolic{T}, Number}},
+                        denmuls::Vector{ACDict{T}}, densingles::Vector{Tuple{BasicSymbolic{T}, Number}},
+                        num_coeff::Ref{PolyCoeffT}, den_coeff::Ref{PolyCoeffT}, term) where {T}
+    @nospecialize term
+    if term isa BasicSymbolic{T}
+        @match term begin
+            BSImpl.Const(; val) => (num_coeff[] *= val)
+            BSImpl.AddMul(; coeff, dict, variant) && if variant == AddMulVariant.MUL end => begin
+                num_coeff[] *= coeff
+                push!(muls, dict)
+            end
+            BSImpl.Term(; f, args) && if f === (^) && !isconst(args[1]) && isconst(args[2]) end => begin
+                base, exp = args
+                push!(singles, (base, unwrap_const(exp)))
+            end
+            BSImpl.Div(; num, den) => begin
+                _mul_classify!(T, muls, singles, denmuls, densingles, num_coeff, den_coeff, num)
+                _mul_classify!(T, denmuls, densingles, muls, singles, den_coeff, num_coeff, den)
+            end
+            x => begin
+                push!(singles, (x, 1))
+            end
+        end
+    elseif term isa BasicSymbolic{SymReal} || term isa BasicSymbolic{SafeReal}
+        error(LazyString("Cannot operate on symbolics with different vartypes. Found `", T, "` and `", vartype(term), "`."))
+    elseif term isa AbstractIrrational
+        base = BSImpl.Term{T}(identity, ArgsT{T}((Const{T}(term),)); type = Real, shape = ShapeVecT())
+        push!(singles, (base, 1))
+    else
+        num_coeff[] *= term
+    end
+    return nothing
+end
+
+# Merge the classified `muls` operands and insert `singles` into one result dict.
+# `buf` is used as the result only when `muls` is empty, since merges produce
+# fresh objects — the caller's ownership-transfer protocol depends on this.
+function _mul_combine_small(::Type{T}, buf::ACDict{T}, muls::Vector{ACDict{T}}, singles::Vector{Tuple{BasicSymbolic{T}, Number}}) where {T}
+    acc = nothing
+    for md in muls
+        if acc === nothing
+            acc = copy(md)
+        else
+            acc = merge_vecdicts(acc, md)
+        end
+    end
+    result = acc === nothing ? buf : acc::ACDict{T}
+    zref = Ref(0)
+    for (k, v) in singles
+        _accumulate!(result, k, v, zref)
+    end
+    zref[] > 0 && _vecdict_filter!((k, v) -> !_iszero(v), result)
+    return result
+end
+
 function _mul_worker!(::Type{T}, num_coeff, den_coeff, num_dict, den_dict, term) where {T}
     @nospecialize term
     if term isa BasicSymbolic{T}
@@ -183,18 +285,39 @@ end
 mutable struct MulWorkerBuffer{T}
     num_dict::ACDict{T}
     den_dict::ACDict{T}
+    # flat accumulation buffers for large inputs — see `AddWorkerBuffer`; captured
+    # by results through `VecDict_combine` and replaced when that happens
+    nflatkeys::Vector{BasicSymbolic{T}}
+    nflatvals::Vector{Number}
+    nkeyhashes::Vector{UInt}
+    nperm::Vector{Int}
+    dflatkeys::Vector{BasicSymbolic{T}}
+    dflatvals::Vector{Number}
+    dkeyhashes::Vector{UInt}
+    dperm::Vector{Int}
     const num_coeff::Base.RefValue{PolyCoeffT}
     const den_coeff::Base.RefValue{PolyCoeffT}
     busy::Bool
 end
 
 function MulWorkerBuffer{T}() where {T}
-    MulWorkerBuffer{T}(ACDict{T}(), ACDict{T}(), Ref{PolyCoeffT}(1), Ref{PolyCoeffT}(1), false)
+    MulWorkerBuffer{T}(ACDict{T}(), ACDict{T}(),
+                       BasicSymbolic{T}[], Number[], UInt[], Int[],
+                       BasicSymbolic{T}[], Number[], UInt[], Int[],
+                       Ref{PolyCoeffT}(1), Ref{PolyCoeffT}(1), false)
 end
 
-function Base.empty!(mwb::MulWorkerBuffer)
+function Base.empty!(mwb::MulWorkerBuffer{T}) where {T}
     empty!(mwb.num_dict)
     empty!(mwb.den_dict)
+    empty!(mwb.nflatkeys)
+    empty!(mwb.nflatvals)
+    empty!(mwb.nkeyhashes)
+    empty!(mwb.nperm)
+    empty!(mwb.dflatkeys)
+    empty!(mwb.dflatvals)
+    empty!(mwb.dkeyhashes)
+    empty!(mwb.dperm)
     mwb.num_coeff[] = 1
     mwb.den_coeff[] = 1
     return mwb
@@ -202,6 +325,123 @@ end
 
 const SYMREAL_MULBUFFER = TaskLocalValue{MulWorkerBuffer{SymReal}}(MulWorkerBuffer{SymReal})
 const SAFEREAL_MULBUFFER = TaskLocalValue{MulWorkerBuffer{SafeReal}}(MulWorkerBuffer{SafeReal})
+
+# Large-input accumulation: collect `(key, exp)` pairs into the flat buffers and
+# combine them once at the end. The result dicts capture the buffer vectors (see
+# `VecDict_combine`), so the buffers are replaced when that happens. `@noinline`
+# keeps this cold path out of the caller's compiled body.
+function _mul_flat_terms(::Type{T}, mwb::MulWorkerBuffer{T}, terms, type::TypeT) where {T}
+    nfk = mwb.nflatkeys
+    nfv = mwb.nflatvals
+    dfk = mwb.dflatkeys
+    dfv = mwb.dflatvals
+    num_coeff = mwb.num_coeff
+    den_coeff = mwb.den_coeff
+    arrterms = BasicSymbolic{T}[]
+    type = type::TypeT
+    for term in terms
+        term = unwrap(term)
+        if _is_array_of_symbolics(term)
+            term = Const{T}(term)
+        end
+        type = promote_symtype(*, type, symtype(term))::TypeT
+        if is_array_shape(shape(term))
+            coeff, arrterm = _split_arrterm_scalar_coeff(T, term)
+            _mul_accumulate_flat!(T, nfk, nfv, num_coeff, den_coeff, dfk, dfv, coeff)
+            if iscall(arrterm) && operation(arrterm) === (*)
+                append!(arrterms, arguments(arrterm))
+            else
+                push!(arrterms, arrterm)
+            end
+        else
+            _mul_accumulate_flat!(T, nfk, nfv, num_coeff, den_coeff, dfk, dfv, term)
+        end
+    end
+    num_dict = isempty(nfk) ? ACDict{T}() : VecDict_combine(nfk, nfv, mwb.nkeyhashes, mwb.nperm)::ACDict{T}
+    den_dict = isempty(dfk) ? ACDict{T}() : VecDict_combine(dfk, dfv, mwb.dkeyhashes, mwb.dperm)::ACDict{T}
+    if !isempty(nfk)
+        mwb.nflatkeys = BasicSymbolic{T}[]
+        mwb.nflatvals = Number[]
+        mwb.nkeyhashes = UInt[]
+        mwb.nperm = Int[]
+    end
+    if !isempty(dfk)
+        mwb.dflatkeys = BasicSymbolic{T}[]
+        mwb.dflatvals = Number[]
+        mwb.dkeyhashes = UInt[]
+        mwb.dperm = Int[]
+    end
+    return num_dict, den_dict, type, arrterms
+end
+
+# Small-input accumulation. Insertion directly into the buffer dicts is cheapest
+# when no term contributes a whole dict (no MUL children with > 2 entries, no
+# divisions); otherwise classify into merge operands and single entries — sorted
+# merging is linear while per-entry insertion is quadratic in the number of entries.
+function _mul_small_terms(::Type{T}, mwb::MulWorkerBuffer{T}, terms, type::TypeT) where {T}
+    num_dict = mwb.num_dict
+    den_dict = mwb.den_dict
+    num_coeff = mwb.num_coeff
+    den_coeff = mwb.den_coeff
+    arrterms = BasicSymbolic{T}[]
+    needs_merge = false
+    for term in terms
+        term = unwrap(term)
+        if term isa BasicSymbolic{T}
+            if (MData.isa_variant(term, BSImpl.AddMul{T}) && term.variant === AddMulVariant.MUL && length(term.dict) > 2) ||
+               MData.isa_variant(term, BSImpl.Div{T})
+                needs_merge = true
+                break
+            end
+        end
+    end
+    if !needs_merge
+        for term in terms
+            term = unwrap(term)
+            if _is_array_of_symbolics(term)
+                term = Const{T}(term)
+            end
+            type = promote_symtype(*, type, symtype(term))::TypeT
+            if is_array_shape(shape(term))
+                coeff, arrterm = _split_arrterm_scalar_coeff(T, term)
+                _mul_worker!(T, num_coeff, den_coeff, num_dict, den_dict, coeff)
+                if iscall(arrterm) && operation(arrterm) === (*)
+                    append!(arrterms, arguments(arrterm))
+                else
+                    push!(arrterms, arrterm)
+                end
+                continue
+            end
+            _mul_worker!(T, num_coeff, den_coeff, num_dict, den_dict, term)
+        end
+    else
+        nummuls = ACDict{T}[]
+        denmuls = ACDict{T}[]
+        numsingles = Tuple{BasicSymbolic{T}, Number}[]
+        densingles = Tuple{BasicSymbolic{T}, Number}[]
+        for term in terms
+            term = unwrap(term)
+            if _is_array_of_symbolics(term)
+                term = Const{T}(term)
+            end
+            type = promote_symtype(*, type, symtype(term))::TypeT
+            if is_array_shape(shape(term))
+                coeff, arrterm = _split_arrterm_scalar_coeff(T, term)
+                _mul_classify!(T, nummuls, numsingles, denmuls, densingles, num_coeff, den_coeff, coeff)
+                if iscall(arrterm) && operation(arrterm) === (*)
+                    append!(arrterms, arguments(arrterm))
+                else
+                    push!(arrterms, arrterm)
+                end
+                continue
+            end
+            _mul_classify!(T, nummuls, numsingles, denmuls, densingles, num_coeff, den_coeff, term)
+        end
+        num_dict = _mul_combine_small(T, num_dict, nummuls, numsingles)
+        den_dict = _mul_combine_small(T, den_dict, denmuls, densingles)
+    end
+    return num_dict, den_dict, type, arrterms
+end
 
 function (mwb::MulWorkerBuffer{T})(terms) where {T}
     if terms isa ArgsT{T}
@@ -228,6 +468,9 @@ function (mwb::MulWorkerBuffer{T})(terms) where {T}
     den_dict = mwb.den_dict
     den_coeff = mwb.den_coeff
     arrterms = BasicSymbolic{T}[]
+    # tracks whether the dicts in use are the task-local buffers (ownership
+    # transfer applies) or fresh merge outputs/combined dicts (does not)
+    flat_dicts = false
 
     # We're multiplying numbers here. If we don't take the `eltype`
     # and the first element is an array, `promote_symtype` may fail
@@ -236,39 +479,65 @@ function (mwb::MulWorkerBuffer{T})(terms) where {T}
     # is a scalar or array.
     type::TypeT = safe_eltype(symtype(Const{T}(first(terms))))
 
-    for term in terms
-        term = unwrap(term)
-        if _is_array_of_symbolics(term)
-            term = Const{T}(term)
-        end
-        sh = shape(term)
-        type = promote_symtype(*, type, symtype(term))
-        if is_array_shape(sh)
-            coeff, arrterm = _split_arrterm_scalar_coeff(T, term)
-            _mul_worker!(T, num_coeff, den_coeff, num_dict, den_dict, coeff)
-            if iscall(arrterm) && operation(arrterm) === (*)
-                append!(arrterms, arguments(arrterm))
+    use_flat = length(terms) > AC_MERGE_SMALL_INPUT_MAX
+    if use_flat
+        num_dict, den_dict, type, arrterms = _mul_flat_terms(T, mwb, terms, type)
+        flat_dicts = true
+    else
+        num_dict, den_dict, type, arrterms = _mul_small_terms(T, mwb, terms, type)
+        flat_dicts = false
+    end
+    # Cancel common factors between numerator and denominator. Since both dicts are
+    # sorted by the same key hash this is a paired linear scan; non-shared keys are
+    # skipped without probing.
+    nh = num_dict.keyhashes
+    dh = den_dict.keyhashes
+    if !isempty(nh) && !isempty(dh)
+        nk = num_dict.keys
+        nv = num_dict.vals
+        dk = den_dict.keys
+        dv = den_dict.vals
+        i = 1
+        j = 1
+        @inbounds while i <= length(nh) && j <= length(dh)
+            hni = nh[i]
+            hdj = dh[j]
+            if hni < hdj
+                i += 1
+            elseif hdj < hni
+                j += 1
             else
-                push!(arrterms, arrterm)
+                # equal hashes: scan the denominator tie run for a key equal to
+                # nk[i] (runs are practically always length 1)
+                matchj = 0
+                jj = j
+                while jj <= length(dh) && dh[jj] == hni
+                    if nk[i] === dk[jj] || _vecdict_isequal(nk[i], dk[jj])
+                        matchj = jj
+                        break
+                    end
+                    jj += 1
+                end
+                if matchj != 0
+                    numexp = nv[i]
+                    denexp = dv[matchj]
+                    if (numexp >= denexp)::Bool
+                        nv[i] = numexp - denexp
+                        dv[matchj] = 0
+                    else
+                        nv[i] = 0
+                        dv[matchj] = denexp - numexp
+                    end
+                end
+                # den keys in this tie run that matched nothing are passed over
+                # naturally once the numerator hash moves past them; matched keys
+                # are zeroed regardless
+                i += 1
             end
-            continue
-        end
-        _mul_worker!(T, num_coeff, den_coeff, num_dict, den_dict, term)
-    end
-    for k in keys(num_dict)
-        haskey(den_dict, k) || continue
-        numexp = num_dict[k]
-        denexp = den_dict[k]
-        if (numexp >= denexp)::Bool
-            num_dict[k] = numexp - denexp
-            den_dict[k] = 0
-        else
-            num_dict[k] = 0
-            den_dict[k] = denexp - numexp
         end
     end
-    filter!(kvp -> !iszero(kvp[2]), num_dict)
-    filter!(kvp -> !iszero(kvp[2]), den_dict)
+    _vecdict_filter!((k, v) -> !_iszero(v), num_dict)
+    _vecdict_filter!((k, v) -> !_iszero(v), den_dict)
 
     ntrivialcoeff = _isone(num_coeff[])::Bool
     dtrivialcoeff = _isone(den_coeff[])::Bool
@@ -283,11 +552,13 @@ function (mwb::MulWorkerBuffer{T})(terms) where {T}
         num = Const{T}(num_coeff[])
     else
         num = Mul{T}(num_coeff[], num_dict; type = safe_eltype(type)::TypeT)::BasicSymbolic{T}
-        @match num begin
-            BSImpl.AddMul(; dict) && if dict === num_dict end => begin
-                mwb.num_dict = ACDict{T}()
+        if !flat_dicts
+            @match num begin
+                BSImpl.AddMul(; dict) && if dict === num_dict end => begin
+                    mwb.num_dict = ACDict{T}()
+                end
+                _ => nothing
             end
-            _ => nothing
         end
     end
     if dtrivialcoeff && dtrivialdict
@@ -296,11 +567,13 @@ function (mwb::MulWorkerBuffer{T})(terms) where {T}
         den = Const{T}(den_coeff[])
     else
         den = Mul{T}(den_coeff[], den_dict; type = safe_eltype(type)::TypeT)::BasicSymbolic{T}
-        @match den begin
-            BSImpl.AddMul(; dict) && if dict === den_dict end => begin
-                mwb.den_dict = ACDict{T}()
+        if !flat_dicts
+            @match den begin
+                BSImpl.AddMul(; dict) && if dict === den_dict end => begin
+                    mwb.den_dict = ACDict{T}()
+                end
+                _ => nothing
             end
-            _ => nothing
         end
     end
 

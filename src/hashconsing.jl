@@ -145,7 +145,7 @@ function isequal_addmuldict(d1::ACDict{T}, d2::ACDict{T}, full::Bool) where {T}
                  (k === k2 || @manually_scope(COMPARE_FULL => full, isequal_bsimpl(k, k2, true)))
             ok || return false
         else
-            matched = fill(false, e1 - i)
+            matched = falses(e1 - i)
             for ii in i:(e1 - 1)
                 k = ks1[ii]
                 v = vs1[ii]

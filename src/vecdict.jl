@@ -6,7 +6,7 @@ overloaded for `BasicSymbolic` keys after `isequal_bsimpl` is available (the dat
 structure is included before the ADT to break the type circularity). The fallback is
 plain `isequal`.
 """
-@inline _ackey_isequal(a, b) = isequal(a, b)
+@inline _vecdict_isequal(a, b) = isequal(a, b)
 
 ###
 ### VecDict: flat sorted-vector dictionary for `AddMul` storage.
@@ -49,6 +49,16 @@ lookup time by `isequal`). Iteration order is therefore deterministic but has no
 mathematical meaning; it exists to make lookups `O(log n)` and merges of two sorted
 dicts linear-time. Per-key insertion/deletion is `O(n)` from vector shifting — bulk
 construction and sorted merges are the intended fast paths.
+
+!!! note
+    Key equality inside all lookups, merges and bulk construction goes through
+    [`_vecdict_isequal`](@ref), which for `BasicSymbolic` keys is
+    `isequal_bsimpl(a, b, false)` — the *non-full* comparison. Correspondingly,
+    `BasicSymbolic` keys are NEVER stored or sorted using the full
+    (metadata-including) hash: `keyhashes` always holds the metadata-free
+    structural hash. A `VecDict` therefore cannot distinguish keys that differ
+    only in metadata, and it is incorrect to use one in a context where such a
+    distinction matters.
 """
 struct VecDict{K, V} <: AbstractDict{K, V}
     keyhashes::Vector{UInt}
@@ -222,7 +232,7 @@ end
             while j <= n && hashes[j] == h
                 kj = ks[j]
                 kj === k && return (j, true)
-                _ackey_isequal(kj, k) && return (j, true)
+                _vecdict_isequal(kj, k) && return (j, true)
                 j += 1
             end
             return (i, false)
@@ -243,7 +253,7 @@ end
     @inbounds while j <= n && hashes[j] == h
         kj = ks[j]
         kj === k && return (j, true)
-        _ackey_isequal(kj, k) && return (j, true)
+        _vecdict_isequal(kj, k) && return (j, true)
         j += 1
     end
     return (lo, false)
@@ -426,7 +436,7 @@ function merge_vecdicts(A::VecDict{K, V}, B::VecDict{K, V};
                 # fast path: singleton runs
                 ka = ak[i]
                 kb = bk[jstart]
-                if ka === kb || _ackey_isequal(ka, kb)
+                if ka === kb || _vecdict_isequal(ka, kb)
                     v = combine(av[i], bv[jstart])
                     if !dropzeros || !_iszero(v)
                         out += 1
@@ -455,7 +465,7 @@ function merge_vecdicts(A::VecDict{K, V}, B::VecDict{K, V};
                 for jj in jstart:(jend - 1)
                     bmatched[jj - jstart + 1] && continue
                     kb = bk[jj]
-                    ka === kb || _ackey_isequal(ka, kb) || continue
+                    ka === kb || _vecdict_isequal(ka, kb) || continue
                     matchj = jj
                     break
                 end
@@ -613,7 +623,7 @@ function VecDict_combine(ks::Vector{K}, vs::Vector{V}, keyhashes_buf::Vector{UIn
                 for jj in (ii + 1):(jend - 1)
                     consumed[jj - i + 1] && continue
                     kj = ks[jj]
-                    (kj === k || _ackey_isequal(kj, k)) || continue
+                    (kj === k || _vecdict_isequal(kj, k)) || continue
                     v = combine(v, vs[jj])
                     consumed[jj - i + 1] = true
                 end

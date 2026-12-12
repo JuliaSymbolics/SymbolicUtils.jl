@@ -602,7 +602,7 @@ function _mul_cancel_scan(d1::ACDict{T}, d2::ACDict{T}) where {T}
             v2[o2] = bv[j]
             j += 1
         else
-            if ak[i] === bk[j] || _ackey_isequal(ak[i], bk[j])
+            if ak[i] === bk[j] || _vecdict_isequal(ak[i], bk[j])
                 shared = true
                 va = av[i]
                 vb = bv[j]

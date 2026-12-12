@@ -311,7 +311,7 @@ function _vecdict_pairs_isequal(d1::VecDict, d2::VecDict, keyeq, valeq)
             keyeq(d1.keys[i], d2.keys[i]) || return false
             valeq(d1.vals[i], d2.vals[i]) || return false
         else
-            matched = fill(false, e1 - i)
+            matched = falses(e1 - i)
             for ii in i:(e1 - 1)
                 k1 = d1.keys[ii]
                 v1 = d1.vals[ii]

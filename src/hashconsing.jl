@@ -111,63 +111,14 @@ allows avoiding repeatedly accessing a `TaskLocalValue`, which can be slow.
 function isequal_addmuldict(d1::ACDict{T}, d2::ACDict{T}, full::Bool) where {T}
     full || return isequal(d1, d2)
     d1 === d2 && return true
-    length(d1) == length(d2) || return false
-    # Both dicts are sorted by the same key hashes, so equal dicts iterate keys in
-    # matching order: compare pairwise in one linear scan. Hash-tie runs are
-    # compared as multisets since insertion order within a run can differ between
-    # two otherwise-equal dicts; runs are practically always length 1.
-    kh1 = d1.keyhashes
-    kh2 = d2.keyhashes
-    ks1 = d1.keys
-    ks2 = d2.keys
-    vs1 = d1.vals
-    vs2 = d2.vals
-    n = length(d1)
-    i = 1
-    @inbounds while i <= n
-        h = kh1[i]
-        kh2[i] == h || return false
-        e1 = i + 1
-        while e1 <= n && kh1[e1] == h
-            e1 += 1
-        end
-        e2 = i + 1
-        while e2 <= n && kh2[e2] == h
-            e2 += 1
-        end
-        (e1 - i) == (e2 - i) || return false
-        if e1 - i == 1
-            k = ks1[i]
-            k2 = ks2[i]
-            v = vs1[i]
-            v2 = vs2[i]
-            ok = isequal_somescalar(v, v2) && typeof(v) === typeof(v2) &&
-                 (k === k2 || @manually_scope(COMPARE_FULL => full, isequal_bsimpl(k, k2, true)))
-            ok || return false
-        else
-            matched = falses(e1 - i)
-            for ii in i:(e1 - 1)
-                k = ks1[ii]
-                v = vs1[ii]
-                found = false
-                for jj in i:(e2 - 1)
-                    matched[jj - i + 1] && continue
-                    k2 = ks2[jj]
-                    v2 = vs2[jj]
-                    ok = isequal_somescalar(v, v2) && typeof(v) === typeof(v2) &&
-                         (k === k2 || @manually_scope(COMPARE_FULL => full, isequal_bsimpl(k, k2, true)))
-                    if ok
-                        matched[jj - i + 1] = true
-                        found = true
-                        break
-                    end
-                end
-                found || return false
-            end
-        end
-        i = e1
+    # The pairwise scan is shared with plain `VecDict` equality; only the key and
+    # value comparisons differ. `isequal_bsimpl` needs COMPARE_FULL=full restored
+    # for its metadata path — paid only for keys that are not `===`.
+    keyeq = function (k, k2)
+        k === k2 || @manually_scope(COMPARE_FULL => true, isequal_bsimpl(k, k2, true))
     end
-    return true
+    valeq = (v, v2) -> isequal_somescalar(v, v2) && typeof(v) === typeof(v2)
+    return _vecdict_pairs_isequal(d1, d2, keyeq, valeq)
 end
 
 """

@@ -1,9 +1,7 @@
 """
     $(TYPEDSIGNATURES)
 
-Key equality inside `VecDict` lookups. Overloaded for `BasicSymbolic` keys in
-`hashconsing.jl` once `isequal_bsimpl` is available (this file is included before
-the ADT to break the type circularity).
+Key equality inside `VecDict` lookups.
 """
 @inline _vecdict_isequal(a, b) = isequal(a, b)
 
@@ -51,12 +49,10 @@ struct VecDict{K, V} <: AbstractDict{K, V}
     vals::Vector{V}
 end
 
-# capacity 4 up front: most AC dicts are small, and empty vectors grow through a
-# geometric reallocation sequence
+# capacity 4 up front: most AC dicts are small
 function VecDict{K, V}() where {K, V}
     return VecDict{K, V}(sizehint!(UInt[], 4), sizehint!(K[], 4), sizehint!(V[], 4))
 end
-# convenience one-parameter form: defaults `V` to `Number` (the AC use case)
 VecDict{K}() where {K} = VecDict{K, Number}()
 
 """
@@ -81,7 +77,6 @@ function (::Type{VecDict{K, V}})(keys::Vector{K}, vals::Vector{V}) where {K, V}
 end
 VecDict{K}(keys::Vector{K}, vals::Vector{Number}) where {K} = VecDict{K, Number}(keys, vals)
 
-# constructing from pairs: `V` is taken from the constructed type; values convert.
 function (::Type{VecDict{K, V}})(p::Pair) where {K, V}
     k, v = p
     return VecDict{K, V}(UInt[hash(k)], K[k], V[v])
@@ -90,7 +85,6 @@ end
 function (::Type{VecDict{K, V}})(p1::Pair, ps::Pair...) where {K, V}
     return VecDict{K, V}((p1, ps...))
 end
-# one-parameter convenience form: defaults `V` to `Number`
 VecDict{K}(p::Pair, ps::Pair...) where {K} = VecDict{K, Number}(p, ps...)
 
 """
@@ -114,7 +108,6 @@ function VecDict{K}(kvpairs) where {K}
     end
     return VecDict{K, Number}(ks, vs)
 end
-# fully-parametrized form of the pairs constructor: values convert to `V`
 function (::Type{VecDict{K, V}})(kvpairs) where {K, V}
     ks = K[]
     vs = V[]
@@ -512,9 +505,6 @@ function VecDict_combine(ks::Vector{K}, vs::Vector{V}, keyhashes_buf::Vector{UIn
     @inbounds for i in 1:n
         keyhashes[i] = hash(ks[i])::UInt
     end
-    # NOTE: `sort!(perm, by = i -> keyhashes[i])` is ~60x slower — the closure
-    # `by` key re-evaluates per comparison. `sortperm!` on the raw UInt vector
-    # hits the fast integer sort.
     sortperm!(perm, keyhashes; alg = Base.DEFAULT_UNSTABLE, initialized = false)
     # single cycle-following pass over all three arrays; zeroed entries are done
     @inbounds for i in 1:n

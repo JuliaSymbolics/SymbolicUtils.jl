@@ -672,6 +672,10 @@ scalarization_function(::typeof(/)) = _scalarize_rdiv
 function _scalarize_rdiv(f, x::BasicSymbolic{T}, ::Val{toplevel}) where {T, toplevel}
     @nospecialize f
     args = arguments(x)
+    shden = shape(args[2])
+    if shden isa ShapeVecT && length(shden) == 2
+        return BasicSymbolic{T}[x[i] for i in eachindex(x)]
+    end
     num = scalarize(args[1], Val{toplevel}())
     den = scalarize(args[2], Val{toplevel}())
     shnum = shape(num)
@@ -932,7 +936,13 @@ function _getindex_scal(::typeof(getindex), x::BasicSymbolic{T}, ::Val{toplevel}
         nothing
     end
     if idx !== nothing
-        return getindex(scalarize(args[1]), idx)
+        scal = scalarize(args[1])
+        sharr = shape(args[1])
+        if scal isa AbstractArray && sharr isa ShapeVecT
+            # `scal` is one-based even when `args[1]` has offset axes
+            return scal[as_linear_idx(sharr, idx)]
+        end
+        return getindex(scal, idx)
     end
 
     idxs = Iterators.map((-), Iterators.map(unwrap_const, Iterators.drop(args, 1)), Iterators.map(Base.Fix2((-), 1) ∘ first, shape(args[1])))

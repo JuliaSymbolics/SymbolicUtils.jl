@@ -256,8 +256,9 @@ function _add_small(::Type{T}, awb::AddWorkerBuffer{T}, terms, shape, nadds) whe
             newcoeff[] = newcoeff[] .+ term
         end
     end
+    witness = _arr_witness(result, shape)
     zref[] > 0 && _vecdict_filter!((k, v) -> !_iszero(v), result)
-    var = _finish_add(T, result, newcoeff[], type, shape)
+    var = _finish_add(T, result, newcoeff[], type, shape, witness)
     if !result_owned
         @match var begin
             BSImpl.AddMul(; dict) && if dict === result end => (awb.dict = ACDict{T}())
@@ -330,6 +331,17 @@ function _add_large(::Type{T}, awb::AddWorkerBuffer{T}, terms, shape) where {T}
             newcoeff[] = newcoeff[] .+ term
         end
     end
+    # witness must be captured before the combine drops zero-valued entries;
+    # scanning the flat input keys is equivalent since every dict key appears there
+    witness = nothing
+    if is_array_shape(shape)
+        for k in flatkeys
+            if is_array_shape(SymbolicUtils.shape(k))
+                witness = k
+                break
+            end
+        end
+    end
     if isempty(flatkeys)
         result = ACDict{T}()
     else
@@ -341,21 +353,27 @@ function _add_large(::Type{T}, awb::AddWorkerBuffer{T}, terms, shape) where {T}
         awb.keyhashes = UInt[]
         awb.perm = Int[]
     end
-    return _finish_add(T, result, newcoeff[], type, shape)
+    return _finish_add(T, result, newcoeff[], type, shape, witness)
 end
 
-# Shared finalization for all add paths: preserve the array shape witness when all
-# terms cancel, drop zero-valued entries, construct the result.
-function _finish_add(::Type{T}, result, newcoeff, type::TypeT, shape) where {T}
-    arr_witness = nothing
+# Find an array-shaped key in `result` to witness the shape in the all-cancelled
+# case (a scalar `0` cannot stand in for a zero vector). Must be called BEFORE
+# zero-valued entries are dropped — after cancellation the witness key only
+# survives in the unfiltered dict.
+function _arr_witness(result, shape)
     if is_array_shape(shape)
         for k in keys(result)
             if is_array_shape(SymbolicUtils.shape(k))
-                arr_witness = k
-                break
+                return k
             end
         end
     end
+    return nothing
+end
+
+# Shared finalization for all add paths: rebuild the all-cancelled case as
+# `coeff * arr_witness` when possible, otherwise construct the result.
+function _finish_add(::Type{T}, result, newcoeff, type::TypeT, shape, arr_witness = nothing) where {T}
     if isempty(result)
         if arr_witness !== nothing && !(newcoeff isa AbstractArray)
             return (newcoeff * arr_witness)::BasicSymbolic{T}

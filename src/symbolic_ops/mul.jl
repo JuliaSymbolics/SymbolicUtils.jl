@@ -146,11 +146,11 @@ function _split_arrterm_scalar_coeff(::Type{T}, ex::BasicSymbolic{T}) where {T}
 end
 _split_arrterm_scalar_coeff(::Type{T}, ex) where {T} = one_of_vartype(T), Const{T}(ex)
 
-# Appends `(key, exp)` pairs of one factor of `mul_worker` to the parallel vectors
-# `keys`/`vals` without deduplication. For MUL children the whole dict is appended
-# verbatim — duplicates are combined when the vectors are sorted at the end.
-# Constant factors multiply into `num_coeff`; `Div` recurses with num/den swapped.
-function _mul_accumulate_flat!(::Type{T}, keys, vals, num_coeff, den_coeff, dkeys, dvals, term) where {T}
+# Append the `(key, exp)` pairs of one factor to `keys`/`vals` (no dedup —
+# `VecDict_combine` handles that). `Div` recurses with num/den sides swapped.
+function _mul_accumulate_flat!(::Type{T}, keys::Vector{BasicSymbolic{T}}, vals::Vector{Number},
+                               num_coeff::Ref{PolyCoeffT}, den_coeff::Ref{PolyCoeffT},
+                               dkeys::Vector{BasicSymbolic{T}}, dvals::Vector{Number}, term) where {T}
     @nospecialize term
     if term isa BasicSymbolic{T}
         @match term begin
@@ -190,11 +190,12 @@ function _mul_accumulate_flat!(::Type{T}, keys, vals, num_coeff, den_coeff, dkey
     return nothing
 end
 
-# Classify the contribution of one factor of `mul_worker` for the small-input path:
-# MUL children contribute their whole sorted dict as a merge operand; everything
-# else contributes a single `(key, exponent)` pair. Constants multiply into
-# `num_coeff`; `Div` recursion splits contributions across the num/den sides.
-function _mul_classify!(::Type{T}, muls, singles, denmuls, densingles, num_coeff, den_coeff, term) where {T}
+# Classify one factor for the small-input path: MUL children contribute their
+# whole dict to `muls` as a merge operand, everything else a `(key, exp)` pair in
+# `singles`. `Div` recurses with num/den sides swapped.
+function _mul_classify!(::Type{T}, muls::Vector{ACDict{T}}, singles::Vector{Tuple{BasicSymbolic{T}, Number}},
+                        denmuls::Vector{ACDict{T}}, densingles::Vector{Tuple{BasicSymbolic{T}, Number}},
+                        num_coeff::Ref{PolyCoeffT}, den_coeff::Ref{PolyCoeffT}, term) where {T}
     @nospecialize term
     if term isa BasicSymbolic{T}
         @match term begin
@@ -232,7 +233,7 @@ end
 # `buf` is the task-local buffer dict; it is used as the result exactly when no
 # merge operands exist (so the caller's ownership protocol applies), since merges
 # produce fresh objects.
-function _mul_combine_small(::Type{T}, buf::ACDict{T}, muls, singles) where {T}
+function _mul_combine_small(::Type{T}, buf::ACDict{T}, muls::Vector{ACDict{T}}, singles::Vector{Tuple{BasicSymbolic{T}, Number}}) where {T}
     acc = nothing
     for md in muls
         if acc === nothing
@@ -442,10 +443,10 @@ function (mwb::MulWorkerBuffer{T})(terms) where {T}
                 _mul_worker!(T, num_coeff, den_coeff, num_dict, den_dict, term)
             end
         else
-            nummuls = Any[]
-            denmuls = Any[]
-            numsingles = Tuple{Any, Any}[]
-            densingles = Tuple{Any, Any}[]
+            nummuls = ACDict{T}[]
+            denmuls = ACDict{T}[]
+            numsingles = Tuple{BasicSymbolic{T}, Number}[]
+            densingles = Tuple{BasicSymbolic{T}, Number}[]
             for term in terms
                 term = unwrap(term)
                 if _is_array_of_symbolics(term)

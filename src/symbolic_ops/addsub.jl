@@ -160,12 +160,6 @@ function _add_summand(::Type{T}, term, coeffref) where {T}
     end
 end
 
-# Test whether `term` is an ADD-variant `AddMul` of vartype `T` — i.e. flattenable
-# into the output sum.
-@inline function _is_add_variant(::Type{T}, term) where {T}
-    return term isa BasicSymbolic{T} && MData.isa_variant(term, BSImpl.AddMul{T}) && term.variant === AddMulVariant.ADD
-end
-
 function (awb::AddWorkerBuffer{T})(terms) where {T}
     if !all(_numeric_or_arrnumeric_symtype, terms)
         throw(MethodError(+, Tuple(terms)))
@@ -184,7 +178,7 @@ function (awb::AddWorkerBuffer{T})(terms) where {T}
     for term in terms
         term = unwrap(term)
         if term isa BasicSymbolic{T}
-            if _is_add_variant(T, term)
+            if isadd(term)
                 nadds += 1
             elseif MData.isa_variant(term, BSImpl.Const)
                 # folds into coefficient

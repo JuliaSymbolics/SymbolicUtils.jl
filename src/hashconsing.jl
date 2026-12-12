@@ -200,7 +200,7 @@ end
 
 isequal_bsimpl(::BSImpl.Type, ::BSImpl.Type, ::Bool) = false
 
-# `ACVecDict` is included before the ADT; this overload installs structural
+# `VecDict` is included before the ADT; this overload installs structural
 # equality as the key comparison once `isequal_bsimpl` exists.
 @inline _ackey_isequal(a::BSImpl.Type{T}, b::BSImpl.Type{T}) where {T} = isequal_bsimpl(a, b, false)
 

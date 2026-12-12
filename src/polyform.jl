@@ -559,7 +559,7 @@ function quick_mulpow(x::S, y::S)::Tuple{S, S} where {T <: SymVariant, S <: Basi
     return result
 end
 
-# Paired linear scan over two sorted ACVecDicts computing the cancellation of
+# Paired linear scan over two sorted VecDicts computing the cancellation of
 # common factors: keys present in only one side pass through; for shared keys the
 # exponent difference goes to the side with the larger exponent (dropped entirely
 # when equal). Returns `nothing` when no key is shared, else the two reduced
@@ -654,7 +654,7 @@ function _mul_cancel_scan(d1::ACDict{T}, d2::ACDict{T}) where {T}
     resize!(h2, o2)
     resize!(k2, o2)
     resize!(v2, o2)
-    return (ACVecDict{K}(h1, k1, v1), ACVecDict{K}(h2, k2, v2))
+    return (VecDict{K}(h1, k1, v1), VecDict{K}(h2, k2, v2))
 end
 
 # Double mul case

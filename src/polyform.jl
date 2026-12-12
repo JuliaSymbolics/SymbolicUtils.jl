@@ -654,7 +654,7 @@ function _mul_cancel_scan(d1::ACDict{T}, d2::ACDict{T}) where {T}
     resize!(h2, o2)
     resize!(k2, o2)
     resize!(v2, o2)
-    return (VecDict{K}(h1, k1, v1), VecDict{K}(h2, k2, v2))
+    return (VecDict{K, Number}(h1, k1, v1), VecDict{K, Number}(h2, k2, v2))
 end
 
 # Double mul case

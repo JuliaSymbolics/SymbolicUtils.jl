@@ -34,7 +34,7 @@ const VECDICT_LINEAR_SCAN_MAX = 8
 """
     $(TYPEDEF)
 
-An `AbstractDict{K, Number}` storing keys and values in parallel flat vectors,
+An `AbstractDict{K, V}` storing keys and values in parallel flat vectors,
 sorted by `hash` of the key. This is the storage type of [`BSImpl.AddMul`](@ref)
 dictionaries (see [`ACDict`](@ref)), where `K = BasicSymbolic{T}`.
 
@@ -50,17 +50,20 @@ mathematical meaning; it exists to make lookups `O(log n)` and merges of two sor
 dicts linear-time. Per-key insertion/deletion is `O(n)` from vector shifting — bulk
 construction and sorted merges are the intended fast paths.
 """
-struct VecDict{K} <: AbstractDict{K, Number}
+struct VecDict{K, V} <: AbstractDict{K, V}
     keyhashes::Vector{UInt}
     keys::Vector{K}
-    vals::Vector{Number}
+    vals::Vector{V}
 end
 
-function VecDict{K}() where {K}
-    # small initial capacity: most AC dicts in practice have a handful of entries,
-    # and growing an empty vector costs a geometric sequence of reallocations
-    VecDict{K}(sizehint!(UInt[], 4), sizehint!(K[], 4), sizehint!(Number[], 4))
+# inner constructor of the fully-parametrized type: hits the struct constructor
+# directly. small initial capacity: most AC dicts in practice have a handful of
+# entries, and growing an empty vector costs a geometric sequence of reallocations
+function VecDict{K, V}() where {K, V}
+    return VecDict{K, V}(sizehint!(UInt[], 4), sizehint!(K[], 4), sizehint!(V[], 4))
 end
+# convenience one-parameter form: defaults `V` to `Number` (the AC use case)
+VecDict{K}() where {K} = VecDict{K, Number}()
 
 """
     $(TYPEDSIGNATURES)
@@ -68,7 +71,7 @@ end
 Construct a `VecDict` from parallel key/value vectors, sorting them by key hash.
 The input vectors are not copied; they must be freshly allocated.
 """
-function VecDict{K}(keys::Vector{K}, vals::Vector{Number}) where {K}
+function (::Type{VecDict{K, V}})(keys::Vector{K}, vals::Vector{V}) where {K, V}
     length(keys) == length(vals) ||
         throw(ArgumentError("Keys and values must have the same length."))
     n = length(keys)
@@ -80,17 +83,21 @@ function VecDict{K}(keys::Vector{K}, vals::Vector{Number}) where {K}
     permute!(keyhashes, perm)
     permute!(keys, perm)
     permute!(vals, perm)
-    return VecDict{K}(keyhashes, keys, vals)
+    return VecDict{K, V}(keyhashes, keys, vals)
 end
+VecDict{K}(keys::Vector{K}, vals::Vector{Number}) where {K} = VecDict{K, Number}(keys, vals)
 
-function VecDict{K}(p::Pair) where {K}
+# constructing from pairs: `V` is taken from the constructed type; values convert.
+function (::Type{VecDict{K, V}})(p::Pair) where {K, V}
     k, v = p
-    return VecDict{K}(UInt[hash(k)], K[k], Number[v])
+    return VecDict{K, V}(UInt[hash(k)], K[k], V[v])
 end
 
-function VecDict{K}(p1::Pair, ps::Pair...) where {K}
-    return VecDict{K}((p1, ps...))
+function (::Type{VecDict{K, V}})(p1::Pair, ps::Pair...) where {K, V}
+    return VecDict{K, V}((p1, ps...))
 end
+# one-parameter convenience form: defaults `V` to `Number`
+VecDict{K}(p::Pair, ps::Pair...) where {K} = VecDict{K, Number}(p, ps...)
 
 """
     $(TYPEDSIGNATURES)
@@ -109,9 +116,26 @@ function VecDict{K}(kvpairs) where {K}
         @inbounds for i in eachindex(ks)
             keyhashes[i] = hash(ks[i])
         end
-        return VecDict{K}(keyhashes, ks, vs)
+        return VecDict{K, Number}(keyhashes, ks, vs)
     end
-    return VecDict{K}(ks, vs)
+    return VecDict{K, Number}(ks, vs)
+end
+# fully-parametrized form of the pairs constructor: values convert to `V`
+function (::Type{VecDict{K, V}})(kvpairs) where {K, V}
+    ks = K[]
+    vs = V[]
+    for (k, v) in kvpairs
+        push!(ks, k)
+        push!(vs, convert(V, v)::V)
+    end
+    if length(ks) <= 1
+        keyhashes = Vector{UInt}(undef, length(ks))
+        @inbounds for i in eachindex(ks)
+            keyhashes[i] = hash(ks[i])
+        end
+        return VecDict{K, V}(keyhashes, ks, vs)
+    end
+    return VecDict{K, V}(ks, vs)
 end
 
 Base.IteratorSize(::Type{<:VecDict}) = Base.HasLength()
@@ -126,8 +150,8 @@ end
 Base.keys(d::VecDict) = d.keys
 Base.values(d::VecDict) = d.vals
 
-function Base.copy(d::VecDict{K}) where {K}
-    VecDict{K}(copy(d.keyhashes), copy(d.keys), copy(d.vals))
+function Base.copy(d::VecDict{K, V}) where {K, V}
+    VecDict{K, V}(copy(d.keyhashes), copy(d.keys), copy(d.vals))
 end
 
 function Base.empty!(d::VecDict)
@@ -170,8 +194,8 @@ function Base.get(d::VecDict{K}, k::K, default) where {K}
     return found ? @inbounds(d.vals[idx]) : default
 end
 
-function Base.setindex!(d::VecDict{K}, v, k::K) where {K}
-    v = convert(Number, v)::Number
+function Base.setindex!(d::VecDict{K, V}, v, k::K) where {K, V}
+    v = convert(V, v)::V
     h = hash(k)::UInt
     idx, found = _vecdict_search_hashed(d, k, h)
     if found
@@ -351,13 +375,13 @@ identity). Keys whose combined value `iszero` are dropped when `dropzeros` is tr
 `op` selects addition- or multiplication-flavored behavior purely for dispatch
 clarity; it does not change the merge itself.
 """
-function merge_vecdicts(A::VecDict{K}, B::VecDict{K};
-                          combine = +, combineright = identity, dropzeros = false) where {K}
+function merge_vecdicts(A::VecDict{K, V}, B::VecDict{K, V};
+                          combine = +, combineright = identity, dropzeros = false) where {K, V}
     na = length(A)
     nb = length(B)
     keyhashes = Vector{UInt}(undef, na + nb)
     keys = Vector{K}(undef, na + nb)
-    vals = Vector{Number}(undef, na + nb)
+    vals = Vector{V}(undef, na + nb)
     ah = A.keyhashes
     ak = A.keys
     av = A.vals
@@ -479,7 +503,7 @@ function merge_vecdicts(A::VecDict{K}, B::VecDict{K};
     resize!(keyhashes, out)
     resize!(keys, out)
     resize!(vals, out)
-    return VecDict{K}(keyhashes, keys, vals)
+    return VecDict{K, V}(keyhashes, keys, vals)
 end
 
 """
@@ -515,10 +539,10 @@ function _permute_inplace!(v::Vector, perm::Vector{Int})
     return v
 end
 
-function VecDict_combine(ks::Vector{K}, vs::Vector{Number}, keyhashes_buf::Vector{UInt}, perm_buf::Vector{Int}; combine = +, dropzeros = false) where {K}
+function VecDict_combine(ks::Vector{K}, vs::Vector{V}, keyhashes_buf::Vector{UInt}, perm_buf::Vector{Int}; combine = +, dropzeros = false) where {K, V}
     n = length(ks)
     if n == 0
-        return VecDict{K}(UInt[], K[], Number[])
+        return VecDict{K, V}(UInt[], K[], V[])
     end
     # Hash each key once into the scratch buffers, sort the permutation by hash,
     # then apply it in place to all three arrays. The input vectors are permuted
@@ -606,11 +630,11 @@ function VecDict_combine(ks::Vector{K}, vs::Vector{Number}, keyhashes_buf::Vecto
     resize!(keyhashes, out)
     resize!(ks, out)
     resize!(vs, out)
-    return VecDict{K}(keyhashes, ks, vs)
+    return VecDict{K, V}(keyhashes, ks, vs)
 end
 
 # Convenience wrapper allocating its own scratch (used outside the worker buffers).
-function VecDict_combine(ks::Vector{K}, vs::Vector{Number}; combine = +, dropzeros = false) where {K}
+function VecDict_combine(ks::Vector{K}, vs::Vector{V}; combine = +, dropzeros = false) where {K, V}
     n = length(ks)
     return VecDict_combine(ks, vs, Vector{UInt}(undef, n), Vector{Int}(undef, n); combine, dropzeros)
 end
@@ -626,9 +650,9 @@ dropped when `dropzeros` is true (zero values arise from cancellation during
 accumulation). The output arrays are exactly what the result dict needs, so the
 conversion costs one iteration plus one sort.
 """
-function VecDict_from_dict(::Type{K}, d::Dict{K, Number}; dropzeros = false) where {K}
+function VecDict_from_dict(::Type{K}, d::Dict{K, V}; dropzeros = false) where {K, V}
     n = length(d)
-    n == 0 && return VecDict{K}()
+    n == 0 && return VecDict{K, V}()
     # Collect the keys, hash them once with `map`, then sort a permutation of the
     # hash vector and gather. `sort!(ks, by = hash)` is cleaner but evaluates
     # `hash` — which for `BasicSymbolic` keys is the whole cached-hash dispatch
@@ -641,7 +665,7 @@ function VecDict_from_dict(::Type{K}, d::Dict{K, Number}; dropzeros = false) whe
     keyhashes = keyhashes_unsorted[perm]
     ks = ks_unsorted[perm]
     vs = map(last, pairs)[perm]
-    result = VecDict{K}(keyhashes, ks, vs)
+    result = VecDict{K, V}(keyhashes, ks, vs)
     dropzeros && _vecdict_filter!((k, v) -> !_iszero(v), result)
     return result
 end

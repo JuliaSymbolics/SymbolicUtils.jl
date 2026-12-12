@@ -107,7 +107,7 @@ function parse_dict(::Type{T}, dict::AbstractDict) where {T}
         push!(vs, v)
     end
     isempty(ks) && return ACDict{T}()
-    return VecDict{BasicSymbolic{T}}(ks, vs)::ACDict{T}
+    return VecDict{BasicSymbolic{T}, Number}(ks, vs)::ACDict{T}
 end
 
 """

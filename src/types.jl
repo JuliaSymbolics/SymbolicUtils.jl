@@ -248,7 +248,7 @@ Core ADT for symbolic expressions.
     end
     struct AddMul
         const coeff::Any
-        const dict::VecDict{BasicSymbolicImpl.Type{T}}
+        const dict::VecDict{BasicSymbolicImpl.Type{T}, Number}
         const variant::AddMulVariant.T
         const metadata::MetadataT
         const shape::ShapeT
@@ -347,7 +347,7 @@ binary-search lookup. Note that unlike the former `Dict` storage, per-key mutati
 is `O(n)` — build instances bulk-sorted or via the merge helpers in
 `src/vecdict.jl` rather than entry-by-entry insertion.
 """
-const ACDict{T} = VecDict{BasicSymbolic{T}}
+const ACDict{T} = VecDict{BasicSymbolic{T}, Number}
 
 # Add `val` to the value stored at `key` in `h`, inserting `val` if `key` is absent.
 function _accumulate!(h::AbstractDict, key, val)

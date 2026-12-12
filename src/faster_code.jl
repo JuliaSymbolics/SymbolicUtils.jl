@@ -1873,23 +1873,147 @@ function emit_constant_writes!(
     return nothing
 end
 
-function (cs::CodegenState)(ex::SetArray)
-    arr = cs(ex.arr)::Symbol
-    lhss = []
-    rhss = Symbol[]
-    for (i, elem) in enumerate(ex.elems)
-        if elem isa AtIndex
-            push!(lhss, cs(elem.i))
-            push!(rhss, cs(elem.elem))
+# Amortize a non-inlined call and two literal tables over at least eight stores.
+const SETARRAY_MIN_RUN = 8
+
+# The numbers that `SetArray` writes from tables: `unwrap` is known to leave them alone, and
+# storing one of them from a table is the same as storing it from a literal.
+const SetArrayMachineInt = Union{
+    Int8, Int16, Int32, Int64, Int128, UInt8, UInt16, UInt32, UInt64, UInt128,
+}
+const SetArrayMachineFloat = Union{Float16, Float32, Float64}
+const SetArrayLiteral = Union{
+    Bool, SetArrayMachineInt, SetArrayMachineFloat, BigInt, BigFloat,
+    Rational{<:Union{SetArrayMachineInt, BigInt}},
+    Complex{<:Union{SetArrayMachineInt, SetArrayMachineFloat}},
+}
+const SetArrayIndex = Union{SetArrayMachineInt, CartesianIndex}
+
+"""
+    setarray_constant_run!(arr, indices, values, Val(inbounds))
+
+Do `arr[indices[k]] = values[k]` for every `k`, in order. The stores of a run of constants
+in a `SetArray` are one call of this instead of one statement each.
+"""
+@noinline function setarray_constant_run!(arr, indices, values::AbstractVector, ::Val{inbounds}) where {inbounds}
+    for (idx, value) in zip(indices, values)
+        if inbounds
+            @inbounds arr[idx] = value
         else
-            push!(lhss, i)
-            push!(rhss, cs(elem))
+            arr[idx] = value
+        end
+    end
+    return nothing
+end
+
+"""
+    setarray_constant_fill!(arr, indices, value, Val(inbounds))
+
+Do `arr[idx] = value` for every `idx` of `indices`, in order.
+"""
+@noinline function setarray_constant_fill!(arr, indices, value, ::Val{inbounds}) where {inbounds}
+    for idx in indices
+        if inbounds
+            @inbounds arr[idx] = value
+        else
+            arr[idx] = value
+        end
+    end
+    return nothing
+end
+
+# The literal that `x`, an index or a value of a `SetArray`, stands for, or `nothing`.
+setarray_literal(::Type{T}, x) where {T} = x isa Union{SetArrayLiteral, SetArrayIndex} ? x : nothing
+function setarray_literal(::Type{T}, x::BasicSymbolic{T}) where {T}
+    value = unwrap_const(x)
+    return value isa SetArrayLiteral ? value : nothing
+end
+
+function (cs::CodegenState{T})(ex::SetArray) where {T}
+    arr = cs(ex.arr)::Symbol
+    # Not `collect`: the elements only have to be iterable.
+    entries = Any[]
+    for entry in enumerate(ex.elems)
+        push!(entries, entry)
+    end
+    n = length(entries)
+    # The literal index and value of every store that has both.
+    indices = Vector{Any}(nothing, n)
+    values = Vector{Any}(nothing, n)
+    # A hook on the left-hand sides has to be given every store.
+    if get(cs.rewrites, LHS_HOOK_KEY, nothing) === nothing
+        for (k, (i, elem)) in enumerate(entries)
+            index = elem isa AtIndex ? setarray_literal(T, elem.i) : i
+            value = setarray_literal(T, elem isa AtIndex ? elem.elem : elem)
+            if index isa SetArrayIndex && value isa SetArrayLiteral
+                indices[k], values[k] = index, value
+            end
+        end
+    end
+    # A run: consecutive stores of literals, with values of one type and indices of one type,
+    # so that the tables are concrete. `run_stop[k]` is the last store of the run that
+    # starts at `k`, and `in_run` marks all of its stores.
+    run_stop = zeros(Int, n)
+    in_run = falses(n)
+    k = 1
+    while k <= n
+        stop = k
+        if values[k] !== nothing
+            while stop < n && values[stop + 1] !== nothing &&
+                    typeof(values[stop + 1]) === typeof(values[k]) &&
+                    typeof(indices[stop + 1]) === typeof(indices[k])
+                stop += 1
+            end
+        end
+        if stop - k + 1 >= SETARRAY_MIN_RUN
+            run_stop[k] = stop
+            in_run[k:stop] .= true
+        end
+        k = stop + 1
+    end
+
+    # Every index and value is lowered in order, before the first store. What a store of a
+    # run would lower to is not used, but the names of everything else have to be what they
+    # would be without the runs, and a symbolic constant has to end up in the `IRStructure`:
+    # a literal that would only be bound to a name of its own takes the name, and a
+    # symbolic constant is lowered.
+    skip(x) = x isa BasicSymbolic{T} ? cs(x) : get_misc_identifier(cs)
+    lhss = Vector{Any}(undef, n)
+    rhss = Vector{Symbol}(undef, n)
+    for (k, (i, elem)) in enumerate(entries)
+        if in_run[k]
+            elem isa AtIndex && skip(elem.i)
+            skip(elem isa AtIndex ? elem.elem : elem)
+        elseif elem isa AtIndex
+            lhss[k] = cs(elem.i)
+            rhss[k] = cs(elem.elem)
+        else
+            lhss[k] = i
+            rhss[k] = cs(elem)
         end
     end
 
     scs, bm = enter_scope(cs)
-    for (lhs, rhs) in zip(lhss, rhss)
-        declare!(scs, Expr(:ref, arr, lhs), rhs)
+    k = 1
+    while k <= n
+        if in_run[k]
+            stop = run_stop[k]
+            idxs = typeof(indices[k])[indices[j] for j in k:stop]
+            if idxs isa Vector{Int} && idxs[1] < idxs[end] && all(j -> idxs[j] == idxs[1] + j - 1, eachindex(idxs))
+                idxs = idxs[1]:idxs[end]
+            end
+            if all(j -> values[j] === values[k], k:stop)
+                call = Expr(:call, setarray_constant_fill!, arr, idxs, values[k], Val(ex.inbounds))
+            else
+                vals = typeof(values[k])[values[j] for j in k:stop]
+                call = Expr(:call, setarray_constant_run!, arr, idxs, vals, Val(ex.inbounds))
+            end
+            declare!(scs, :_, call)
+            k = stop + 1
+        else
+            declare!(scs, Expr(:ref, arr, lhss[k]), rhss[k])
+            k += 1
+        end
     end
     declare!(scs, get_misc_identifier(cs), ex.return_arr ? arr : nothing)
     body = exit_scope!(scs, bm)

@@ -184,6 +184,211 @@ end
     @test t < 30
 end
 
+@testset "where condition backtracks over AC matches (#776)" begin
+    r = @rule (~x)^(~m) * (~y)^(~n) => (~m, ~n) where {(~m)^(~n) == 8}
+    @test r(a^2 * b^3) == (2, 3)
+    @test r(b^2 * a^3) == (2, 3)
+    @test r(a^3 * b^2) == (2, 3)
+    @test r(a^3 * b^3) === nothing
+
+    r3 = @rule (~x) * (~y) * (~z) => (~x, ~y, ~z) where {(~x === c && ~z === a)}
+    @eqtest r3(a * b * c) == (c, b, a)
+
+    rsin = @rule sin((~x)^(~m) * (~y)^(~n)) => (~m, ~n) where {(~m)^(~n) == 8}
+    @test rsin(sin(a^3 * b^2)) == (2, 3)
+    @test rsin(sin(a^2 * b^3)) == (2, 3)
+
+    rsum = @rule sin((~x)^(~m) * (~y)^(~n)) + ~w => (~m, ~n) where {(~m)^(~n) == 8}
+    @test rsum(sin(a^3 * b^2) + c) == (2, 3)
+    @test rsum(sin(a^2 * b^3) + c) == (2, 3)
+
+    # the condition depends on a slot matched after the commutative subterm
+    rmod = @rule mod((~x)^(~m) * (~y)^(~n), ~k) => (~m, ~n) where {(~m)^(~n) == ~k}
+    @test rmod(mod(a^3 * b^2, 8)) == (2, 3)
+    @test rmod(mod(a^2 * b^3, 8)) == (2, 3)
+    @test rmod(mod(a^2 * b^3, 9)) == (3, 2)
+
+    for k in (2, 3, 4)
+        rk = @rule (~x)^(~m) + (~~rest) => ~m where {~m == k}
+        @test rk(a^2 + b^3 + c^4 + d) == k
+    end
+    for v in (a, b, c)
+        rv = @rule (~x) * (~~rest) => ~x where {~x === v}
+        @eqtest rv(a * b * c) == v
+    end
+end
+
+@testset "Inner segment retries preserve outer operand assignments" begin
+    @syms a b c d e f g h i j k l m n
+    left = sin(sin(a * b * c * d * e * f * g))
+    right = sin(sin(h * i * j * k * l * m * n))
+    for (expected_calls, target) in enumerate(reverse(arguments(left + right)))
+        calls = Ref(0)
+        accept(z) = (calls[] += 1; isequal(z, target))
+        rule = @rule sin(sin(~x * ~~rest)) + ~z => ~z where {accept(~z)}
+        @test isequal(rule(left + right), target)
+        @test calls[] == expected_calls
+    end
+end
+
+@testset "Inner fixed-arity retries preserve outer operand assignments" begin
+    @syms a b c d e f g h i j k l m n o
+    expr = a * b * c * d * e + f * g * h * i * j + k * l * m * n * o
+    for target in arguments(expr)
+        calls = Ref(0)
+        accept(z) = (calls[] += 1; isequal(z, target))
+        rule = @rule (~x1 * ~x2 * ~x3 * ~x4 * ~x5) + (~y1 * ~y2 * ~y3 * ~y4 * ~y5) + ~z =>
+            ~z where {accept(~z)}
+        @test isequal(rule(expr), target)
+        @test calls[] <= 6
+
+        calls[] = 0
+        wrapped = @rule sin((~x1 * ~x2 * ~x3 * ~x4 * ~x5) + (~y1 * ~y2 * ~y3 * ~y4 * ~y5) + ~z) =>
+            ~z where {accept(~z)}
+        @test isequal(wrapped(sin(expr)), target)
+        @test calls[] <= 6
+
+        calls[] = 0
+        segmented = @rule sin((~x1 * ~x2 * ~x3 * ~x4 * ~x5) + (~y1 * ~y2 * ~y3 * ~y4 * ~y5) + ~z + ~~rest) =>
+            ~z where {accept(~z)}
+        @test isequal(segmented(sin(expr)), target)
+    end
+end
+
+@testset "Expensive outer operand scans leave room for inner retries" begin
+    @syms a b c d e f g h i j k l m n o
+    input = sin(term(+, a * b * c, d * e * f * g * h * i, j * k * l * m * n * o; type = Real))
+    accept(x) = isequal(x, b)
+    rule = @rule sin((a * ~x * ~~rest) + ~z + ~w) => ~x where {accept(~x)}
+    @test rule(input) === b
+end
+
+@testset "Scan cutoff preserves explicit default-slot operands" begin
+    @syms F(..)::Real a b c d e f g h t
+    left = term(*, a, t; type = Real)
+    right = term(*, b, c, d, e, f, g, h; type = Real)
+    # A late product binding can leave no ticks to inspect the wrapped sum.
+    for (ordering, wrapper_first) in (((b, g, c, f, e, h, d), false), ((c, e, d, b, h, f, g), true))
+        ordered(xs) = isequal(Tuple(xs), (a, t)) || isequal(Tuple(xs), ordering)
+        function input(y)
+            operands = wrapper_first ? (F(y), left, right) : (left, F(y), right)
+            return sin(term(+, operands...; type = Real))
+        end
+        segmented = @rule sin(*(~~tail::ordered) + F(~x + ~!y) + ~~rest) =>
+            (~x, ~y) where {isequal(~y, 0)}
+        fixed = @rule sin(*(~~tail::ordered) + F(~x + ~!y) + ~z) =>
+            (~x, ~y) where {isequal(~y, 0)}
+        for rule in (segmented, fixed)
+            @test rule(input(a + 2)) === nothing
+            @test isequal(rule(input(a)), (a, 0))
+        end
+    end
+end
+
+@testset "Replay reaches an inner binding after an expensive first match" begin
+    @syms a b c d e f g h i j k l m
+    good = term(*, d, a, b, c, e, f, g; type = Real)
+    bad = term(*, h, i, j, k, l, m; type = Real)
+    rule = @rule sin((a * ~x * ~~tail) + ~~rest) => ~x where {isequal(~x, b)}
+    @test rule(sin(term(+, good, bad; type = Real))) === b
+end
+
+@testset "Expensive rejected outer assignment leaves work for the next one" begin
+    @syms F(..)::Real a b c d e f g h i
+    slow = F(fill(term(*, b, c, d, e, a; type = Real), 7)...)
+    fast = F(fill(term(*, a, f, g, h, i; type = Real), 7)...)
+    patterns = [
+        Expr(:call, :*, :a, [:(~$(Symbol(:x, j, :_, k))) for k in 1:4]...)
+            for j in 1:7
+    ]
+    rule = @eval @rule sin($F($(patterns...)) + ~z) => ~z where {isequal(~z, $slow)}
+    @test isequal(rule(sin(term(+, slow, fast; type = Real))), slow)
+    @test isequal(rule(sin(term(+, fast, slow; type = Real))), slow)
+end
+
+@testset "Replay after a late rejected AC binding stays within its budget" begin
+    @syms a b c d e f g h i z
+    lhs_calls = Ref(0)
+    rhs_calls = Ref(0)
+    is_a(x) = (lhs_calls[] += 1; isequal(x, a))
+    reject(x) = (rhs_calls[] += 1; false)
+    input = sin(term(+, term(*, a, b, c, d, e, f, g, h, i; type = Real), z; type = Real))
+    # Both orders reach the rejected binding within one budget of operand orders.
+    for order in ((b, d, i, g, e, c, h, f), (b, d, f, h, e, i, g, c))
+        rule = @eval @rule sin(*(~x::$is_a, $(order...)) + ~other) => ~x where {$reject(~x)}
+        lhs_calls[] = rhs_calls[] = 0
+        @test Base.invokelatest(rule, input) === nothing
+        @test rhs_calls[] == 1
+        @test lhs_calls[] <= 2 * SymbolicUtils.COMM_BACKTRACK_BUDGET[] + 2
+    end
+end
+
+@testset "One unique AC binding" begin
+    calls = Ref(0)
+    accept(x) = (calls[] += 1; calls[] > 1)
+    rule = @rule sin(~x) + ~~rest => ~x where {accept(~x)}
+    @test rule(sin(a) + b) === nothing
+    @test calls[] == 1
+end
+
+@testset "AC replay preserves typed bindings" begin
+    input = sin(term(+, 1, 1.0, a; type = Real))
+    isnum(x) = x isa Number
+    calls = Tuple{DataType, DataType}[]
+    function accept(x, y)
+        push!(calls, (typeof(x), typeof(y)))
+        return x isa Float64 && y isa Int
+    end
+    rule = @rule sin((~x::isnum) + (~y::isnum) + ~~rest) => (~x, ~y) where {accept(~x, ~y)}
+    @test rule(input) === (1.0, 1)
+    @test calls == [(Int, Float64), (Float64, Int)]
+
+    empty!(calls)
+    segment = @rule sin(a + ~~rest) => Tuple(unwrap_const.(~~rest)) where {accept(unwrap_const.(~~rest)...)}
+    @test segment(sin(term(+, a, 1, 1.0; type = Real))) === (1.0, 1)
+    @test calls == [(Int, Float64), (Float64, Int)]
+
+    empty!(calls)
+    fixed = @rule sin(a + (~x::isnum) + (~y::isnum)) => (~x, ~y) where {accept(~x, ~y)}
+    @test fixed(sin(term(+, a, 1, 1.0; type = Real))) === (1.0, 1)
+    @test calls == [(Int, Float64), (Float64, Int)]
+end
+
+@testset "RHS candidate counter is scoped per Rule call" begin
+    inner = @rule sin(~x) => ~x
+    deltas = Int[]
+    function pred_rhs(x)
+        before = SymbolicUtils.RULE_RHS_CANDIDATES[][]
+        before_mode = SymbolicUtils.RULE_RETRY_MODE[][]
+        inner(sin(x))
+        push!(
+            deltas, SymbolicUtils.RULE_RHS_CANDIDATES[][] - before,
+            SymbolicUtils.RULE_RETRY_MODE[][] - before_mode
+        )
+        return true
+    end
+    r = @rule (~x::pred_rhs) * (~~rest) => ~x where {false}
+    @test r(a * b * c) === nothing
+    @test !isempty(deltas)
+    @test all(iszero, deltas)
+end
+
+@testset "Nested segment retries stay bounded" begin
+    @syms F(..)::Real G(..)::Real
+    n = 16
+    calls = Ref(0)
+    reject(x) = (calls[] += 1; false)
+    pats = [:($G(~~$(Symbol(:a, i)), ~~$(Symbol(:b, i)))) for i in 1:n]
+    ex = F(fill(G(a), n)..., a)
+    r = @eval @rule $F($(pats...), ~z::$reject) => 1
+    @test Base.invokelatest(r, ex) === nothing
+    @test calls[] <= 2n
+    calls[] = 0
+    rw = @eval @rule $F($(pats...), ~z) => 1 where {$reject(~z)}
+    @test Base.invokelatest(rw, ex) === nothing
+    @test calls[] <= SymbolicUtils.COMM_BACKTRACK_BUDGET[] + 1
+end
+
 @testset "Slot matcher with default value" begin
     r_sum = @rule (~x + ~!y)^2 => ~y
     @test r_sum((a + b)^2) in Set([a, b])
@@ -264,6 +469,10 @@ end
     @test r1defslot(1/a^2) === (a, -2) # uses opposite_sign_matcher
     @test r1defslot(a) === (a, 1)
 
+    conditional_default = @rule (~x)^(~!n) => (~x, ~n) where {~n == 1}
+    @test isequal(conditional_default(a), (a, 1))
+    @test conditional_default(a^2) === nothing
+
     r = @rule (~x + ~y)^(~m) => (~x, ~y, ~m) # rule to match (1/...)^(...)
     res = r((1/(a+b))^3)
     @test res === (a,b,-3) || res === (b, a, -3)
@@ -283,6 +492,13 @@ end
     r3 = @rule (~x + (~y)^(~m)) => ~m===2 ? (~) : ~x
     @test isa(r3(a + b^2), Base.ImmutableDict)
     @test r3(a + b^3)===a
+end
+
+@testset "Direct power binding stays explicit after RHS rejection" begin
+    rule = @rule (~x)^(~n) => (~x, ~n) where {~n < 0}
+    explicit = term(^, term(/, 1, a; type = Real), 2; type = Real)
+    @test rule(explicit) === nothing
+    @test rule(1 / a^2) === (a, -2)
 end
 
 @testset "special power matches" begin

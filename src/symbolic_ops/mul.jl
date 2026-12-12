@@ -238,7 +238,7 @@ function _mul_combine_small(::Type{T}, buf::ACDict{T}, muls, singles) where {T}
         if acc === nothing
             acc = copy(md)
         else
-            acc = merge_acvecdicts(acc, md)
+            acc = merge_vecdicts(acc, md)
         end
     end
     result = acc === nothing ? buf : acc::ACDict{T}
@@ -246,7 +246,7 @@ function _mul_combine_small(::Type{T}, buf::ACDict{T}, muls, singles) where {T}
     for (k, v) in singles
         _accumulate!(result, k, v, zref)
     end
-    zref[] > 0 && _acvecdict_filter!((k, v) -> !_iszero(v), result)
+    zref[] > 0 && _vecdict_filter!((k, v) -> !_iszero(v), result)
     return result
 end
 
@@ -288,7 +288,7 @@ mutable struct MulWorkerBuffer{T}
     num_dict::ACDict{T}
     den_dict::ACDict{T}
     # flat accumulation buffers for large inputs — see `AddWorkerBuffer`; captured
-    # by results through `ACVecDict_combine` and replaced when that happens
+    # by results through `VecDict_combine` and replaced when that happens
     nflatkeys::Vector{BasicSymbolic{T}}
     nflatvals::Vector{Number}
     nkeyhashes::Vector{UInt}
@@ -389,8 +389,8 @@ function (mwb::MulWorkerBuffer{T})(terms) where {T}
             end
             _mul_accumulate_flat!(T, nfk, nfv, num_coeff, den_coeff, dfk, dfv, term)
         end
-        num_dict = isempty(nfk) ? ACDict{T}() : ACVecDict_combine(nfk, nfv, mwb.nkeyhashes, mwb.nperm)::ACDict{T}
-        den_dict = isempty(dfk) ? ACDict{T}() : ACVecDict_combine(dfk, dfv, mwb.dkeyhashes, mwb.dperm)::ACDict{T}
+        num_dict = isempty(nfk) ? ACDict{T}() : VecDict_combine(nfk, nfv, mwb.nkeyhashes, mwb.nperm)::ACDict{T}
+        den_dict = isempty(dfk) ? ACDict{T}() : VecDict_combine(dfk, dfv, mwb.dkeyhashes, mwb.dperm)::ACDict{T}
         if !isempty(nfk)
             mwb.nflatkeys = BasicSymbolic{T}[]
             mwb.nflatvals = Number[]
@@ -519,8 +519,8 @@ function (mwb::MulWorkerBuffer{T})(terms) where {T}
             end
         end
     end
-    _acvecdict_filter!((k, v) -> !_iszero(v), num_dict)
-    _acvecdict_filter!((k, v) -> !_iszero(v), den_dict)
+    _vecdict_filter!((k, v) -> !_iszero(v), num_dict)
+    _vecdict_filter!((k, v) -> !_iszero(v), den_dict)
 
     ntrivialcoeff = _isone(num_coeff[])::Bool
     dtrivialcoeff = _isone(den_coeff[])::Bool

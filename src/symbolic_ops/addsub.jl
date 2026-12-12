@@ -47,7 +47,7 @@ end
 
 """
 Maximum number of input terms for which `add_worker`/`mul_worker` accumulate their
-result in a sorted `ACVecDict` directly (per-entry insertion is cheap for small
+result in a sorted `VecDict` directly (per-entry insertion is cheap for small
 dicts since vectors stay cache-local). Above this, accumulation uses a flat
 unsorted buffer with a positional index (a `Dict`), sorted once at the end —
 the SymJ.jl-style fallback. Within the small path, merging an existing sorted
@@ -59,7 +59,7 @@ const AC_MERGE_SMALL_INPUT_MAX = 3
 mutable struct AddWorkerBuffer{T}
     dict::ACDict{T}
     # flat accumulation buffers for large inputs. They are captured by the result
-    # dict (`ACVecDict_combine` permutes them in place), in which case they are
+    # dict (`VecDict_combine` permutes them in place), in which case they are
     # replaced — the same ownership-transfer protocol as the small-path `dict`.
     flatkeys::Vector{BasicSymbolic{T}}
     flatvals::Vector{Number}
@@ -239,10 +239,10 @@ function _add_small(::Type{T}, awb::AddWorkerBuffer{T}, terms, shape, nadds) whe
                                 # first of several ADDs: merge with the empty buffer.
                                 # merging reads both inputs without mutating them,
                                 # so no defensive copy of `dict` is needed
-                                result = merge_acvecdicts(result, dict; dropzeros = true)
+                                result = merge_vecdicts(result, dict; dropzeros = true)
                                 result_owned = true
                             else
-                                result = merge_acvecdicts(result, dict; dropzeros = true)
+                                result = merge_vecdicts(result, dict; dropzeros = true)
                                 result_owned = true
                             end
                         end
@@ -274,7 +274,7 @@ function _add_small(::Type{T}, awb::AddWorkerBuffer{T}, terms, shape, nadds) whe
             newcoeff[] = newcoeff[] .+ term
         end
     end
-    zref[] > 0 && _acvecdict_filter!((k, v) -> !_iszero(v), result)
+    zref[] > 0 && _vecdict_filter!((k, v) -> !_iszero(v), result)
     var = _finish_add(T, result, newcoeff[], type, shape)
     if !result_owned
         @match var begin
@@ -286,7 +286,7 @@ function _add_small(::Type{T}, awb::AddWorkerBuffer{T}, terms, shape, nadds) whe
 end
 
 # Large input: flat-buffer accumulation without per-entry probing (entries may
-# repeat), sorted and deduplicated once at the end. `ACVecDict_combine` permutes
+# repeat), sorted and deduplicated once at the end. `VecDict_combine` permutes
 # the buffer vectors in place — the result dict captures them, so the buffers are
 # replaced when that happens (the same ownership-transfer protocol as `awb.dict`)
 # and their capacity is reused across calls otherwise.
@@ -351,7 +351,7 @@ function _add_large(::Type{T}, awb::AddWorkerBuffer{T}, terms, shape) where {T}
     if isempty(flatkeys)
         result = ACDict{T}()
     else
-        result = ACVecDict_combine(flatkeys, flatvals, awb.keyhashes, awb.perm; dropzeros = true)::ACDict{T}
+        result = VecDict_combine(flatkeys, flatvals, awb.keyhashes, awb.perm; dropzeros = true)::ACDict{T}
         # the result captured the buffer vectors (and the hash scratch): replace
         # them so later calls start fresh
         awb.flatkeys = BasicSymbolic{T}[]

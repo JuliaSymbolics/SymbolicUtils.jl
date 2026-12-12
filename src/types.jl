@@ -248,7 +248,7 @@ Core ADT for symbolic expressions.
     end
     struct AddMul
         const coeff::Any
-        const dict::ACVecDict{BasicSymbolicImpl.Type{T}}
+        const dict::VecDict{BasicSymbolicImpl.Type{T}}
         const variant::AddMulVariant.T
         const metadata::MetadataT
         const shape::ShapeT
@@ -342,12 +342,12 @@ The type of the dictionary stored in [`BSImpl.AddMul`](@ref). Passing this to th
 [`SymbolicUtils.Add`](@ref) or [`SymbolicUtils.Mul`](@ref) constructors will avoid
 allocating a new dictionary.
 
-This is an [`ACVecDict`](@ref): a flat sorted-vector associative structure with
+This is a [`VecDict`](@ref): a flat sorted-vector associative structure with
 binary-search lookup. Note that unlike the former `Dict` storage, per-key mutation
 is `O(n)` — build instances bulk-sorted or via the merge helpers in
-`src/acvecdict.jl` rather than entry-by-entry insertion.
+`src/vecdict.jl` rather than entry-by-entry insertion.
 """
-const ACDict{T} = ACVecDict{BasicSymbolic{T}}
+const ACDict{T} = VecDict{BasicSymbolic{T}}
 
 # Add `val` to the value stored at `key` in `h`, inserting `val` if `key` is absent.
 function _accumulate!(h::AbstractDict, key, val)
@@ -378,7 +378,7 @@ end
 # Copy `src` into `dst` without rehashing: since both are sorted by key hash this is
 # a contiguous copy of the three parallel arrays. `dst` must be empty.
 function _dict_copy_into!(dst::ACDict{T}, src::ACDict{T}) where {T}
-    return _acvecdict_copy_into!(dst, src)
+    return _vecdict_copy_into!(dst, src)
 end
 # `zref` counts entries whose value became zero — either produced by a
 # cancelling `+` on a hit, or copied in verbatim from a non-canonical dict.

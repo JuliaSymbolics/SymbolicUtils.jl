@@ -32,7 +32,7 @@ $(TYPEDFIELDS)
 
 # Details
 
-Sort order is `hash(k)` ascending, ties disambiguated by [`_vecdict_isequal`](@ref).
+Sort order is `hash(k)` ascending, ties disambiguated by `_vecdict_isequal`.
 Lookups are `O(log n)`, merging two sorted dicts is linear-time, and per-key
 insertion/deletion is `O(n)` from vector shifting — bulk construction and sorted
 merges are the intended fast paths.

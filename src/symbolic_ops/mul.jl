@@ -227,12 +227,9 @@ function _mul_classify!(::Type{T}, muls::Vector{ACDict{T}}, singles::Vector{Tupl
     return nothing
 end
 
-# Combine the classified contributions of one side (numerator or denominator) of a
-# small-input `mul_worker` into a result dict: the sorted MUL-child dicts are merged
-# pairwise (linear time, no rehashing) and the single entries inserted afterwards.
-# `buf` is the task-local buffer dict; it is used as the result exactly when no
-# merge operands exist (so the caller's ownership protocol applies), since merges
-# produce fresh objects.
+# Merge the classified `muls` operands and insert `singles` into one result dict.
+# `buf` is used as the result only when `muls` is empty, since merges produce
+# fresh objects — the caller's ownership-transfer protocol depends on this.
 function _mul_combine_small(::Type{T}, buf::ACDict{T}, muls::Vector{ACDict{T}}, singles::Vector{Tuple{BasicSymbolic{T}, Number}}) where {T}
     acc = nothing
     for md in muls

@@ -46,13 +46,8 @@ end
 end
 
 """
-Maximum number of input terms for which `add_worker`/`mul_worker` accumulate their
-result in a sorted `VecDict` directly (per-entry insertion is cheap for small
-dicts since vectors stay cache-local). Above this, accumulation uses a flat
-unsorted buffer with a positional index (a `Dict`), sorted once at the end —
-the SymJ.jl-style fallback. Within the small path, merging an existing sorted
-`AddMul` dict is a linear-time merge-sort-style paired iteration instead of
-per-entry insertion.
+Maximum number of input terms for which `add_worker`/`mul_worker` use the
+small-input accumulation strategy.
 """
 const AC_MERGE_SMALL_INPUT_MAX = 3
 

@@ -569,18 +569,43 @@ function __allocator_is_returns_expr(::Type{T}, @nospecialize(ex)) where {T}
     return false
 end
 
-@noinline function batched_setindex!(buffer::AbstractArray{T, D}, values::NTuple{N, T}, idxs::NTuple{N, CartesianIndex{D}}) where {T, D, N}
+"""
+    batched_setindex!(buffer, idxs, values...)
+
+Write `values[i]` to index `idxs[i]` of `buffer`, in order.
+
+The values are separate arguments instead of a tuple. A tuple of them is built in memory
+by the caller and read back here, while some of the arguments are passed in registers.
+"""
+@noinline function batched_setindex!(buffer::AbstractArray{T, D}, idxs::NTuple{N, CartesianIndex{D}}, values::Vararg{T, N}) where {T, D, N}
     @inbounds for i in 1:N
         buffer[idxs[i]] = values[i]
     end
+    return nothing
 end
-@noinline function batched_setindex!(buffer::AbstractArray{T, D}, value::T, idxs::AbstractArray{CartesianIndex{D}}) where {T, D}
+
+"""
+    fill_value_at!(buffer, value, idxs)
+
+Write `value` to the indices `idxs` of `buffer`.
+
+This is not a method of `batched_setindex!`: for a buffer of `Any`, a call with one index
+and a value that is an array of indices would be ambiguous.
+"""
+@noinline function fill_value_at!(buffer::AbstractArray{T, D}, value::T, idxs::AbstractArray{CartesianIndex{D}}) where {T, D}
     @inbounds for idx in idxs
         buffer[idx] = value
     end
+    return nothing
 end
 
-BATCHED_SETINDEX_BATCH_SIZE::Int = 64
+"""
+Number of values written by one call of `batched_setindex!`.
+
+Compile time is flat between 16 and 64, and the larger the batch, the slower the generated
+code runs.
+"""
+BATCHED_SETINDEX_BATCH_SIZE::Int = 16
 
 """
 Key in `CodegenState.rewrites` that enables fused broadcast codegen when set to `true`
@@ -993,8 +1018,13 @@ function codegen_function!(::Type{ArrayMaker{T}}, cs::CodegenState{T}, expr::Bas
     one_expr = Expr(:call, one, eltype_expr)
     negone_expr = Expr(:call, :(-), one_expr)
 
-    function materialize_scalar_writes()
-        scalar_regions = collect(keys(scalar_idxs))
+    # With `EAGER_SCALAR_WRITES_KEY`: the regions whose value is in a variable and not
+    # written yet, and whether a call of `batched_setindex!` was inlined already.
+    eager = eager_scalar_writes(cs)
+    pending_regions = ShapeVecT[]
+    inlined_call = false
+
+    function materialize_scalar_writes(scalar_regions = collect(keys(scalar_idxs)))
         idxs = CartesianIndex{D}[CartesianIndex{D}(Tuple(map(first, region))) for region in scalar_regions]
         # The regions are distinct, so the order of the writes is free: write in the
         # order of the memory of an `Array`.
@@ -1018,7 +1048,21 @@ function codegen_function!(::Type{ArrayMaker{T}}, cs::CodegenState{T}, expr::Bas
                 push!(isconst, tables && _val isa Number)
             end
         end
-        return emit_scalar_writes!(cs, output_buffer, idxs, values, isconst, eltype_expr)
+        inlined_call |= emit_scalar_writes!(
+            cs, output_buffer, idxs, values, isconst, eltype_expr; inline_last = !inlined_call
+        )
+        return nothing
+    end
+
+    # Write the regions whose value is in a variable, so that those variables are not
+    # needed any longer. A region that was given another value since is skipped: the
+    # later one is what `scalar_idxs` holds.
+    function materialize_pending_writes()
+        ready = unique!(filter!(region -> get(scalar_idxs, region, nothing) isa Symbol, pending_regions))
+        isempty(ready) || materialize_scalar_writes(copy(ready))
+        foreach(region -> delete!(scalar_idxs, region), ready)
+        empty!(pending_regions)
+        return nothing
     end
 
     # The value of the element of a single-element region at `idx` in the IR: the number
@@ -1078,7 +1122,13 @@ function codegen_function!(::Type{ArrayMaker{T}}, cs::CodegenState{T}, expr::Bas
                     false
                 end
             end
-            deferred && continue
+            if deferred
+                if eager && scalar_idxs[region] isa Symbol
+                    push!(pending_regions, region)
+                    length(pending_regions) >= BATCHED_SETINDEX_BATCH_SIZE && materialize_pending_writes()
+                end
+                continue
+            end
         end
 
         # We are writing to a block. First, materialize all scalar writes that happened until now.
@@ -1088,6 +1138,7 @@ function codegen_function!(::Type{ArrayMaker{T}}, cs::CodegenState{T}, expr::Bas
             materialize_scalar_writes()
         end
         empty!(scalar_idxs)
+        empty!(pending_regions)
         # Materialize the view into the output buffer that we will write to.
         view_expr = Expr(:call, view, output_buffer)
         @union_split_smallvec region append!(view_expr.args, region)
@@ -1750,6 +1801,29 @@ function scalar_write_tables(cs::CodegenState)
 end
 
 """
+Key in `CodegenState.rewrites` that makes the single-element regions of an `ArrayMaker` be
+written as soon as there are enough of them for a call of `batched_setindex!`, instead of
+after all of them were evaluated (default `false`).
+
+Evaluating everything first keeps every value alive until the end of the function. With
+thousands of values, each of them needs a place on the stack, which takes the compiler time
+that grows faster than their number, and makes the generated code store and reload them.
+Writing them as they come avoids both. It changes what the generated function does in
+these ways, which is why it has to be asked for:
+
+- **The output must not alias anything the values are computed from.** An element
+  evaluated after a write would read what was written.
+- A value that a later region replaces may have been written already. It is then
+  converted to the element type and written, where it would otherwise have been dropped.
+- As without this option, distinct indices of the output must refer to distinct storage
+  locations. If indices share storage, as in a view with a repeated index, which value is
+  left there is unspecified, and differs from what it is without this option.
+"""
+const EAGER_SCALAR_WRITES_KEY = :eager_scalar_writes
+
+eager_scalar_writes(cs::CodegenState) = get(cs.rewrites, EAGER_SCALAR_WRITES_KEY, false)::Bool
+
+"""
 Fewest numeric constants among the scalar writes of `emit_scalar_writes!` for them to be
 written from tables.
 """
@@ -1789,7 +1863,7 @@ distinct objects.
 end
 
 """
-    emit_scalar_writes!(cs, dest, idxs, values, isconst, eltype_expr)
+    emit_scalar_writes!(cs, dest, idxs, values, isconst, eltype_expr; inline_last = true)
 
 Generate the code that writes `values[k]`, converted to the element type of the array
 `dest`, to index `idxs[k]` of it, for every `k`. `eltype_expr` is the name of a variable
@@ -1813,24 +1887,39 @@ and distinct mutable numbers such as `BigFloat`s stay apart.
 
 Any other value is the code of an expression that was already generated. Those are
 written in the order given, `BATCHED_SETINDEX_BATCH_SIZE` at a time.
+
+`inline_last` is whether the last call of `batched_setindex!` is inlined. One such call
+per function is needed, see the comment where it is done. A caller that writes the scalars
+of one function in several steps asks for it once. Returns whether a call was inlined.
 """
 function emit_scalar_writes!(
         cs::CodegenState, dest::Symbol, idxs::Vector{CartesianIndex{D}}, values::Vector{Any},
-        isconst::AbstractVector{Bool}, eltype_expr::Symbol
+        isconst::AbstractVector{Bool}, eltype_expr::Symbol; inline_last::Bool = true
     ) where {D}
+    inlined = false
     numbers = count(k -> isconst[k] && !(values[k] isa Expr), eachindex(values)) >= SCALAR_WRITE_TABLES_MIN
     tabled = Bool[isconst[k] && (numbers || values[k] isa Expr) for k in eachindex(values)]
     any(tabled) && emit_constant_writes!(cs, dest, idxs[tabled], values[tabled], eltype_expr)
-    for ks in Iterators.partition(findall(!, tabled), BATCHED_SETINDEX_BATCH_SIZE)
-        vals_expr = Expr(:tuple)
+    batches = collect(Iterators.partition(findall(!, tabled), BATCHED_SETINDEX_BATCH_SIZE))
+    for (b, ks) in enumerate(batches)
         idxs_expr = Expr(:tuple)
+        call = Expr(:call, batched_setindex!, dest, idxs_expr)
         for k in ks
-            push!(vals_expr.args, Expr(:call, convert, eltype_expr, values[k]))
             push!(idxs_expr.args, idxs[k])
+            push!(call.args, Expr(:call, convert, eltype_expr, values[k]))
         end
-        declare!(cs, :_, Expr(:call, batched_setindex!, dest, vals_expr, idxs_expr))
+        if inline_last && b == length(batches)
+            inlined = true
+            # The last call is inlined on purpose. If every statement of a function is
+            # free of effects other than calls that write to an argument, as it is for
+            # one that only computes the values, Julia runs its escape analysis on the
+            # function, which takes time quadratic in the number of values read from one
+            # array (JuliaLang/julia#65304). An inlined store is an effect.
+            call = Expr(:macrocall, GlobalRef(Base, Symbol("@inline")), LineNumberNode(0), call)
+        end
+        declare!(cs, :_, call)
     end
-    return nothing
+    return inlined
 end
 
 # The writes of the constants `values` to `idxs`, see `emit_scalar_writes!`.
@@ -1853,7 +1942,7 @@ function emit_constant_writes!(
         vidxs = by_value[val]
         if val isa Expr
             # Directly interpolating an array into an expression avoids the allocation.
-            declare!(cs, :_, Expr(:call, batched_setindex!, dest, val, vidxs))
+            declare!(cs, :_, Expr(:call, fill_value_at!, dest, val, vidxs))
         elseif length(vidxs) >= SCALAR_WRITE_REPEAT_MIN
             declare!(cs, :_, Expr(:call, fill_constant_at!, dest, val, vidxs))
         else

@@ -495,7 +495,7 @@ function (mwb::MulWorkerBuffer{T})(terms) where {T}
                 matchj = 0
                 jj = j
                 while jj <= length(dh) && dh[jj] == hni
-                    if nk[i] === dk[jj] || _ackey_isequal(nk[i], dk[jj])
+                    if nk[i] === dk[jj] || _vecdict_isequal(nk[i], dk[jj])
                         matchj = jj
                         break
                     end

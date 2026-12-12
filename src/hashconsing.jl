@@ -202,7 +202,7 @@ isequal_bsimpl(::BSImpl.Type, ::BSImpl.Type, ::Bool) = false
 
 # `VecDict` is included before the ADT; this overload installs structural
 # equality as the key comparison once `isequal_bsimpl` exists.
-@inline _ackey_isequal(a::BSImpl.Type{T}, b::BSImpl.Type{T}) where {T} = isequal_bsimpl(a, b, false)
+@inline _vecdict_isequal(a::BSImpl.Type{T}, b::BSImpl.Type{T}) where {T} = isequal_bsimpl(a, b, false)
 
 function isequal_argsvec(v1::ArgsT{T}, v2::ArgsT{T}, full::Bool) where {T}
     @union_split_smallvec v1 begin

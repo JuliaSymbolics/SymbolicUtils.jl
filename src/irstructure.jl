@@ -904,11 +904,20 @@ function substitute_ir!(sub::IRSubstituter{Fold, T}, idx::Int32) where {Fold, T}
             end
         end
         # Get the new symbolic expression
-        newsym = if Fold
-            can_fold &= !(op isa BasicSymbolic{T})
-            combine_fold(T, op, args, metadata(i_sym), can_fold)::BasicSymbolic{T}
-        else
-            maketerm(BasicSymbolic{T}, op, args, metadata(i_sym))::BasicSymbolic{T}
+        substituted = let ir = ir, cache = sub.cache
+            function __substituted(x)
+                x_i = ir[x]
+                return ir[get(cache, x_i, x_i)]
+            end
+        end
+        newsym = _substitute_product_root(substituted, rules, filterer, Val{Fold}(), i_sym)
+        if newsym === nothing
+            newsym = if Fold
+                can_fold &= !(op isa BasicSymbolic{T})
+                combine_fold(T, op, args, metadata(i_sym), can_fold)::BasicSymbolic{T}
+            else
+                maketerm(BasicSymbolic{T}, op, args, metadata(i_sym))::BasicSymbolic{T}
+            end
         end
 
         sub.cache[i] = populate_ir!(ir, newsym)

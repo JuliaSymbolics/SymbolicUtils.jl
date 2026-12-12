@@ -351,6 +351,51 @@ end
     @test _exact_val(s, :x => 3 // 10) == _exact_val(e, :x => 3 // 10)
 end
 
+@testset "a monomial gcd candidate must divide every term" begin
+    @syms x::Real y::Real
+    # MP's float gcd returns `x` here, which divides neither polynomial.
+    for e in (
+            (x^2 + 1.0e-10) / (x^2 + x + 1.0e-10),
+            (x^2 + 1.0e-9) / (x^2 - x + 1.0e-9),
+            (x^3 + 1.0e-10) / (x^3 + x + 1.0e-10),
+        )
+        @test isequal(simplify_fractions(e), e)
+        @test isequal(simplify(e), e)
+    end
+    t = term(^, x, -1; type = Real)
+    @test isequal(simplify_fractions((t * y + y) / (t + 1)), y)
+end
+
+@testset "a pre-gcd scaling underflow leaves the operands intact" begin
+    @syms x::Real y::Real
+    for e in (
+            (1.0e-200 + 1.0e200x) / x, x / (1.0e-200 + 1.0e200x),
+            (1.0e-200y + 1.0e200x) / (x * y), (1.0f30x + 1.0f-30) / x,
+            ((1.0e-200 + 1.0e200im) * x + 1.0e-200) / x,
+            (1.0e200x^2 + 1.0e200x + 1.0e-200) / (x + 1),
+        )
+        @test isequal(simplify_fractions(e), e)
+    end
+    s = simplify_fractions((1.0e200x^2 + 1.0e-200x) / x)
+    @test isequal(s, 1.0e-200 + 1.0e200x)
+end
+
+@testset "rescaling does not hand MP's gcd a partly zero operand" begin
+    @syms x::Real y::Real
+    for e in (
+            (1.999999999e-10x * y - 1.0e-20) /
+                (5.0e-11 + y + 1.0e-20x^2 + 1.0e-19x^3 * y),
+            (-x^2 - floatmax(Float64) * x * y) / (1.0 - x + 1.0e200x * y - x^2 * y),
+        )
+        @test isequal(simplify_fractions(e), e)
+    end
+    # A univariate operand with only tiny coefficients is still rescaled.
+    e = (1.0e-19x^2 + 2.0e-9x^3) / (1.0e-9x^4)
+    s = simplify_fractions(e)
+    @test !isequal(s, e)
+    @test _exact_val(s, :x => 3 // 10) == _exact_val(e, :x => 3 // 10)
+end
+
 @testset "exact gcd cancellation survives Int64 overflow (#1139)" begin
     @syms x::Real
     val(ex, d) = unwrap_const(substitute(ex, d))

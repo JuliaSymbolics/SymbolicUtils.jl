@@ -337,14 +337,6 @@ end
 Base.:(==)(d1::ACVecDict, d2::AbstractDict) = invoke(==, Tuple{AbstractDict, AbstractDict}, d1, d2)
 Base.:(==)(d1::AbstractDict, d2::ACVecDict) = invoke(==, Tuple{AbstractDict, AbstractDict}, d1, d2)
 
-function Base.hash(d::ACVecDict, h::UInt)
-    hv = Base.hasha_seed % UInt
-    for (k, v) in d
-        hv ⊻= hash(k, hash(v, zero(UInt)))
-    end
-    return hash(hv, h)
-end
-
 ###
 ### Merging
 ###

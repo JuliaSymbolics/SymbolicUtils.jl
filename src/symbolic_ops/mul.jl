@@ -326,6 +326,123 @@ end
 const SYMREAL_MULBUFFER = TaskLocalValue{MulWorkerBuffer{SymReal}}(MulWorkerBuffer{SymReal})
 const SAFEREAL_MULBUFFER = TaskLocalValue{MulWorkerBuffer{SafeReal}}(MulWorkerBuffer{SafeReal})
 
+# Large-input accumulation: collect `(key, exp)` pairs into the flat buffers and
+# combine them once at the end. The result dicts capture the buffer vectors (see
+# `VecDict_combine`), so the buffers are replaced when that happens. `@noinline`
+# keeps this cold path out of the caller's compiled body.
+function _mul_flat_terms(::Type{T}, mwb::MulWorkerBuffer{T}, terms, type::TypeT) where {T}
+    nfk = mwb.nflatkeys
+    nfv = mwb.nflatvals
+    dfk = mwb.dflatkeys
+    dfv = mwb.dflatvals
+    num_coeff = mwb.num_coeff
+    den_coeff = mwb.den_coeff
+    arrterms = BasicSymbolic{T}[]
+    type = type::TypeT
+    for term in terms
+        term = unwrap(term)
+        if _is_array_of_symbolics(term)
+            term = Const{T}(term)
+        end
+        type = promote_symtype(*, type, symtype(term))::TypeT
+        if is_array_shape(shape(term))
+            coeff, arrterm = _split_arrterm_scalar_coeff(T, term)
+            _mul_accumulate_flat!(T, nfk, nfv, num_coeff, den_coeff, dfk, dfv, coeff)
+            if iscall(arrterm) && operation(arrterm) === (*)
+                append!(arrterms, arguments(arrterm))
+            else
+                push!(arrterms, arrterm)
+            end
+        else
+            _mul_accumulate_flat!(T, nfk, nfv, num_coeff, den_coeff, dfk, dfv, term)
+        end
+    end
+    num_dict = isempty(nfk) ? ACDict{T}() : VecDict_combine(nfk, nfv, mwb.nkeyhashes, mwb.nperm)::ACDict{T}
+    den_dict = isempty(dfk) ? ACDict{T}() : VecDict_combine(dfk, dfv, mwb.dkeyhashes, mwb.dperm)::ACDict{T}
+    if !isempty(nfk)
+        mwb.nflatkeys = BasicSymbolic{T}[]
+        mwb.nflatvals = Number[]
+        mwb.nkeyhashes = UInt[]
+        mwb.nperm = Int[]
+    end
+    if !isempty(dfk)
+        mwb.dflatkeys = BasicSymbolic{T}[]
+        mwb.dflatvals = Number[]
+        mwb.dkeyhashes = UInt[]
+        mwb.dperm = Int[]
+    end
+    return num_dict, den_dict, type, arrterms
+end
+
+# Small-input accumulation. Insertion directly into the buffer dicts is cheapest
+# when no term contributes a whole dict (no MUL children with > 2 entries, no
+# divisions); otherwise classify into merge operands and single entries — sorted
+# merging is linear while per-entry insertion is quadratic in the number of entries.
+function _mul_small_terms(::Type{T}, mwb::MulWorkerBuffer{T}, terms, type::TypeT) where {T}
+    num_dict = mwb.num_dict
+    den_dict = mwb.den_dict
+    num_coeff = mwb.num_coeff
+    den_coeff = mwb.den_coeff
+    arrterms = BasicSymbolic{T}[]
+    needs_merge = false
+    for term in terms
+        term = unwrap(term)
+        if term isa BasicSymbolic{T}
+            if (MData.isa_variant(term, BSImpl.AddMul{T}) && term.variant === AddMulVariant.MUL && length(term.dict) > 2) ||
+               MData.isa_variant(term, BSImpl.Div{T})
+                needs_merge = true
+                break
+            end
+        end
+    end
+    if !needs_merge
+        for term in terms
+            term = unwrap(term)
+            if _is_array_of_symbolics(term)
+                term = Const{T}(term)
+            end
+            type = promote_symtype(*, type, symtype(term))::TypeT
+            if is_array_shape(shape(term))
+                coeff, arrterm = _split_arrterm_scalar_coeff(T, term)
+                _mul_worker!(T, num_coeff, den_coeff, num_dict, den_dict, coeff)
+                if iscall(arrterm) && operation(arrterm) === (*)
+                    append!(arrterms, arguments(arrterm))
+                else
+                    push!(arrterms, arrterm)
+                end
+                continue
+            end
+            _mul_worker!(T, num_coeff, den_coeff, num_dict, den_dict, term)
+        end
+    else
+        nummuls = ACDict{T}[]
+        denmuls = ACDict{T}[]
+        numsingles = Tuple{BasicSymbolic{T}, Number}[]
+        densingles = Tuple{BasicSymbolic{T}, Number}[]
+        for term in terms
+            term = unwrap(term)
+            if _is_array_of_symbolics(term)
+                term = Const{T}(term)
+            end
+            type = promote_symtype(*, type, symtype(term))::TypeT
+            if is_array_shape(shape(term))
+                coeff, arrterm = _split_arrterm_scalar_coeff(T, term)
+                _mul_classify!(T, nummuls, numsingles, denmuls, densingles, num_coeff, den_coeff, coeff)
+                if iscall(arrterm) && operation(arrterm) === (*)
+                    append!(arrterms, arguments(arrterm))
+                else
+                    push!(arrterms, arrterm)
+                end
+                continue
+            end
+            _mul_classify!(T, nummuls, numsingles, denmuls, densingles, num_coeff, den_coeff, term)
+        end
+        num_dict = _mul_combine_small(T, num_dict, nummuls, numsingles)
+        den_dict = _mul_combine_small(T, den_dict, denmuls, densingles)
+    end
+    return num_dict, den_dict, type, arrterms
+end
+
 function (mwb::MulWorkerBuffer{T})(terms) where {T}
     if terms isa ArgsT{T}
         @union_split_smallvec terms begin
@@ -364,108 +481,10 @@ function (mwb::MulWorkerBuffer{T})(terms) where {T}
 
     use_flat = length(terms) > AC_MERGE_SMALL_INPUT_MAX
     if use_flat
-        nfk = mwb.nflatkeys
-        nfv = mwb.nflatvals
-        dfk = mwb.dflatkeys
-        dfv = mwb.dflatvals
-        for term in terms
-            term = unwrap(term)
-            if _is_array_of_symbolics(term)
-                term = Const{T}(term)
-            end
-            sh = shape(term)
-            type = promote_symtype(*, type, symtype(term))
-            if is_array_shape(sh)
-                coeff, arrterm = _split_arrterm_scalar_coeff(T, term)
-                _mul_accumulate_flat!(T, nfk, nfv, num_coeff, den_coeff, dfk, dfv, coeff)
-                if iscall(arrterm) && operation(arrterm) === (*)
-                    append!(arrterms, arguments(arrterm))
-                else
-                    push!(arrterms, arrterm)
-                end
-                continue
-            end
-            _mul_accumulate_flat!(T, nfk, nfv, num_coeff, den_coeff, dfk, dfv, term)
-        end
-        num_dict = isempty(nfk) ? ACDict{T}() : VecDict_combine(nfk, nfv, mwb.nkeyhashes, mwb.nperm)::ACDict{T}
-        den_dict = isempty(dfk) ? ACDict{T}() : VecDict_combine(dfk, dfv, mwb.dkeyhashes, mwb.dperm)::ACDict{T}
-        if !isempty(nfk)
-            mwb.nflatkeys = BasicSymbolic{T}[]
-            mwb.nflatvals = Number[]
-            mwb.nkeyhashes = UInt[]
-            mwb.nperm = Int[]
-        end
-        if !isempty(dfk)
-            mwb.dflatkeys = BasicSymbolic{T}[]
-            mwb.dflatvals = Number[]
-            mwb.dkeyhashes = UInt[]
-            mwb.dperm = Int[]
-        end
+        num_dict, den_dict, type, arrterms = _mul_flat_terms(T, mwb, terms, type)
         flat_dicts = true
     else
-        # Small input. When no input can contribute a whole dict (no MUL children,
-        # no divisions), insertion directly into the buffer is cheapest. Otherwise
-        # classify contributions into merge operands and single entries: sorted
-        # merging is linear in the total size, while per-entry insertion into
-        # sorted vectors is quadratic in the number of entries.
-        needs_merge = false
-        for term in terms
-            term = unwrap(term)
-            if term isa BasicSymbolic{T}
-                if (MData.isa_variant(term, BSImpl.AddMul{T}) && term.variant === AddMulVariant.MUL && length(term.dict) > 2) ||
-                   MData.isa_variant(term, BSImpl.Div{T})
-                    needs_merge = true
-                    break
-                end
-            end
-        end
-        if !needs_merge
-            for term in terms
-                term = unwrap(term)
-                if _is_array_of_symbolics(term)
-                    term = Const{T}(term)
-                end
-                sh = shape(term)
-                type = promote_symtype(*, type, symtype(term))
-                if is_array_shape(sh)
-                    coeff, arrterm = _split_arrterm_scalar_coeff(T, term)
-                    _mul_worker!(T, num_coeff, den_coeff, num_dict, den_dict, coeff)
-                    if iscall(arrterm) && operation(arrterm) === (*)
-                        append!(arrterms, arguments(arrterm))
-                    else
-                        push!(arrterms, arrterm)
-                    end
-                    continue
-                end
-                _mul_worker!(T, num_coeff, den_coeff, num_dict, den_dict, term)
-            end
-        else
-            nummuls = ACDict{T}[]
-            denmuls = ACDict{T}[]
-            numsingles = Tuple{BasicSymbolic{T}, Number}[]
-            densingles = Tuple{BasicSymbolic{T}, Number}[]
-            for term in terms
-                term = unwrap(term)
-                if _is_array_of_symbolics(term)
-                    term = Const{T}(term)
-                end
-                sh = shape(term)
-                type = promote_symtype(*, type, symtype(term))
-                if is_array_shape(sh)
-                    coeff, arrterm = _split_arrterm_scalar_coeff(T, term)
-                    _mul_classify!(T, nummuls, numsingles, denmuls, densingles, num_coeff, den_coeff, coeff)
-                    if iscall(arrterm) && operation(arrterm) === (*)
-                        append!(arrterms, arguments(arrterm))
-                    else
-                        push!(arrterms, arrterm)
-                    end
-                    continue
-                end
-                _mul_classify!(T, nummuls, numsingles, denmuls, densingles, num_coeff, den_coeff, term)
-            end
-            num_dict = _mul_combine_small(T, num_dict, nummuls, numsingles)
-            den_dict = _mul_combine_small(T, den_dict, denmuls, densingles)
-        end
+        num_dict, den_dict, type, arrterms = _mul_small_terms(T, mwb, terms, type)
         flat_dicts = false
     end
     # Cancel common factors between numerator and denominator. Since both dicts are

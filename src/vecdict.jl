@@ -432,7 +432,7 @@ function merge_vecdicts(A::VecDict{K, V}, B::VecDict{K, V};
                 j = jend
                 continue
             end
-            bmatched = fill(false, jend - jstart)
+            bmatched = falses(jend - jstart)
             while i < iend
                 ka = ak[i]
                 matchj = 0
@@ -488,27 +488,6 @@ function merge_vecdicts(A::VecDict{K, V}, B::VecDict{K, V};
     resize!(keys, out)
     resize!(vals, out)
     return VecDict{K, V}(keyhashes, keys, vals)
-end
-
-# In-place permutation: `v` becomes `v[perm]` by rotating cycles; `perm` is
-# zeroed in the process.
-function _permute_inplace!(v::Vector, perm::Vector{Int})
-    @inbounds for i in eachindex(perm)
-        perm[i] == 0 && continue
-        tmp = v[i]
-        j = i
-        while true
-            src = perm[j]
-            perm[j] = 0
-            if src == i
-                v[j] = tmp
-                break
-            end
-            v[j] = v[src]
-            j = src
-        end
-    end
-    return v
 end
 
 """
@@ -578,7 +557,7 @@ function VecDict_combine(ks::Vector{K}, vs::Vector{V}, keyhashes_buf::Vector{UIn
                 vs[out] = v
             end
         else
-            consumed = fill(false, jend - i)
+            consumed = falses(jend - i)
             for ii in i:(jend - 1)
                 consumed[ii - i + 1] && continue
                 k = ks[ii]
@@ -606,36 +585,6 @@ function VecDict_combine(ks::Vector{K}, vs::Vector{V}, keyhashes_buf::Vector{UIn
     return VecDict{K, V}(keyhashes, ks, vs)
 end
 
-# Convenience wrapper allocating its own scratch (used outside the worker buffers).
-function VecDict_combine(ks::Vector{K}, vs::Vector{V}; combine = +, dropzeros = false) where {K, V}
-    n = length(ks)
-    return VecDict_combine(ks, vs, Vector{UInt}(undef, n), Vector{Int}(undef, n); combine, dropzeros)
-end
-
-
-"""
-    $(TYPEDSIGNATURES)
-
-Convert a `Dict` into a sorted [`VecDict`](@ref): collect entries, hash each key
-once, sort once. Keys are already unique so no dedup pass is needed; zero-valued
-entries (from cancellation) are dropped when `dropzeros` is true.
-"""
-function VecDict_from_dict(::Type{K}, d::Dict{K, V}; dropzeros = false) where {K, V}
-    n = length(d)
-    n == 0 && return VecDict{K, V}()
-    # `sort!(ks, by = hash)` is ~5x slower at 100k scale: it re-hashes per
-    # comparison through the cached-hash dispatch chain.
-    pairs = collect(d)
-    ks_unsorted = map(first, pairs)
-    keyhashes_unsorted = map(hash, ks_unsorted)
-    perm = sortperm(keyhashes_unsorted; alg = Base.DEFAULT_UNSTABLE)
-    keyhashes = keyhashes_unsorted[perm]
-    ks = ks_unsorted[perm]
-    vs = map(last, pairs)[perm]
-    result = VecDict{K, V}(keyhashes, ks, vs)
-    dropzeros && _vecdict_filter!((k, v) -> !_iszero(v), result)
-    return result
-end
 
 """
     $(TYPEDSIGNATURES)

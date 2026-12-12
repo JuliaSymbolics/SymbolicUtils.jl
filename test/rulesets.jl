@@ -1,8 +1,133 @@
 using Random: shuffle, seed!
+using TermInterface: maketerm
 using SymbolicUtils
-using SymbolicUtils: getdepth, Rewriters, Term, unwrap_const
+using SymbolicUtils: Const, getdepth, Rewriters, Sym, Term, term, unwrap_const
 
 include("utils.jl")
+
+@testset "Exact rational powers in simplification" begin
+    @syms x
+    literal_power = term(^, 2, 1 // 2)
+    @test isequal(simplify(literal_power), literal_power)
+    meta = Base.ImmutableDict{DataType, Any}(Int, 1)
+    rebuilt = maketerm(typeof(literal_power), ^, arguments(literal_power), meta)
+    @test isequal(rebuilt, literal_power)
+    @test iscall(rebuilt) && getmetadata(rebuilt, Int) == 1
+    @test unwrap_const(maketerm(typeof(literal_power), ^, (1 // 3, 2 // 1), nothing)) === 1 // 9
+    @test unwrap_const(maketerm(typeof(literal_power), ^, (3, 2 // 1), nothing)) === 9
+    @test unwrap_const(simplify(term(^, 2, 0.5))) === sqrt(2)
+    residual = simplify(((2x)^(1 // 2))^2 - 2x)
+    @test unwrap_const(substitute(residual, Dict(x => 1); fold = Val(true))) === 0
+end
+
+@testset "Rebuilding integral rational powers" begin
+    @syms x
+    for wrap in (identity, Const{SymReal})
+        large = unwrap_const(maketerm(typeof(x), ^, (wrap(3), wrap(40 // 1)), nothing))
+        @test large isa BigInt && large == big(3)^40
+        @test let ratio = unwrap_const(maketerm(typeof(x), ^, (wrap(3 // 2), wrap(40 // 1)), nothing))
+            ratio isa Rational{BigInt} && ratio == (big(3) // 2)^40
+        end
+        @test unwrap_const(maketerm(typeof(x), ^, (wrap(2), wrap(-1 // 1)), nothing)) === 1 // 2
+        @test_throws DomainError maketerm(typeof(x), ^, (wrap(-2), wrap(1 // 2)), nothing)
+    end
+    @test unwrap_const(substitute(term(^, x, -1 // 1), Dict(x => 2))) === 1 // 2
+    for (base, exponent) in ((π, -1 // 1), (0, -1 // 1), (0 + 0im, -1 // 1), (0 // 1, -1 // 1), (complex(-0.0, 0.0), 3 // 1))
+        expected = base^exponent
+        @test isequal(unwrap_const(substitute(term(^, x, exponent), Dict(x => base))), expected)
+        for wrap in (identity, Const{SymReal})
+            @test isequal(unwrap_const(maketerm(typeof(x), ^, (wrap(base), wrap(exponent)), nothing)), expected)
+        end
+    end
+    @test unwrap_const(substitute(term(^, x, -1 // 1), Dict(x => true))) === 1 // 1
+    @test unwrap_const(maketerm(typeof(x), ^, (Const{SymReal}(true), Const{SymReal}(-1 // 1)), nothing)) === 1 // 1
+end
+
+@testset "Symbolic variants of exact square roots" begin
+    for variant in (SafeReal, TreeReal)
+        expected = 2 * term(sqrt, 2; vartype = variant)
+        for exponent in (big(1) // 2, Int32(1) // Int32(2))
+            @test let result = simplify(term(^, 8, exponent; vartype = variant))
+                vartype(result) === variant && isequal(result, expected)
+            end
+        end
+        @test isequal(simplify(term(sqrt, 8; vartype = variant)), expected)
+    end
+end
+
+@testset "Rebuilding negative fractional powers of zero" begin
+    @syms x
+    for exponent in (-1 // 2, -2 // 3)
+        for wrap in (identity, Const{SymReal})
+            p = maketerm(typeof(x), ^, (wrap(0), wrap(exponent)), nothing)
+            @test isequal(unwrap_const.((p, p - p, p * 0)), (Inf, NaN, NaN))
+        end
+        p = substitute(term(^, x, exponent), Dict(x => 0))
+        @test isequal(unwrap_const.((p, p - p, p * 0)), (Inf, NaN, NaN))
+    end
+end
+
+@testset "Substituting zero into fractional reciprocals" begin
+    for variant in (SymReal, SafeReal)
+        x = Sym{variant}(:x; type = Real)
+        replacements = Dict(x => 0)
+        for base in (x, 2x), exponent in (-1 // 2, -2 // 3)
+            expr = base^exponent
+            p = substitute(expr, replacements)
+            @test unwrap_const(p) === 1 // 0
+            @test_throws DivideError unwrap_const(p * 0)
+            @test unwrap_const(substitute(expr, replacements; fold = Val(true))) === Inf
+        end
+    end
+end
+
+@testset "Fractional powers of large integer products" begin
+    for variant in (SymReal, SafeReal), value in (Int32(100_000), Int64(4_000_000_000))
+        x, y = Sym{variant}(:x; type = Real), Sym{variant}(:y; type = Real)
+        replacements = Dict(x => value, y => value)
+        for fold in (Val(false), Val(true))
+            root = unwrap_const(substitute((x * y)^(1 // 2), replacements; fold))
+            @test root ≈ Float64(value) rtol = 4eps(Float64)
+        end
+        root = unwrap_const(substitute((2x * y)^(1 // 2), replacements; fold = Val(true)))
+        @test root ≈ sqrt(2) * value rtol = 4eps(Float64)
+    end
+    @syms x
+    n = 4_000_000_000
+    for (scale, value) in ((-n, -n), (complex(n, n), n))
+        root = unwrap_const(substitute((scale * x)^(1 // 2), Dict(x => value); fold = Val(true)))
+        @test root ≈ sqrt(big(scale) * value) rtol = 4eps(Float64)
+    end
+end
+
+@testset "Scaled SafeReal square roots" begin
+    s = Sym{SafeReal}(:s; type = Real)
+    q = simplify((4 * s^2)^(1 // 2))
+    @test isequal(q, 2 * term(abs, s; vartype = SafeReal))
+    for value in (-3, 3)
+        @test unwrap_const(substitute(q, Dict(s => value); fold = Val(true))) == 6
+    end
+end
+
+@testset "Scaled powers of a single large integer factor" begin
+    for variant in (SymReal, SafeReal)
+        x = Sym{variant}(:x; type = Real)
+        square_root = (4x^2)^(1 // 2)
+        cube_root = (8x^2)^(1 // 3)
+        odd_root = (4x^3)^(1 // 2)
+        for n in (Int32(50_000), Int32(100_000)), value in (n, -n), prepare in (identity, simplify)
+            at(p) = unwrap_const(substitute(prepare(p), Dict(x => value); fold = Val(true)))
+            @test at(square_root) == 2abs(big(value))
+            @test at(cube_root) ≈ cbrt(8big(value)^2) rtol = 4eps(Float64)
+            value > 0 && @test at(odd_root) ≈ 2sqrt(big(value)^3) rtol = 4eps(Float64)
+        end
+        # an `abs` factor must not be wrapped again: `abs(abs(x))` cannot be simplified for `SafeReal`
+        nested = simplify((4 * term(abs, x; vartype = variant)^2)^(1 // 2))
+        @test unwrap_const(substitute(nested, Dict(x => -3); fold = Val(true))) == 6
+        u = Sym{variant}(:u; type = Number)
+        @test isequal((4u^2)^(1 // 2), term(^, 4, 1 // 2; vartype = variant) * u)
+    end
+end
 
 @testset "Chain, Postwalk and Fixpoint" begin
     @syms w z α::Real β::Real

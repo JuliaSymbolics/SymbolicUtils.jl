@@ -30,7 +30,7 @@ end
     @syms x y
     expr = x / y
     # When both are constants, should fold
-    result = substitute(expr, Dict(x => 10, y => 2); fold=Val(true))
+    result = substitute(expr, Dict(x => 10, y => 2); fold = Val(true))
     # Just test that substitute works with fold parameter
     @test result isa BasicSymbolic{SymReal}
     @test isequal(unwrap_const(result), 5)
@@ -39,7 +39,7 @@ end
 @testset "Substitute with 3 args can_fold" begin
     @syms x y z
     expr = clamp(x, y, z)
-    result = substitute(expr, Dict(x => 5, y => 1, z => 10); fold=Val(true))
+    result = substitute(expr, Dict(x => 5, y => 1, z => 10); fold = Val(true))
     # Just test that substitute works with fold parameter
     @test result isa BasicSymbolic{SymReal}
     @test isequal(unwrap_const(result), 5)
@@ -52,7 +52,7 @@ end
     # Register the function with SymbolicUtils
     expr = Term{SymbolicUtils.SymReal}(f, [w, x, y, z]; type = Real, shape = SymbolicUtils.ShapeVecT())
     # Substitute all variables with constants
-    result = substitute(expr, Dict(w => 1, x => 2, y => 3, z => 4); fold=Val(true))
+    result = substitute(expr, Dict(w => 1, x => 2, y => 3, z => 4); fold = Val(true))
     # Just test that substitute works with fold parameter
     @test result isa BasicSymbolic{SymReal}
     @test isequal(unwrap_const(result), 10)
@@ -139,8 +139,8 @@ end
 
         det_scal = SymbolicUtils.scalarize(det_expr)
 
-        vals = reshape(1:(N*N), N, N)
-        @test det(vals) ≈ unwrap_const(substitute(det_scal, Dict(M => vals); fold = Val(true))) atol = 1e-16
+        vals = reshape(1:(N * N), N, N)
+        @test det(vals) ≈ unwrap_const(substitute(det_scal, Dict(M => vals); fold = Val(true))) atol = 1.0e-16
     end
 end
 
@@ -192,7 +192,7 @@ end
     expr = x + y * z
     # Use a custom filterer that blocks certain operations
     custom_filter = !isequal(y * z)
-    result = substitute(expr, Dict(z => 1); filterer=custom_filter, fold=Val(true))
+    result = substitute(expr, Dict(z => 1); filterer = custom_filter, fold = Val(true))
     @test isequal(result, expr)
 end
 
@@ -210,7 +210,7 @@ end
 @testset "query with ArrayOp and term field" begin
     @syms x[1:3]
     expr = 2 .* x
-    result = query(ex -> iscall(ex) && operation(ex) === broadcast, expr; default=false)
+    result = query(ex -> iscall(ex) && operation(ex) === broadcast, expr; default = false)
     @test result == true
 end
 

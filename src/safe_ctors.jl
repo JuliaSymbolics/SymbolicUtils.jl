@@ -28,7 +28,7 @@ Alias for [`BSImpl.Term{T}`](@ref) except it also unwraps `args`.
 """
 @inline function Term{T}(@nospecialize(f), args; type = _promote_symtype(f, args), kw...) where {T}
     args = unwrap_args(args)
-    BSImpl.Term{T}(f, args; type, kw...)
+    return BSImpl.Term{T}(f, args; type, kw...)
 end
 
 """
@@ -64,7 +64,7 @@ preferred over the `BSImpl.AddMul{T}` constructor.
         end
     end
 
-    BSImpl.AddMul{T}(coeff, dict, AddMulVariant.ADD; kw...)
+    return BSImpl.AddMul{T}(coeff, dict, AddMulVariant.ADD; kw...)
 end
 
 function _has_array_key(dict)
@@ -107,7 +107,7 @@ preferred over the `BSImpl.AddMul{T}` constructor.
         push!(factors, Const{T}(coeff))
         for (k, v) in dict
             # `k ^ 1` is just `k`; avoid `^` so an array base isn't rejected.
-            push!(factors, _isone(v) ? k : k ^ v)
+            push!(factors, _isone(v) ? k : k^v)
         end
         return mul_worker(T, factors)::BasicSymbolic{T}
     end
@@ -116,7 +116,7 @@ preferred over the `BSImpl.AddMul{T}` constructor.
         if _isone(v)
             return k
         else
-            return (k ^ v)::BasicSymbolic{T}
+            return (k^v)::BasicSymbolic{T}
         end
     elseif length(dict) == 1 && _isone(-coeff)
         k, v = first(dict)
@@ -134,7 +134,7 @@ preferred over the `BSImpl.AddMul{T}` constructor.
         end
     end
 
-    BSImpl.AddMul{T}(coeff, dict, AddMulVariant.MUL; kw...)
+    return BSImpl.AddMul{T}(coeff, dict, AddMulVariant.MUL; kw...)
 end
 
 const Rat = Union{Rational, Integer}
@@ -146,7 +146,7 @@ Return a tuple containing a boolean indicating whether `x` has a rational/intege
 and the rational/integer factor (or `NaN` otherwise).
 """
 function ratcoeff(x)
-    if iscall(x) && operation(x) === (*)
+    return if iscall(x) && operation(x) === (*)
         ratcoeff(get_mul_coefficient(x))
     elseif safe_isinteger(x)
         (true, Int(x))
@@ -260,8 +260,10 @@ function Div{T}(n, d, simplified; type = promote_symtype(/, symtype(n), symtype(
         (BSImpl.AddMul(; coeff, dict, type, shape, variant), BSImpl.Const(; val)) && if variant == AddMulVariant.MUL end => begin
             return Mul{T}(safe_div(coeff, val), dict, ; type, shape)
         end
-        (BSImpl.AddMul(; coeff = c1, dict = d1, type = t1, shape = sh1, variant = v1),
-            BSImpl.AddMul(; coeff = c2, dict = d2, type = t2, shape = sh2, variant = v2)) &&
+        (
+            BSImpl.AddMul(; coeff = c1, dict = d1, type = t1, shape = sh1, variant = v1),
+            BSImpl.AddMul(; coeff = c2, dict = d2, type = t2, shape = sh2, variant = v2),
+        ) &&
             if v1 == AddMulVariant.MUL && v2 == AddMulVariant.MUL end => begin
 
             if c1 isa Rat && c2 isa Rat
@@ -278,7 +280,7 @@ function Div{T}(n, d, simplified; type = promote_symtype(/, symtype(n), symtype(
     _isone(d) && return Const{T}(n)
     _isone(-d) && return Const{T}(-n)
 
-    BSImpl.Div{T}(n, d, simplified; type, kw...)
+    return BSImpl.Div{T}(n, d, simplified; type, kw...)
 end
 
 """
@@ -323,7 +325,7 @@ struct IndexedAxes{T}
 end
 
 function IndexedAxes{T}() where {T}
-    IndexedAxes{T}(IdxToAxesT{T}(), OrderedSet{BasicSymbolic{T}}(), Vector{IndexedAxis{T}}[])
+    return IndexedAxes{T}(IdxToAxesT{T}(), OrderedSet{BasicSymbolic{T}}(), Vector{IndexedAxis{T}}[])
 end
 
 function Base.empty!(ix::IndexedAxes)
@@ -372,7 +374,7 @@ function _is_index_variable end
 
 for T in [SymReal, SafeReal, TreeReal]
     @eval function _is_index_variable(expr::BasicSymbolic{$T})
-        iscall(expr) && operation(expr) === getindex && first(arguments(expr)) === idxs_for_arrayop($T)
+        return iscall(expr) && operation(expr) === getindex && first(arguments(expr)) === idxs_for_arrayop($T)
     end
 end
 
@@ -416,8 +418,8 @@ function get_indexed_axes!(ix::IndexedAxes{T}, expr::BasicSymbolic{T}) where {T}
     for (dim, idx) in enumerate(idxs)
         # special case `i` and `i + offset` for performance
         @match idx begin
-            BSImpl.Const(;) => continue
-            BSImpl.Sym(;) => begin
+            BSImpl.Const() => continue
+            BSImpl.Sym() => begin
                 ix[idx] = IndexedAxis(sym, dim, 0)
                 continue
             end
@@ -432,10 +434,15 @@ function get_indexed_axes!(ix::IndexedAxes{T}, expr::BasicSymbolic{T}) where {T}
         empty!(vars)
         search_variables!(vars, idx; is_atomic = _is_index_variable)
         if length(vars) != 1
-            throw(ArgumentError(LazyString(
-                "Expected ", dim, "-th index of ", expr,
-                " to be a function of a single index variable.",
-                " Found expression ", idx, " involving variables ", vars, ".")))
+            throw(
+                ArgumentError(
+                    LazyString(
+                        "Expected ", dim, "-th index of ", expr,
+                        " to be a function of a single index variable.",
+                        " Found expression ", idx, " involving variables ", vars, "."
+                    )
+                )
+            )
         end
         idxsym = first(vars)
         _pad = idx - idxsym
@@ -455,13 +462,13 @@ Wraps [`get_indexed_axes!`](@ref).
 function get_indexed_axes(expr::BasicSymbolic{SymReal})
     buffer = INDEXED_AXES_BUFFER_SYMREAL[]
     empty!(buffer)
-    get_indexed_axes!(buffer, expr)
+    return get_indexed_axes!(buffer, expr)
 end
 
 function get_indexed_axes(expr::BasicSymbolic{SafeReal})
     buffer = INDEXED_AXES_BUFFER_SAFEREAL[]
     empty!(buffer)
-    get_indexed_axes!(buffer, expr)
+    return get_indexed_axes!(buffer, expr)
 end
 
 """
@@ -518,22 +525,32 @@ function arrayop_shape(output_idx::AbstractVector, expr::BasicSymbolic{T}, range
             if is_bound
                 iaxis.pad === nothing && continue
                 if !issubset(reference_axis .+ iaxis.pad, sh[iaxis.dim])
-                    throw(ArgumentError(LazyString(
-                        "Expected bound range ", reference_axis,
-                        " of ", idxsym, " with offset ", iaxis.pad,
-                        " to be within bounds of dimension ", iaxis.dim,
-                        " of variable ", iaxis.sym,
-                        " (", sh[iaxis.dim], ") where it is used.")))
+                    throw(
+                        ArgumentError(
+                            LazyString(
+                                "Expected bound range ", reference_axis,
+                                " of ", idxsym, " with offset ", iaxis.pad,
+                                " to be within bounds of dimension ", iaxis.dim,
+                                " of variable ", iaxis.sym,
+                                " (", sh[iaxis.dim], ") where it is used."
+                            )
+                        )
+                    )
                 end
             else
                 if !isequal(length(reference_axis), length(sh[iaxis.dim]))
-                    throw(ArgumentError(LazyString(
-                        "Expected all usages of index variable ", idxsym,
-                        " be in axes of equal range.",
-                        " Found usage in dimension ", iaxis.dim,
-                        " of variable ", iaxis.sym,
-                        " which has range ", sh[iaxis.dim],
-                        " different from inferred range ", reference_axis, ".")))
+                    throw(
+                        ArgumentError(
+                            LazyString(
+                                "Expected all usages of index variable ", idxsym,
+                                " be in axes of equal range.",
+                                " Found usage in dimension ", iaxis.dim,
+                                " of variable ", iaxis.sym,
+                                " which has range ", sh[iaxis.dim],
+                                " different from inferred range ", reference_axis, "."
+                            )
+                        )
+                    )
                 end
             end
         end
@@ -565,9 +582,11 @@ function arrayop_shape(output_idx::AbstractVector, expr::BasicSymbolic{T}, range
     return result
 end
 
-function promote_symtype(::Type{ArrayOp{T}}, _outidx::TypeT, expr::TypeT, _reduce::TypeT,
-                         _term::TypeT, _ranges::TypeT) where {T}
-    Array{expr}
+function promote_symtype(
+        ::Type{ArrayOp{T}}, _outidx::TypeT, expr::TypeT, _reduce::TypeT,
+        _term::TypeT, _ranges::TypeT
+    ) where {T}
+    return Array{expr}
 end
 
 """
@@ -609,9 +628,14 @@ function ArrayOp{T}(output_idx, expr, reduce, term, ranges; metadata = nothing, 
     term = unwrap_const(unwrap(term))
     sh = arrayop_shape(collect(unwrap(output_idx)), unwrap(expr), unwrap_const(ranges))
     if term !== nothing && shape(term) != sh
-        throw(ArgumentError(LazyString(
-            "Shape of `term` ", term, " provided to `ArrayOp` (",
-            shape(term), ") must be identical to inferred shape ", sh, ".")))
+        throw(
+            ArgumentError(
+                LazyString(
+                    "Shape of `term` ", term, " provided to `ArrayOp` (",
+                    shape(term), ") must be identical to inferred shape ", sh, "."
+                )
+            )
+        )
     end
     return BSImpl.ArrayOp{T}(output_idx, expr, reduce, term, ranges; type, shape = sh, metadata, unsafe)
 end
@@ -692,6 +716,7 @@ function check_logical_axes(regions, shape::ShapeVecT)
     for region in regions, (inds, ax) in zip(shape, region)
         ax isa AbstractVector{Bool} && !checkindex(Bool, inds, ax) && throw(BoundsError(CartesianIndices(Tuple(shape)), Tuple(region)))
     end
+    return
 end
 
 index_runs(ax::AbstractUnitRange{<:Integer}) = NTuple{2, UnitRange{Int}}[(UnitRange{Int}(ax), 1:length(ax))]
@@ -775,15 +800,20 @@ function symtype_from_values(values::ArgsT, ndims::Int)
 end
 
 function _throw_arraymaker_incompatible_shapes(region, val)
-    throw(ArgumentError(LazyString(
-        "Incompatible shapes found in `@arraymaker`: Value `", val,
-        "` of shape ", shape(val), " assigned to region ", region, ".")))
+    throw(
+        ArgumentError(
+            LazyString(
+                "Incompatible shapes found in `@arraymaker`: Value `", val,
+                "` of shape ", shape(val), " assigned to region ", region, "."
+            )
+        )
+    )
 end
 
 function validate_values_shapes(regions::RegionsT, values::ArgsT{T}) where {T}
     szbuf1 = SmallV{Int}()
     szbuf2 = SmallV{Int}()
-    @union_split_smallvec regions @union_split_smallvec values begin
+    return @union_split_smallvec regions @union_split_smallvec values begin
         for (reg, val) in zip(regions, values)
             empty!(szbuf1)
             empty!(szbuf2)

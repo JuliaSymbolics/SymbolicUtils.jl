@@ -1,8 +1,13 @@
 @noinline function throw_matmatpow(x, y)
-    throw(ArgumentError(LazyString(
-        "Cannot raise matrix to matrix power -",
-        " tried to raise array of shape ", x,
-        " to array of shape ", y, ".")))
+    throw(
+        ArgumentError(
+            LazyString(
+                "Cannot raise matrix to matrix power -",
+                " tried to raise array of shape ", x,
+                " to array of shape ", y, "."
+            )
+        )
+    )
 end
 
 @noinline function throw_nonmatbase(x)
@@ -64,12 +69,12 @@ _int_pow_fits(c, b) = false
 function _exact_coeff_pow(coeff::Union{Integer, Rational, Complex{<:Union{Integer, Rational}}}, b::Integer)
     fits = coeff isa Real && isone(abs(coeff)) || _int_pow_fits(coeff, b) ||
         coeff isa Rational && _int_pow_fits(numerator(coeff), b) && _int_pow_fits(denominator(coeff), b)
-    fits && return coeff ^ b
-    R = typeof(one(coeff) ^ b)
-    r = _widen_coeff(coeff) ^ b
+    fits && return coeff^b
+    R = typeof(one(coeff)^b)
+    r = _widen_coeff(coeff)^b
     return _fits_in(R, r) ? convert(R, r) : r
 end
-_exact_coeff_pow(coeff, b) = coeff ^ b
+_exact_coeff_pow(coeff, b) = coeff^b
 
 function ^(a::BasicSymbolic{T}, b::Union{AbstractArray{<:Number}, Number, BasicSymbolic{T}}) where {T <: Union{SymReal, SafeReal}}
     if !_numeric_or_arrnumeric_symtype(a) || !_numeric_or_arrnumeric_symtype(b)
@@ -93,7 +98,7 @@ function ^(a::BasicSymbolic{T}, b::Union{AbstractArray{<:Number}, Number, BasicS
                 if _isone(coeff)
                     return Term{T}(^, ArgsT{T}((rest, Const{T}(b))); type, shape = newshape)
                 end
-                return ((coeff ^ b)::BasicSymbolic{T} * (rest ^ b)::BasicSymbolic{T})
+                return ((coeff^b)::BasicSymbolic{T} * (rest^b)::BasicSymbolic{T})
             end
             _ => return Term{T}(^, ArgsT{T}((a, Const{T}(b))); type, shape = newshape)
         end
@@ -105,14 +110,14 @@ function ^(a::BasicSymbolic{T}, b::Union{AbstractArray{<:Number}, Number, BasicS
         isone(b) && return Const{T}(a)
     end
     if b isa Real && b < 0
-        return Div{T}(1, a ^ (-b), false; type)::BasicSymbolic{T}
+        return Div{T}(1, a^(-b), false; type)::BasicSymbolic{T}
     end
     if b isa Number
         @match a begin
             BSImpl.Term(; f, args) && if f === (^) && isconst(args[2]) && symtype(args[2]) <: Number && safe_isinteger(b) end => begin
                 base, exp = args
                 exp = unwrap_const(exp)
-                return Const{T}(base ^ (exp * b))
+                return Const{T}(base^(exp * b))
             end
             BSImpl.Term(; f, args) && if f === sqrt && (safe_isinteger(b) && Int(b) % 2 == 0 || b isa Rational && numerator(b) % 2 == 0) end => begin
                 exp = safe_isinteger(b) ? (Int(b) // 2) : (b // 2)
@@ -135,7 +140,7 @@ function ^(a::BasicSymbolic{T}, b::Union{AbstractArray{<:Number}, Number, BasicS
         @match a begin
             BSImpl.AddMul(; coeff, dict, variant, shape, type) && if variant == AddMulVariant.MUL end => begin
                 if coeff isa Real && coeff < 0 && !safe_isinteger(b)
-                    coeff = (-coeff) ^ b
+                    coeff = (-coeff)^b
                     newmul = BSImpl.AddMul{T}(-1, dict, variant; shape, type)
                     # newpow = Term{T}(^, ArgsT{T}((newmul, b)); shape, type)
                     if _isone(coeff)
@@ -159,7 +164,7 @@ end
 
 function ^(a::Union{Number, Matrix{<:Number}}, b::BasicSymbolic{T}) where {T}
     _numeric_or_arrnumeric_symtype(b) || throw(MethodError(^, (a, b)))
-    isconst(b) && return Const{T}(a ^ unwrap_const(b))
+    isconst(b) && return Const{T}(a^unwrap_const(b))
     newshape = promote_shape(^, shape(a), shape(b))
     type = promote_symtype(^, symtype(a), symtype(b))
     if is_array_shape(newshape) && _isone(a)
@@ -169,11 +174,11 @@ function ^(a::Union{Number, Matrix{<:Number}}, b::BasicSymbolic{T}) where {T}
             return Const{T}(LinearAlgebra.I(length(newshape[1])))
         end
     end
-    Term{T}(^, ArgsT{T}((Const{T}(a), b)); type, shape = newshape)
+    return Term{T}(^, ArgsT{T}((Const{T}(a), b)); type, shape = newshape)
 end
 function ^(a::Matrix{BasicSymbolic{T}}, b::BasicSymbolic{T}) where {T <: Union{SafeReal, SymReal}}
-    Const{T}(a) ^ b
+    return Const{T}(a)^b
 end
 function ^(a::BasicSymbolic{T}, b::Matrix{BasicSymbolic{T}}) where {T <: Union{SafeReal, SymReal}}
-    a ^ Const{T}(b)
+    return a^Const{T}(b)
 end

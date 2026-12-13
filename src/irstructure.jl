@@ -119,11 +119,13 @@ struct IRStructureNotCanonicalError <: Exception
 end
 
 function Base.showerror(io::IO, err::IRStructureNotCanonicalError)
-    print(io, """
-    This operation requires the `IRStructure` to be in canonical form. Canonical form \
-    is typically broken when `SymbolicUtils.replace_node!` is used. Prefer using \
-    `SymbolicUtils.IRSubstituter` to maintain canonical form at the cost of performance.
-    """)
+    return print(
+        io, """
+        This operation requires the `IRStructure` to be in canonical form. Canonical form \
+        is typically broken when `SymbolicUtils.replace_node!` is used. Prefer using \
+        `SymbolicUtils.IRSubstituter` to maintain canonical form at the cost of performance.
+        """
+    )
 end
 
 @noinline function require_canonical(ir::IRStructure)
@@ -236,7 +238,7 @@ Iterate over valid node indices in `ir`.
 Base.eachindex(ir::IRStructure) = eachindex(ir.symbols)
 
 function _print_ssa_var(io::IO, i::Int32)
-    printstyled(io, "%", i; color = :yellow)
+    return printstyled(io, "%", i; color = :yellow)
 end
 
 """
@@ -317,7 +319,7 @@ function _show_ir(io::IO, ir::IRStructure; limit::Union{Integer, Nothing} = 50)
             arg_idx = ir.definition[arg]
             indeg[arg_idx] == 1 ? print_expr(arg_idx) : _print_ssa_var(io, new_idx[arg_idx])
         end
-        print(io, ")")
+        return print(io, ")")
     end
 
     # Print in children-before-parents order so that each SSA variable is defined
@@ -338,10 +340,11 @@ function _show_ir(io::IO, ir::IRStructure; limit::Union{Integer, Nothing} = 50)
         println(io)
         printed += 1
     end
+    return
 end
 
 function Base.show(io::IO, ir::IRStructure)
-    _show_ir(io, ir; limit = 50)
+    return _show_ir(io, ir; limit = 50)
 end
 
 """
@@ -422,7 +425,7 @@ end
 Add the each expression in `exprs` to `ir`, in order.
 """
 function populate_ir!(ir::IRStructure{T}, exprs::AbstractArray{BasicSymbolic{T}}) where {T}
-    map(Base.Fix1(populate_ir!, ir), exprs)
+    return map(Base.Fix1(populate_ir!, ir), exprs)
 end
 
 @noinline function _throw_expr_not_in_ir(expr)
@@ -758,7 +761,7 @@ Create an `IRSubstituter` using the given `ir` and `rules`.
 function IRSubstituter{Fold}(
         ir::IRStructure{T}, rules::D; filterer::F = default_substitute_filter
     ) where {Fold, T, D <: AbstractDict, F}
-    IRSubstituter{Fold, T, D, F}(ir, rules, filterer, Dict{Int32, Int32}(), Int32[], falses(length(ir)))
+    return IRSubstituter{Fold, T, D, F}(ir, rules, filterer, Dict{Int32, Int32}(), Int32[], falses(length(ir)))
 end
 
 get_substitution_dict(sub::IRSubstituter) = sub.rules
@@ -1102,4 +1105,3 @@ function __get_canonical_expr(ir::IRStructure{T}, idx::Integer) where {T}
 
     return ir[idx]
 end
-

@@ -1,8 +1,8 @@
 # A total ordering
 
-<ₑ(a::Real,    b::Real) = abs(a) < abs(b)
+<ₑ(a::Real, b::Real) = abs(a) < abs(b)
 <ₑ(a::Complex, b::Complex) = (abs(real(a)), abs(imag(a))) < (abs(real(b)), abs(imag(b)))
-<ₑ(a::Real,    b::Complex) = true
+<ₑ(a::Real, b::Complex) = true
 <ₑ(a::Complex, b::Real) = false
 
 <ₑ(a::BasicSymbolic, b::Number) = false
@@ -16,8 +16,8 @@
 <ₑ(a::Type, b::Type) = nameof(a) <ₑ nameof(b)
 # Values of unrelated types without a dedicated method: order by type name so that
 # sorting arguments never throws.
-<ₑ(a::T, b::S) where{T,S} = string(T) < string(S)
-<ₑ(a::T, b::T) where{T} = a < b
+<ₑ(a::T, b::S) where {T, S} = string(T) < string(S)
+<ₑ(a::T, b::T) where {T} = a < b
 
 # Array-valued constants (e.g. a numeric matrix multiplying a symbolic array) are ordered
 # by dimensionality, then length, then lexicographically by their entries.
@@ -54,7 +54,7 @@ function get_degrees(expr::BasicSymbolic{T}) where {T}
     elseif T === TreeReal
         return _get_degrees_3(expr)
     end
-    _unreachable()
+    return _unreachable()
 end
 
 const DegreesT = SmallV{Pair{SmallV{Symbol}, Float64}}
@@ -71,7 +71,7 @@ end
 end
 
 function __default_degrees!(degrees::DegreesT, expr::BasicSymbolic{T}) where {T}
-    @match expr begin
+    return @match expr begin
         BSImpl.Term(; f) => begin
             if f isa BasicSymbolic{T}
                 if hasname(f)
@@ -91,8 +91,8 @@ end
 
 function __get_degrees(expr::BasicSymbolic{T})::RODegreesT where {T}
     degrees = DegreesT()
-    @match expr begin
-        BSImpl.Const(;) => return RODegreesT(degrees)
+    return @match expr begin
+        BSImpl.Const() => return RODegreesT(degrees)
         BSImpl.Sym(; name) => return RODegreesT(push!(degrees, SmallV{Symbol}((name,)) => 1.0))
         BSImpl.Term(; f, args) => begin
             if f === (^)
@@ -166,7 +166,7 @@ function __get_degrees(expr::BasicSymbolic{T})::RODegreesT where {T}
                     kdegs = parent(get_degrees(k))
                     kdegsum = sum(last, kdegs)
                     if isempty(degrees) || kdegsum > cur_degsum ||
-                        kdegsum == cur_degsum && lexlt(kdegs, degrees)
+                            kdegsum == cur_degsum && lexlt(kdegs, degrees)
                         degrees = kdegs
                         cur_degsum = kdegsum
                     end
@@ -186,8 +186,8 @@ function __get_degrees(expr::BasicSymbolic{T})::RODegreesT where {T}
                 return RODegreesT(degrees)
             end
         end
-        BSImpl.ArrayOp(;) => return RODegreesT(__default_degrees!(degrees, expr))
-        BSImpl.ArrayMaker(;) => return RODegreesT(__default_degrees!(degrees, expr))
+        BSImpl.ArrayOp() => return RODegreesT(__default_degrees!(degrees, expr))
+        BSImpl.ArrayMaker() => return RODegreesT(__default_degrees!(degrees, expr))
         _ => return RODegreesT(__default_degrees!(degrees, expr))
     end
 end
@@ -208,14 +208,14 @@ function index_arg_to_symbol(x::BasicSymbolic{T})::Symbol where {T}
 end
 
 function monomial_lt(degs1::RODegreesT, degs2::RODegreesT)
-    monomial_lt(parent(degs1), parent(degs2))
+    return monomial_lt(parent(degs1), parent(degs2))
 end
 
 function monomial_lt(degs1::DegreesT, degs2::DegreesT)
-    @union_split_smallvec degs1 begin
+    return @union_split_smallvec degs1 begin
         @union_split_smallvec degs2 begin
-            d1 = sum(last, degs1; init=0.0)
-            d2 = sum(last, degs2; init=0.0)
+            d1 = sum(last, degs1; init = 0.0)
+            d2 = sum(last, degs2; init = 0.0)
             d1 != d2 ?
                 # lower absolute degree first, or if equal, positive degree first
                 (abs(d1) < abs(d2) || abs(d1) == abs(d2) && d1 > d2) :
@@ -237,7 +237,7 @@ function lexlt(degs1::AbstractVector{eltype(DegreesT)}, degs2::AbstractVector{el
     return false # they are equal
 end
 function lexlt(degs1::DegreesT, degs2::DegreesT)
-    @union_split_smallvec degs1 begin
+    return @union_split_smallvec degs1 begin
         @union_split_smallvec degs2 begin
             return lexlt(degs1, degs2)
         end
@@ -264,16 +264,16 @@ function <ₑ(a::Tuple, b::Tuple)
     return length(a) < length(b)
 end
 function <ₑ(a::RODegreesT, b::RODegreesT)
-    <ₑ(parent(a), parent(b))
+    return <ₑ(parent(a), parent(b))
 end
 function <ₑ(a::DegreesT, b::RODegreesT)
-    <ₑ(a, parent(b))
+    return <ₑ(a, parent(b))
 end
 function <ₑ(a::RODegreesT, b::DegreesT)
-    <ₑ(parent(a), b)
+    return <ₑ(parent(a), b)
 end
 function <ₑ(a::DegreesT, b::DegreesT)
-    @union_split_smallvec a begin
+    return @union_split_smallvec a begin
         @union_split_smallvec b begin
             for (x, y) in zip(a, b)
                 if x <ₑ y

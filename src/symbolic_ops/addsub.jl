@@ -8,7 +8,7 @@ function promote_shape(::typeof(+), sh1::ShapeT, sh2::ShapeT, shs::ShapeT...)
     nd1 = _ndims_from_shape(sh1)
     nd2 = _ndims_from_shape(sh2)
     nd1 == -1 || nd2 == -1 || nd1 == nd2 || throw_unequal_shape_error(sh1, sh2)
-    if sh1 isa Unknown && sh2 isa Unknown
+    return if sh1 isa Unknown && sh2 isa Unknown
         promote_shape(+, Unknown(max(nd1, nd2)), shs...)
     elseif sh1 isa Unknown
         promote_shape(+, sh2, shs...)
@@ -33,7 +33,7 @@ end
 promote_shape(::typeof(-), args::ShapeT...) = promote_shape(+, args...)
 
 function +(x::T, args::Union{Number, T, AbstractArray{<:Number}, AbstractArray{T}}...) where {T <: NonTreeSym}
-    add_worker(vartype(T), (x, args...))
+    return add_worker(vartype(T), (x, args...))
 end
 
 @noinline Base.@nospecializeinfer function promoted_symtype(op, terms)
@@ -79,7 +79,7 @@ add_worker(::Type{SymReal}, terms) = _run_addbuffer(SYMREAL_ADDBUFFER[], terms)
 add_worker(::Type{SafeReal}, terms) = _run_addbuffer(SAFEREAL_ADDBUFFER[], terms)
 
 function _added_shape(terms::Tuple)
-    promote_shape(+, ntuple(shape ∘ Base.Fix1(getindex, terms), Val(length(terms)))...)
+    return promote_shape(+, ntuple(shape ∘ Base.Fix1(getindex, terms), Val(length(terms)))...)
 end
 
 function _added_shape(terms)
@@ -205,7 +205,7 @@ function -(a::BasicSymbolic{T}) where {T}
         BSImpl.Const(; val) => Const{T}(-val)
         _ => nothing
     end
-    @match a begin
+    return @match a begin
         BSImpl.AddMul(; coeff, dict, variant, shape, type) => begin
             @match variant begin
                 AddMulVariant.ADD => begin
@@ -228,7 +228,7 @@ function -(a::S, b::S) where {S <: NonTreeSym}
         throw(MethodError(-, (a, b)))
     end
     T = vartype(S)
-    @match (a, b) begin
+    return @match (a, b) begin
         (BSImpl.Const(; val = val1), BSImpl.Const(; val = val2)) => begin
             return Const{T}(val1 - val2)
         end
@@ -239,8 +239,8 @@ end
 -(a::Union{Number, AbstractArray{<:Number}}, b::BasicSymbolic) = a + (-b)
 -(a::BasicSymbolic, b::Union{Number, AbstractArray{<:Number}}) = a + (-b)
 function -(a::AbstractArray{<:BasicSymbolic}, b::BasicSymbolic)
-    Const{vartype(b)}(a) + (-b)
+    return Const{vartype(b)}(a) + (-b)
 end
 function -(a::BasicSymbolic, b::AbstractArray{<:BasicSymbolic})
-    a - Const{vartype(a)}(b)
+    return a - Const{vartype(a)}(b)
 end

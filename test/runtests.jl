@@ -71,6 +71,9 @@ if GROUP == "Core"
             @safetestset "New codegen" begin
                 include("new_code.jl")
             end
+            @safetestset "Scalar write tables" begin
+                include("scalar_write_tables.jl")
+            end
             @safetestset "Fused broadcast codegen" begin
                 include("fused_broadcast.jl")
             end

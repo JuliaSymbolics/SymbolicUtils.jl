@@ -240,7 +240,8 @@ end
 end
 
 @testset "Scalarization of array division" begin
-    @syms x y[1:2, 1:2] z[1:2]
+    @syms x s y[1:2, 1:2] z[1:2]
+    @test isequal(scalarize(s / x), s / x)
     expr = (y * z) / x
     scal = SymbolicUtils.scalarize(expr)
     @test scal isa Vector
@@ -253,6 +254,35 @@ end
     @test scal isa Vector
     @test length(scal) == 2
     @test isequal(scal, truth)
+end
+
+@testset "Scalarization of matrix right division" begin
+    @syms A[1:2, 1:2] B[1:2, 1:2] C[1:2, 1:2]
+    quotient = B / A
+    expected = [quotient[i, j] for i in 1:2, j in 1:2]
+    @test isequal(scalarize(quotient), expected)
+    @test isequal(scalarize(quotient[1, 2]), expected[1, 2])
+    product = scalarize(quotient * C)
+    @test isequal(product, [sum(expected[i, k] * C[k, j] for k in 1:2) for i in 1:2, j in 1:2])
+
+    @syms D[2:3, 1:2]
+    offset_quotient = D / A
+    @test isequal(scalarize(offset_quotient)[1, 1], offset_quotient[2, 1])
+    for i in 2:3, j in 1:2
+        @test isequal(scalarize(offset_quotient[i, j]), offset_quotient[i, j])
+        @test isequal(scalarize(D[i, j]), D[i, j])
+    end
+
+    @syms k v[1:2] a b c
+    row = a / [b, c]
+    entries = Dict(k => a, v[1] => b, v[2] => c)
+    @test isequal(substitute(scalarize(k / v), entries), [row[1, 1] row[1, 2]])
+    # `Number / Vector` has no method in Julia 1.10
+    if VERSION >= v"1.11"
+        vals = Dict(k => 2.0, v[1] => 3.0, v[2] => 2.0)
+        scal = substitute(scalarize(k / v), vals; fold = Val(true))
+        @test SymbolicUtils.unwrap_const.(scal) ≈ 2.0 / [3.0, 2.0]
+    end
 end
 
 @testset "Scalarization of ldiv" begin

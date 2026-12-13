@@ -239,6 +239,7 @@ end
 @public get_substitution_dict, hashcons, is_array_shape, is_called_function_symbolic
 @public is_function_symbolic, isarrayop, isbinop, numerators, one_of_vartype
 @public operator_to_term, parse_variable, promote_symtype, query, scalarize
+@public scalarization_function
 @public search_variables, show_call, stable_eachindex, sym_from_parse_result, to_poly!
 @public toggle_caching!, zero_of_vartype, zeropoly
 

@@ -253,11 +253,20 @@ the operation (preventing substitution within operator calls), and `true` otherw
 end
 
 """
-    substitute(expr, dict; fold=Val(false))
+    substitute(expr, dict; fold=Val(false), filterer=default_substitute_filter, cache=Val(true))
 
 substitute any subexpression that matches a key in `dict` with
 the corresponding value. If `fold=Val(false)`,
 expressions which can be evaluated won't be evaluated.
+
+`filterer` controls whether `substitute` recurses into a subexpression (defaults to
+[`SymbolicUtils.default_substitute_filter`](@ref)).
+
+By default (`cache=Val(true)`), `substitute` memoizes intermediate symbolic results across
+shared subexpressions when a symbolic vartype is inferred from `dict` or `expr`; folding
+functions and `filterer` callbacks are therefore invoked once per distinct subexpression.
+Pass `cache=Val(false)` to disable caching and traverse each occurrence separately,
+regardless of the element types of `dict`.
 
 ```julia-repl
 julia> substitute(1+sqrt(y), Dict(y => 2), fold=Val(true))
@@ -266,21 +275,23 @@ julia> substitute(1+sqrt(y), Dict(y => 2), fold=Val(false))
 1 + sqrt(2)
 ```
 """
-function substitute(expr, dict; fold::Val{Fold}=Val{false}(), filterer=default_substitute_filter) where {Fold}
+function substitute(expr, dict; fold::Val{Fold} = Val{false}(), filterer = default_substitute_filter, cache::Val{Cache} = Val{true}()) where {Fold, Cache}
     # This is kind of ugly (inlines some of the constructor logic of `DefaultSubstituter` but is needed to avoid runtime subtyping in
     # when calling this function. It makes a very big difference in runtime.
     d = dict isa AbstractDict ? dict : OrderedDict(dict)
     isempty(d) && !Fold && return expr
-    VT = infer_vartype(d)
-    # If the rules don't determine the vartype, take it from the expression.
-    if VT === Nothing && !Fold && filterer === default_substitute_filter && expr isa BasicSymbolic
-        VT = vartype(expr)
+    VT = if Cache
+        vt = infer_vartype(d)
+        # If the rules don't determine the vartype, take it from the expression.
+        vt === Nothing && expr isa BasicSymbolic ? vartype(expr) : vt
+    else
+        Nothing
     end
     if VT === Nothing
         sub = DefaultSubstituter{Fold, typeof(d), typeof(filterer), Nothing}(d, filterer, nothing)
     else
-        cache = IdDict{BasicSymbolic{VT}, BasicSymbolic{VT}}()
-        sub = DefaultSubstituter{Fold, typeof(d), typeof(filterer), typeof(cache)}(d, filterer, cache)
+        sub_cache = IdDict{BasicSymbolic{VT}, BasicSymbolic{VT}}()
+        sub = DefaultSubstituter{Fold, typeof(d), typeof(filterer), typeof(sub_cache)}(d, filterer, sub_cache)
     end
     return sub(expr)
 end
@@ -288,15 +299,19 @@ end
 const EMPTY_DICT = Dict{Int, Int}()
 
 """
-    evaluate(expr; filterer = default_substitute_filter)
+    evaluate(expr; filterer = default_substitute_filter, cache = Val(true))
 
 Evaluate a symbolic expression using the standard substitution and folding
 machinery without replacing any variables. `filterer` controls which symbolic
 nodes may be folded. The result is the folded expression or value returned by
 `substitute` with `fold = Val(true)`.
+
+By default (`cache = Val(true)`), shared subexpressions are memoized and evaluated
+once per distinct subexpression. Pass `cache = Val(false)` to disable caching and
+evaluate each occurrence separately.
 """
-function evaluate(expr; filterer = default_substitute_filter)
-    return substitute(expr, EMPTY_DICT; fold = Val{true}(), filterer)
+function evaluate(expr; filterer = default_substitute_filter, cache::Val{Cache} = Val{true}()) where {Cache}
+    return substitute(expr, EMPTY_DICT; fold = Val{true}(), filterer, cache)
 end
 
 """

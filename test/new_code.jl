@@ -66,11 +66,10 @@ test_repr(a, b) = @test repr(Base.remove_linenums!(a)) == repr(Base.remove_linen
     test_repr(
         Code.fast_toexpr(Let([a ← 3, b ← 1 + a], a + b), ir, Dict()),
         :(let a = begin
-                    __miscₛᵧₘ0 = 3
+                    3
                 end, b = begin
-                    local var"##cse#0" = 1
                     local var"##cse#1" = a
-                    local var"##cse#2" = $(+)(var"##cse#0", var"##cse#1")
+                    local var"##cse#2" = $(+)(1, var"##cse#1")
                 end
                 local var"##cse#0" = a
                 local var"##cse#1" = b
@@ -80,6 +79,16 @@ test_repr(a, b) = @test repr(Base.remove_linenums!(a)) == repr(Base.remove_linen
     )
     newsym = eval(Code.fast_toexpr(Let([a ← 3, b ← 1 + a], a + b), ir, Dict()))
     @test isequal(newsym, 7)
+
+    @testset "Scopes whose value is a numeric literal" begin
+        @test eval(Code.fast_toexpr(Let([a ← 1], 5), ir, Dict())) == 5
+        f = eval(Code.fast_toexpr(Func([a], [], 2), ir, Dict()))
+        @test @invokelatest(f(1)) == 2
+        f = eval(Code.fast_toexpr(Func([a, b ← 3], [], a + b), ir, Dict()))
+        @test @invokelatest(f(1)) == 4
+        f = eval(Code.fast_toexpr(Func([a], [b ← 2.5], a + b), ir, Dict()))
+        @test @invokelatest(f(1)) == 3.5
+    end
 
     test_repr(
         Code.fast_toexpr(Func([], [], a + b), ir, Dict()),
@@ -146,17 +155,15 @@ test_repr(a, b) = @test repr(Base.remove_linenums!(a)) == repr(Base.remove_linen
                 local var"##cse#1" = x
                 local var"##cse#2" = t
                 local var"##cse#3" = var"##cse#1"(var"##cse#2")
-                __miscₛᵧₘ0 = 9
                 local var"##cse#4" = b
-                __miscₛᵧₘ1 = 10
                 local var"##cse#5" = d
                 local var"##cse#6" = c
-                __miscₛᵧₘ3 = begin
+                __miscₛᵧₘ1 = begin
                     var"##cse#0"[1] = var"##cse#3"
-                    var"##cse#0"[__miscₛᵧₘ0] = var"##cse#4"
-                    var"##cse#0"[__miscₛᵧₘ1] = var"##cse#5"
+                    var"##cse#0"[9] = var"##cse#4"
+                    var"##cse#0"[10] = var"##cse#5"
                     var"##cse#0"[4] = var"##cse#6"
-                    __miscₛᵧₘ2 = nothing
+                    __miscₛᵧₘ0 = nothing
                 end
             end
         )
@@ -250,68 +257,60 @@ test_repr(a, b) = @test repr(Base.remove_linenums!(a)) == repr(Base.remove_linen
     test_repr(
         Code.fast_toexpr(a^-1, ir, Dict()),
         quote
-            local var"##cse#0" = 1
             local var"##cse#1" = a
-            local var"##cse#2" = $(/)(var"##cse#0", var"##cse#1")
+            local var"##cse#2" = $(/)(1, var"##cse#1")
         end
     )
     test_repr(
         Code.fast_toexpr(a^-1, ir, Dict{Any, Any}(:nanmath => true)), quote
-            local var"##cse#0" = 1
             local var"##cse#1" = a
-            local var"##cse#2" = $(/)(var"##cse#0", var"##cse#1")
+            local var"##cse#2" = $(/)(1, var"##cse#1")
         end
     )
     test_repr(
         Code.fast_toexpr(NaNMath.pow(a, -1), ir, Dict()), quote
-            local var"##cse#0" = 1
             local var"##cse#1" = a
-            local var"##cse#2" = $(/)(var"##cse#0", var"##cse#1")
+            local var"##cse#2" = $(/)(1, var"##cse#1")
         end
     )
     test_repr(
         Code.fast_toexpr(NaNMath.pow(a, -1), ir, Dict{Any, Any}(:nanmath => true)),
         quote
-            local var"##cse#0" = 1
             local var"##cse#1" = a
-            local var"##cse#2" = $(/)(var"##cse#0", var"##cse#1")
+            local var"##cse#2" = $(/)(1, var"##cse#1")
         end
     )
 
     test_repr(
         Code.fast_toexpr(a^-2, ir, Dict()),
         quote
-            local var"##cse#0" = 1
             local var"##cse#1" = a
             local var"##cse#2" = $(Base.literal_pow)($(^), var"##cse#1", $(Val)(2))
-            local var"##cse#3" = $(/)(var"##cse#0", var"##cse#2")
+            local var"##cse#3" = $(/)(1, var"##cse#2")
         end
     )
     test_repr(
         Code.fast_toexpr(a^-2, ir, Dict{Any, Any}(:nanmath => true)),
         quote
-            local var"##cse#0" = 1
             local var"##cse#1" = a
             local var"##cse#2" = $(Base.literal_pow)($(^), var"##cse#1", $(Val)(2))
-            local var"##cse#3" = $(/)(var"##cse#0", var"##cse#2")
+            local var"##cse#3" = $(/)(1, var"##cse#2")
         end
     )
     test_repr(
         Code.fast_toexpr(NaNMath.pow(a, -2), ir, Dict()),
         quote
-            local var"##cse#0" = 1
             local var"##cse#1" = a
             local var"##cse#2" = $(Base.literal_pow)($(^), var"##cse#1", $(Val)(2))
-            local var"##cse#3" = $(/)(var"##cse#0", var"##cse#2")
+            local var"##cse#3" = $(/)(1, var"##cse#2")
         end
     )
     test_repr(
         Code.fast_toexpr(NaNMath.pow(a, -2), ir, Dict{Any, Any}(:nanmath => true)),
         quote
-            local var"##cse#0" = 1
             local var"##cse#1" = a
             local var"##cse#2" = $(Base.literal_pow)($(^), var"##cse#1", $(Val)(2))
-            local var"##cse#3" = $(/)(var"##cse#0", var"##cse#2")
+            local var"##cse#3" = $(/)(1, var"##cse#2")
         end
     )
 
@@ -339,13 +338,9 @@ test_repr(a, b) = @test repr(Base.remove_linenums!(a)) == repr(Base.remove_linen
         :(
             let foo = begin
                     __miscₛᵧₘ0 = Vector{Any}
-                    __miscₛᵧₘ1 = 3
-                    __miscₛᵧₘ2 = 3
-                    __miscₛᵧₘ3 = Vector{$(Int)}
-                    __miscₛᵧₘ4 = 1
-                    __miscₛᵧₘ5 = 4
-                    __miscₛᵧₘ6 = $(SymbolicUtils.Code.create_array)(__miscₛᵧₘ3, nothing, $(Val){1}(), $(Val){(2,)}(), __miscₛᵧₘ4, __miscₛᵧₘ5)
-                    __miscₛᵧₘ7 = $(SymbolicUtils.Code.create_array)(__miscₛᵧₘ0, nothing, $(Val){1}(), $(Val){(3,)}(), __miscₛᵧₘ1, __miscₛᵧₘ2, __miscₛᵧₘ6)
+                    __miscₛᵧₘ1 = Vector{$(Int)}
+                    __miscₛᵧₘ2 = $(SymbolicUtils.Code.create_array)(__miscₛᵧₘ1, nothing, $(Val){1}(), $(Val){(2,)}(), 1, 4)
+                    __miscₛᵧₘ3 = $(SymbolicUtils.Code.create_array)(__miscₛᵧₘ0, nothing, $(Val){1}(), $(Val){(3,)}(), 3, 3, __miscₛᵧₘ2)
                 end, var"x(t)" = begin
                     __miscₛᵧₘ0 = foo[1]
                 end, b = begin
@@ -620,8 +615,7 @@ end
         Code.fast_toexpr(x .^ 2, ir, no_lit), quote
             local var"##cse#0" = $(^)
             local var"##cse#1" = x
-            local var"##cse#2" = 2
-            local var"##cse#3" = $(broadcast)(var"##cse#0", var"##cse#1", var"##cse#2")
+            local var"##cse#3" = $(broadcast)(var"##cse#0", var"##cse#1", 2)
         end
     )
 
@@ -749,13 +743,11 @@ end
                 local var"##cse#3" = z
                 local var"##cse#4" = $(sin)(var"##cse#3")
                 local var"##cse#5" = y
-                local var"##cse#6" = 2
                 local var"##cse#7" = $(Base.literal_pow)($(^), var"##cse#2", $(Val)(2))
-                local var"##cse#8" = $(*)(var"##cse#6", var"##cse#7")
+                local var"##cse#8" = $(*)(2, var"##cse#7")
                 local var"##cse#9" = $(+)(var"##cse#4", var"##cse#5", var"##cse#8")
-                local var"##cse#10" = 1
-                local var"##cse#11" = $(*)(var"##cse#6", var"##cse#3")
-                local var"##cse#12" = $(+)(var"##cse#10", var"##cse#11")
+                local var"##cse#11" = $(*)(2, var"##cse#3")
+                local var"##cse#12" = $(+)(1, var"##cse#11")
                 __miscₛᵧₘ0 = $(Code.fill_arr!)(var"##cse#1", $Val($((3,))), var"##cse#2", var"##cse#9", var"##cse#12")
             end
         )

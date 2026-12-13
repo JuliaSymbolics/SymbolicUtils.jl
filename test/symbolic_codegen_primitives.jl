@@ -156,9 +156,8 @@ end
     test_repr(
         expr, quote
             local var"##cse#0" = (var"x(t)" = begin
-                local var"##cse#0" = 1
                 local var"##cse#1" = t
-                local var"##cse#2" = $(+)(var"##cse#0", var"##cse#1")
+                local var"##cse#2" = $(+)(1, var"##cse#1")
             end)
         end
     )

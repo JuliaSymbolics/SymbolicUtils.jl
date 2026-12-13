@@ -56,7 +56,7 @@ mutable struct CodegenState{T}
     In such a case, if we assume that the index of `x + y` in `ir` is `4`, then
     `cache[4] == Symbol("%3")`.
     """
-    const cache::StackDict{Int32, Symbol}
+    const cache::StackDict{Int32, Union{Symbol, Int, Float64, Float32}}
     """
     Rewrite rules, similar to `NameState`.
     """
@@ -78,7 +78,7 @@ written to `block` and `ir` is the underlying `IRStructure`. Rewrite rules can o
 be supplied as the last argument.
 """
 function CodegenState(expr::Expr, block::Expr, ir::IRStructure{T}, rewrites = Dict()) where {T}
-    CodegenState{T}(expr, block, ir, StackDict{Int32, Symbol}(), rewrites, 0)
+    CodegenState{T}(expr, block, ir, StackDict{Int32, Union{Symbol, Int, Float64, Float32}}(), rewrites, 0)
 end
 
 """
@@ -249,6 +249,13 @@ function exit_scope!(cs::CodegenState, bm::CodegenBookmarkT)
     return result
 end
 
+# Numeric constants are inlined as literals and emit no statement, so a scope whose value
+# is a literal must end with that literal for the returned block to evaluate to it.
+function exit_scope_with_value!(cs::CodegenState, bm::CodegenBookmarkT, val)
+    val isa Symbol || push!(cs.block.args, val)
+    return exit_scope!(cs, bm)
+end
+
 function __default_allocator_call_expr(allocator_sym::Symbol, sz_expr::Expr)
     return Expr(:call, allocator_sym, sz_expr)
 end
@@ -339,7 +346,10 @@ end
 function fast_toexpr(sym::CodegenPrimitive, ir::IRStructure{T}, rewrites::Dict{Any, Any}) where {T}
     expr = block = Expr(:block)
     state = CodegenState(expr, block, ir, rewrites)
-    lhs = state(sym)::Symbol
+    lhs = state(sym)
+    if !(lhs isa Symbol)
+        return lhs
+    end
     for line in expr.args
         if Meta.isexpr(line, :(=)) && line.args[1] === lhs
             return line.args[2]
@@ -1505,7 +1515,7 @@ end
 
 function codegen_ir!(cs::CodegenState{T}, idx::Integer) where {T}
     cached = get(cs.cache, idx, nothing)
-    if cached isa Symbol
+    if cached !== nothing
         return cached
     end
     ir = cs.ir
@@ -1527,6 +1537,9 @@ function codegen_ir!(cs::CodegenState{T}, idx::Integer) where {T}
     @match sym begin
         BSImpl.Const(; val) => if val isa CodegenPrimitive
             return cs(val)
+        elseif val isa Union{Int, Float64, Float32}
+            insert!(cs.cache, idx, val)
+            return val
         else
             return codegen!(cs, idx, val)
         end
@@ -1590,10 +1603,13 @@ function (cs::CodegenState)(@nospecialize(thing))
     if uthing !== thing
         return cs(uthing)
     end
+    if thing isa Union{Int, Float64, Float32}
+        return thing
+    end
     return declare!(cs, get_misc_identifier(cs), thing)
 end
 
-function (cs::CodegenState)(expr::BasicSymbolic{T})::Symbol where {T}
+function (cs::CodegenState)(expr::BasicSymbolic{T}) where {T}
     idx = populate_ir!(cs.ir, expr)
     codegen_ir!(cs, idx)
 end
@@ -1604,8 +1620,7 @@ function (cs::CodegenState)(expr::Assignment)
     # function declarations. This was changed when CSE variables were made to declare
     # as `local`, since `let` block's don't allow `local` for assignments in the header.
     scs, bm = enter_scope(cs)
-    scs(expr.rhs)
-    rhs = exit_scope!(scs, bm)
+    rhs = exit_scope_with_value!(scs, bm, scs(expr.rhs))
     
     return declare!(cs, lhs, rhs)
 end
@@ -1642,8 +1657,7 @@ function (cs::CodegenState{T})(l::Let) where {T}
         bindings = exit_scope!(scs, bm)
 
         scs, bm = enter_scope(cs)
-        scs(l.body)
-        body = exit_scope!(scs, bm)
+        body = exit_scope_with_value!(scs, bm, scs(l.body))
         result = Expr(:let, bindings, body)
         return declare!(cs, get_misc_identifier(cs), result)
     end
@@ -1683,8 +1697,7 @@ function (cs::CodegenState{T})(fn::Func) where {T}
     end
 
     scs, bm = enter_scope(cs)
-    scs(Let(dargs, fn.body, false))
-    body = exit_scope!(scs, bm)
+    body = exit_scope_with_value!(scs, bm, scs(Let(dargs, fn.body, false)))
 
     fn_args = Expr(:tuple)
     if !isempty(fn.kwargs)
@@ -1692,8 +1705,7 @@ function (cs::CodegenState{T})(fn::Func) where {T}
         for asg in fn.kwargs
             lhs = manual_dispatch_toexpr(asg.lhs, NameState(cs.rewrites))
             asg_cs, bm = enter_scope(cs)
-            asg_cs(asg.rhs)
-            rhs = exit_scope!(asg_cs, bm)
+            rhs = exit_scope_with_value!(asg_cs, bm, asg_cs(asg.rhs))
             push!(fn_kws.args, Expr(:kw, lhs, rhs))
         end
         push!(fn_args.args, fn_kws)
@@ -1704,8 +1716,7 @@ function (cs::CodegenState{T})(fn::Func) where {T}
             push!(fn_args.args, cs.rewrites[arg]::Symbol)
         elseif arg isa Assignment
             asg_cs, bm = enter_scope(cs)
-            asg_cs(arg.rhs)
-            rhs = exit_scope!(asg_cs, bm)
+            rhs = exit_scope_with_value!(asg_cs, bm, asg_cs(arg.rhs))
             lhs = manual_dispatch_toexpr(arg.lhs, NameState(cs.rewrites))
             push!(fn_args.args, Expr(:(=), lhs, rhs))
         elseif arg isa DestructuredArgs
@@ -1874,9 +1885,9 @@ function emit_constant_writes!(
 end
 
 function (cs::CodegenState)(ex::SetArray)
-    arr = cs(ex.arr)::Symbol
+    arr = cs(ex.arr)::Union{Symbol, Int, Float64, Float32}
     lhss = []
-    rhss = Symbol[]
+    rhss = Union{Symbol, Int, Float64, Float32}[]
     for (i, elem) in enumerate(ex.elems)
         if elem isa AtIndex
             push!(lhss, cs(elem.i))
@@ -1981,8 +1992,7 @@ function codegen_function!(::Type{Assignment}, cs::CodegenState{T}, expr::BasicS
     # The scope allows `x + y` to refer to the symbol `x`, and then for the assignment
     # to redefine `x` as the rewrite created below.
     scoped_cs, bm = enter_scope(cs)
-    scoped_cs(rhs)
-    rhs_result = exit_scope!(scoped_cs, bm)
+    rhs_result = exit_scope_with_value!(scoped_cs, bm, scoped_cs(rhs))
     # This is intentionally different from normal assignment codegen. That has to be
     # backward compatible, but this comes from `symAssignment` and doesn't. The old
     # version turns `Assignment(x(t), rhs)` into `x(t) = rhs` which is an inline

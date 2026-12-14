@@ -259,6 +259,8 @@ substitute any subexpression that matches a key in `dict` with
 the corresponding value. If `fold=Val(false)`,
 expressions which can be evaluated won't be evaluated.
 
+Folding functions and filters must be stateless.
+
 ```julia-repl
 julia> substitute(1+sqrt(y), Dict(y => 2), fold=Val(true))
 2.414213562373095
@@ -272,6 +274,10 @@ function substitute(expr, dict; fold::Val{Fold}=Val{false}(), filterer=default_s
     d = dict isa AbstractDict ? dict : OrderedDict(dict)
     isempty(d) && !Fold && return expr
     VT = infer_vartype(d)
+    # If the rules don't determine the vartype, take it from the expression.
+    if VT === Nothing && expr isa BasicSymbolic
+        VT = vartype(expr)
+    end
     if VT === Nothing
         sub = DefaultSubstituter{Fold, typeof(d), typeof(filterer), Nothing}(d, filterer, nothing)
     else
@@ -666,6 +672,10 @@ scalarization_function(::typeof(/)) = _scalarize_rdiv
 function _scalarize_rdiv(f, x::BasicSymbolic{T}, ::Val{toplevel}) where {T, toplevel}
     @nospecialize f
     args = arguments(x)
+    shden = shape(args[2])
+    if shden isa ShapeVecT && length(shden) == 2
+        return BasicSymbolic{T}[x[i] for i in eachindex(x)]
+    end
     num = scalarize(args[1], Val{toplevel}())
     den = scalarize(args[2], Val{toplevel}())
     shnum = shape(num)
@@ -926,7 +936,13 @@ function _getindex_scal(::typeof(getindex), x::BasicSymbolic{T}, ::Val{toplevel}
         nothing
     end
     if idx !== nothing
-        return getindex(scalarize(args[1]), idx)
+        scal = scalarize(args[1])
+        sharr = shape(args[1])
+        if scal isa AbstractArray && sharr isa ShapeVecT
+            # `scal` is one-based even when `args[1]` has offset axes
+            return scal[as_linear_idx(sharr, idx)]
+        end
+        return getindex(scal, idx)
     end
 
     idxs = Iterators.map((-), Iterators.map(unwrap_const, Iterators.drop(args, 1)), Iterators.map(Base.Fix2((-), 1) ∘ first, shape(args[1])))

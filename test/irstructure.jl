@@ -831,3 +831,72 @@ end
         @test Set(buffer) == Set([a])
     end
 end
+
+@testset "Removing from a buffer during an enclosing search" begin
+    @syms rx ry rz
+    ir = IRStructure{SymReal}()
+    other = SymbolicUtils.IRStructureSearchBuffer(ir, Set{typeof(rz)}())
+    SymbolicUtils.search_variables!(other, sin(rz))
+    out = Set{typeof(rx)}()
+    is_atomic = ex -> begin
+        if (isequal(ex, rx) || isequal(ex, ry)) && rz in other
+            delete!(other, rz)
+        end
+        return SymbolicUtils.default_is_atomic(ex)
+    end
+    SymbolicUtils.search_variables!(out, ir, atan(rx, ry); is_atomic)
+    @test isempty(other)
+    @test out == Set([rx, ry])
+end
+
+@testset "Removing inputs from a small cache in a large IR" begin
+    @syms sx sy
+    # Time delete-and-search cycles where only `sin(sx)` and an independent
+    # root are cached, behind `n` unsearched dependents of `sx`.
+    scaling_time = function (n; cycles = 200, samples = 5)
+        ir = IRStructure{SymReal}()
+        for i in 1:n
+            populate_ir!(ir, sin(cos(sx) + i))
+        end
+        buffer = SymbolicUtils.IRStructureSearchBuffer(ir, Set{typeof(sx)}())
+        SymbolicUtils.search_variables!(buffer, sin(sx))
+        SymbolicUtils.search_variables!(buffer, sin(sy))
+        @test Set(buffer) == Set([sx, sy])
+        run_cycles = function ()
+            for _ in 1:cycles
+                delete!(buffer, sx)
+                Set(buffer) == Set([sy]) || error("retained variable lost")
+                SymbolicUtils.search_variables!(buffer, sin(sx))
+                SymbolicUtils.search_variables!(buffer, sin(sy))
+                Set(buffer) == Set([sx, sy]) || error("removed variable not restored")
+            end
+            return nothing
+        end
+        run_cycles()
+        best = Inf
+        for _ in 1:samples
+            best = min(best, @elapsed run_cycles())
+        end
+        return best
+    end
+    t_small = scaling_time(1_000)
+    t_large = scaling_time(50_000)
+    # Removal work must not scale with the unsearched dependents.
+    @test t_large < 4 * t_small + 0.02
+
+    # A deep unsearched reverse chain must not overflow the stack.
+    ir = IRStructure{SymReal}()
+    buffer = SymbolicUtils.IRStructureSearchBuffer(ir, Set{typeof(sx)}())
+    SymbolicUtils.search_variables!(buffer, sin(sx))
+    SymbolicUtils.search_variables!(buffer, sin(sy))
+    prev = ir[sx]
+    for i in 1:20_000
+        term_idx = populate_ir!(ir, cos(sy + i))
+        SymbolicUtils.replace_edge!(ir, term_idx, ir[sy + i], prev)
+        prev = term_idx
+    end
+    delete!(buffer, sx)
+    @test Set(buffer) == Set([sy])
+    SymbolicUtils.search_variables!(buffer, sin(sx))
+    @test Set(buffer) == Set([sx, sy])
+end

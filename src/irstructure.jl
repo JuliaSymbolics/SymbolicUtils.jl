@@ -531,24 +531,49 @@ function Base.delete!(s::IRStructureSearchBuffer{T}, x::BasicSymbolic{T}) where 
 end
 
 function _invalidate_search!(s::IRStructureSearchBuffer, idxs)
-    isempty(idxs) && return s
-    # Search can bypass intermediate nodes. An unsearched parent can still
-    # lead to a cached ancestor that depends on a removed variable.
-    rdfs = RecursiveDFS(
-        s.ir.dependency_graph;
-        neighbors_fn = Graphs.inneighbors,
-        on_exit = Base.Fix1(delete!, s.searched),
-        visited = get_cached_mask!(s.ir, length(s.ir))
-    )
+    (isempty(idxs) || isempty(s.searched)) && return s
+    # Search can bypass intermediate nodes, so walk reverse edges through
+    # unsearched parents. Use a local iterative worklist: an enclosing search
+    # on the same IR may hold `cached_mask` or `cached_idxs`, and recursion
+    # over unsearched dependents is unbounded in depth and work. The budget
+    # scales with the search cache; past it, clearing the cache is cheaper
+    # than finishing the walk and is always correct.
+    g = s.ir.dependency_graph
+    budget = max(1024, 16 * length(s.searched))
+    queued = 0
+    visited = BitSet()
+    stack = Int32[]
     for idx in idxs
-        rdfs(idx)
+        idx32 = Int32(idx)
+        idx32 in visited && continue
+        push!(visited, idx32)
+        push!(stack, idx32)
+        queued += 1
+        if queued > budget
+            empty!(s.searched)
+            return s
+        end
+    end
+    while !isempty(stack)
+        cur = pop!(stack)
+        delete!(s.searched, cur)
+        isempty(s.searched) && return s
+        for parent in Graphs.inneighbors(g, cur)
+            parent in visited && continue
+            push!(visited, parent)
+            push!(stack, parent)
+            queued += 1
+            if queued > budget
+                empty!(s.searched)
+                return s
+            end
+        end
     end
     return s
 end
 
 function Base.setdiff!(s::IRStructureSearchBuffer{T}, ss...) where {T}
-    idxs = get_cached_idxs!(s.ir)
-    empty!(idxs)
+    idxs = Int32[]
     for other in ss
         for x in other
             was_in_buffer = x in s.buffer
@@ -564,8 +589,7 @@ function Base.setdiff!(s::IRStructureSearchBuffer{T}, ss...) where {T}
 end
 
 function Base.filter!(pred::F, s::IRStructureSearchBuffer{T}) where {F, T}
-    idxs = get_cached_idxs!(s.ir)
-    empty!(idxs)
+    idxs = Int32[]
 
     for x in s
         pred(x) && continue

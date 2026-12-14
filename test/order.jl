@@ -110,3 +110,13 @@ end
     @test string(ex) isa String
     @test SymbolicUtils.:<ₑ("a", :b) != SymbolicUtils.:<ₑ(:b, "a")
 end
+
+@testset "printing sums with held numeric terms" begin
+    @syms x
+    h = SymbolicUtils.term(^, 4, 1//2)
+
+    @test string((1 + h) / 3 + x) == "(1 + 4^(1//2)) / 3 + x"
+    @test string((1 + h) * x + x^2) == "(1 + 4^(1//2))*x + x^2"
+    @test get_degrees(h + x^(-1)) == get_degrees(1 + x^(-1))
+    @test isempty(get_degrees(h + SymbolicUtils.term(^, 9, 1//2)))
+end

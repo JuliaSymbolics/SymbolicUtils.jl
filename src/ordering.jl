@@ -164,6 +164,8 @@ function __get_degrees(expr::BasicSymbolic{T})::RODegreesT where {T}
                 # `_get_degrees` on `keys(dict)`.
                 for k in keys(dict)
                     kdegs = parent(get_degrees(k))
+                    # Held numeric terms can also have no symbolic degrees.
+                    isempty(kdegs) && continue
                     kdegsum = sum(last, kdegs)
                     if isempty(degrees) || kdegsum > cur_degsum ||
                         kdegsum == cur_degsum && lexlt(kdegs, degrees)

@@ -663,3 +663,14 @@ end
         @test size(Base.invokelatest(eval(Code.fast_toexpr(thunk, Code.IRStructure{SymReal}(), Dict{Any, Any}())), Av)) == sz
     end
 end
+
+@testset "slicing drops an unused singleton reduction range" begin
+    @syms a[1:3]
+    av = [10.0, 20.0, 30.0]
+    op = @arrayop (i,) (a[i] + a[j] - a[j]) i in 1:2 j in 1:1
+    @test isequal(scalarize(op[:]), [a[1], a[2]])
+    thunk = Func([a], [], op[:])
+    @test Base.invokelatest(eval(toexpr(thunk)), av) == av[1:2]
+    @test Base.invokelatest(eval(Code.fast_toexpr(thunk, Code.IRStructure{SymReal}(), Dict{Any, Any}())), av) == av[1:2]
+    @test_throws ArgumentError (@arrayop (i,) (a[i] + a[j] - a[j]) i in 1:2 j in 1:2)[:]
+end

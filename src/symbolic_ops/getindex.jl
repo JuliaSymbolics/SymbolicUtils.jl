@@ -487,7 +487,8 @@ function _getindex(::Type{T}, arr::BasicSymbolic{T}, idxs::Union{BasicSymbolic{T
                     default_ranges = RangesT{T}()
                     dropped = Code.unidealize_indices(expr, filter(((k, _),) -> !is_reduced(k), ranges), default_ranges)
                     if !isequal(dropped, Code.unidealize_indices(expr, ranges, RangesT{T}())) ||
-                            any(((k, r),) -> is_reduced(k) && get(default_ranges, k, nothing) != r, ranges)
+                            any(((k, r),) -> is_reduced(k) && get(default_ranges, k, nothing) != r &&
+                                !(length(r) == 1 && !query(isequal(k), expr)), ranges)
                         throw(ArgumentError("""
                         Slicing an `ArrayOp` into an array with an explicitly ranged output index \
                         is not supported when it reduces over an explicit index range other than \

@@ -962,6 +962,21 @@ end
     end
     expr = SymbolicUtils.setmetadata(a + b, PrintCtx, "sum")
     @test repr(expr) == "CTX(sum):a + b"
+
+    # Issue #1250: sums containing held numeric terms (empty degrees)
+    @syms x
+    h = SymbolicUtils.term(^, 4, 1//2)
+    @test string(h) == "4^(1//2)"
+    @test string(1 + h) == "1 + 4^(1//2)"
+    @test string((1 + h) / 3) == "(1 + 4^(1//2)) / 3"
+    @test string(1 + h + x) == "1 + 4^(1//2) + x"
+    @test string((1 + h) / 3 + x) == "(1 + 4^(1//2)) / 3 + x"
+    @test string((1 + h) * x + x^2) == "(1 + 4^(1//2))*x + x^2"
+    @test string((1 + h) * x) == "(1 + 4^(1//2))*x"
+    @test string(3 / (1 + h) + x) == "3 / (1 + 4^(1//2)) + x"
+    @test string(-((1 + h) * x) + x^2) == "-(1 + 4^(1//2))*x + x^2"
+    @test string(((1 + h) / 3 + h) / 2 + x) == "(4^(1//2) + (1 + 4^(1//2)) / 3) / 2 + x"
+    @test string((h + 1 / x) * x^2 + x^3) == "(4^(1//2) + 1 / x)*(x^2) + x^3"
 end
 
 @testset "polynomial printing" begin

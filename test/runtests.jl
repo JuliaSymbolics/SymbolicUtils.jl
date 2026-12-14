@@ -44,6 +44,9 @@ if GROUP == "Core"
             @safetestset "Scalar write tables" begin
                 include("scalar_write_tables.jl")
             end
+            @safetestset "SetArray constant runs" begin
+                include("setarray_constant_runs.jl")
+            end
             @safetestset "Fused broadcast codegen" begin include("fused_broadcast.jl") end
             @safetestset "Symbolic codegen primitives" begin include("symbolic_codegen_primitives.jl") end
             @safetestset "CSE" begin include("cse.jl") end

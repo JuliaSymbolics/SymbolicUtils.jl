@@ -44,6 +44,7 @@ SymbolicUtils.operation_hasname
 SymbolicUtils.operator_to_term
 SymbolicUtils.promote_symtype
 SymbolicUtils.query
+SymbolicUtils.scalarization_function
 SymbolicUtils.scalarize
 SymbolicUtils.search_variables
 SymbolicUtils.search_variables!

@@ -71,6 +71,16 @@ function _exact_coeff_pow(coeff::Union{Integer, Rational, Complex{<:Union{Intege
 end
 _exact_coeff_pow(coeff, b) = coeff ^ b
 
+# `(c * x * y)^b` may not be split into powers of its factors when `b` is not an integer:
+# on the principal branch `(x * y)^(1//2) != x^(1//2) * y^(1//2)` if both factors are negative.
+# A positive scale of a single factor can be separated. A floating-point power of a negative
+# scale separates `(-c)^b` and keeps the sign with the factors.
+function _can_split_power(coeff, dict, b)
+    safe_isinteger(b) && return true
+    coeff isa Real || return false
+    return coeff < 0 ? b isa AbstractFloat : length(dict) == 1
+end
+
 function ^(a::BasicSymbolic{T}, b::Union{AbstractArray{<:Number}, Number, BasicSymbolic{T}}) where {T <: Union{SymReal, SafeReal}}
     if !_numeric_or_arrnumeric_symtype(a) || !_numeric_or_arrnumeric_symtype(b)
         throw(MethodError(^, (a, b)))
@@ -133,7 +143,7 @@ function ^(a::BasicSymbolic{T}, b::Union{AbstractArray{<:Number}, Number, BasicS
     end
     if b isa Number
         @match a begin
-            BSImpl.AddMul(; coeff, dict, variant, shape, type) && if variant == AddMulVariant.MUL end => begin
+            BSImpl.AddMul(; coeff, dict, variant, shape, type) && if variant == AddMulVariant.MUL && _can_split_power(coeff, dict, b) end => begin
                 if coeff isa Real && coeff < 0 && !safe_isinteger(b)
                     coeff = (-coeff) ^ b
                     newmul = BSImpl.AddMul{T}(-1, dict, variant; shape, type)
@@ -145,9 +155,11 @@ function ^(a::BasicSymbolic{T}, b::Union{AbstractArray{<:Number}, Number, BasicS
                     end
                     # return mul_worker(T, (coeff, newpow))
                 else
-                    coeff = _exact_coeff_pow(coeff, b)
+                    coeff = _exact_coeff_pow(coeff, b isa Rational && isinteger(b) ? numerator(b) : b)
                     dict = copy(dict)
                     map!(Base.Fix1(*, b), values(dict))
+                    coeff, newdict = _flatten_product_powers(coeff, dict)
+                    newdict === dict || return Mul{T}(coeff, newdict; shape, type)
                     return BSImpl.AddMul{T}(coeff, dict, variant; shape, type)
                 end
             end

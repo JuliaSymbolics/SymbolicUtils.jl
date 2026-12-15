@@ -1,6 +1,6 @@
 using Random: shuffle, seed!
 using SymbolicUtils
-using SymbolicUtils: getdepth, Rewriters, Term, unwrap_const
+using SymbolicUtils: getdepth, Rewriters, Term, unwrap_const, evaluate, _iszero
 
 include("utils.jl")
 
@@ -375,4 +375,76 @@ end
     @test any(s -> isequal(r(A * B), s), (A, B))
     # end to end: simplify must not throw, and the value must be preserved
     @test isequal(expand(simplify(single)), U^2)
+end
+
+@testset "Fractional powers of products ($vartype)" for vartype in (SymReal, SafeReal)
+    x, y, w = map(n -> SymbolicUtils.Sym{vartype}(n; type = Number), (:x, :y, :w))
+    value(ex, d, fold) = unwrap_const(substitute(ex, d; fold))
+    close(a, b) = abs(a - b) <= 4eps(Float64) * abs(b)
+    # `simplify` of a half power errors for `SafeReal`, whatever the base
+    simplified(ex) = vartype === SymReal ? simplify(ex) : ex
+
+    # `x^(1//2) * y^(1//2)` is not the principal root when both factors are negative
+    for p in ((x * y)^(1 // 2), (x * y)^0.5, (2x * y)^(1 // 2)),
+            f in (identity, simplified), fold in (Val(true), Val(false))
+
+        c = isequal(p, (2x * y)^(1 // 2)) ? 2 : 1
+        @test close(unwrap_const(evaluate(substitute(f(p), Dict(x => -3, y => -8); fold))), sqrt(c * 24))
+    end
+
+    # the integer product overflows, the operands and the root do not
+    ir_value(ex, d, ::Val{Fold}) where {Fold} = begin
+        ir = SymbolicUtils.IRStructure{vartype}()
+        i = SymbolicUtils.populate_ir!(ir, ex)
+        rules = Dict(k => SymbolicUtils.Const{vartype}(v) for (k, v) in d)
+        sub = SymbolicUtils.IRSubstituter{Fold}(ir, rules)
+        unwrap_const(ir[SymbolicUtils.substitute_ir!(sub, i)])
+    end
+    p = (x * y)^(1 // 2)
+    for v in (Int32(100_000), Int32(-100_000), 4_000_000_000, -4_000_000_000),
+            fold in (Val(true), Val(false)), ev in (value, ir_value)
+
+        d = Dict(x => v, y => v)
+        @test close(ev(p, d, fold), abs(Float64(v)))
+        @test close(ev(3p + 1, d, fold), 3abs(Float64(v)) + 1)
+        @test close(unwrap_const(evaluate(ev(simplified(p), d, fold))), abs(Float64(v)))
+        @test close(ev((x * y)^w, Dict(x => v, y => v, w => 1 // 2), fold), abs(Float64(v)))
+        @test close(ev((x * y * w)^(1 // 2), Dict(x => v, y => v, w => 4), fold), 2abs(Float64(v)))
+        @test close(ev((x^2 * y^2)^(1 // 2), d, fold), Float64(v)^2)
+        @test close(ev((x * y)^(1 // 3), d, fold), Float64(cbrt(big(v)^2)))
+    end
+
+    # signed and complex scales
+    for fold in (Val(true), Val(false))
+        n = 4_000_000_000
+        @test close(value(((-n) * x)^(1 // 2), Dict(x => -n), fold), Float64(n))
+        @test close(value((-x * y)^(1 // 2), Dict(x => n, y => -n), fold), Float64(n))
+        c = complex(n, n)
+        reference = ComplexF64(sqrt(complex(big(n), big(n)) * n))
+        @test close(value((c * x)^(1 // 2), Dict(x => n), fold), reference)
+        @test_throws DomainError value(p, Dict(x => -n, y => n), fold)
+    end
+
+    # partial substitution keeps the exact product of the known factors
+    partial = substitute((x * y * w)^(1 // 2), Dict(x => 4_000_000_000, y => 4_000_000_000))
+    @test close(value(partial, Dict(w => 4), Val(true)), 8.0e9)
+
+    # whole powers of a grouped radicand give back the product
+    r = (x * y)^(1 // 2)
+    @test isequal(r * r, x * y)
+    @test _iszero(3 * r * r - 3x * y)
+    # `SafeReal` does not cancel, `SymReal` does
+    @test isequal(r * r / x, (x * y) / x)
+    @test isequal((w * r)^2, w^2 * x * y)
+    @test _iszero(simplified(((-2x)^(1 // 2))^2 + 2x))
+    @test _iszero(simplified(((-2x)^(1 // 2))^4 - 4x^2))
+    @test _iszero(simplified(((2x * y)^(1 // 2))^2 - 2x * y))
+    # the coefficient of a negated radicand keeps its sign inside a sum
+    s = ((-2x)^0.5)^2 + 2x
+    @test abs(value(s, Dict(x => -3), Val(true))) <= 4eps(Float64) * 6
+end
+
+@testset "Equivalent square roots of literals cancel" begin
+    p(n) = SymbolicUtils.Const{SymReal}(n)^(1 // 2)
+    @test _iszero(simplify(p(8) - 2p(2)))
 end

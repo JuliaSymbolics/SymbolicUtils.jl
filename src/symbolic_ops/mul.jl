@@ -146,6 +146,32 @@ function _split_arrterm_scalar_coeff(::Type{T}, ex::BasicSymbolic{T}) where {T}
 end
 _split_arrterm_scalar_coeff(::Type{T}, ex) where {T} = one_of_vartype(T), Const{T}(ex)
 
+# A grouped radicand such as `x * y` in `(x * y)^(1//2)` is a base in the dictionary of a
+# product. Once its exponent is a whole number it is an ordinary product again and its
+# factors are merged back, since a product may not be a factor of another product.
+_is_product_power(k, v) = ismul(k) && v isa Real && v > 0 && safe_isinteger(v)
+
+function _flatten_product_powers(coeff, dict::ACDict{T}) where {T}
+    any(kv -> _is_product_power(kv[1], kv[2]), dict) || return coeff, dict
+    newdict = ACDict{T}()
+    for (k, v) in dict
+        if !_is_product_power(k, v)
+            _accumulate!(newdict, k, v)
+            continue
+        end
+        n = Int(v)
+        @match k begin
+            BSImpl.AddMul(; coeff = inner_coeff, dict = inner_dict) => begin
+                coeff *= _exact_coeff_pow(inner_coeff, n)
+                for (k2, v2) in inner_dict
+                    _accumulate!(newdict, k2, v2 * n)
+                end
+            end
+        end
+    end
+    return _flatten_product_powers(coeff, newdict)
+end
+
 function _mul_worker!(::Type{T}, num_coeff, den_coeff, num_dict, den_dict, term) where {T}
     @nospecialize term
     if term isa BasicSymbolic{T}
@@ -255,6 +281,8 @@ function (mwb::MulWorkerBuffer{T})(terms) where {T}
         end
         _mul_worker!(T, num_coeff, den_coeff, num_dict, den_dict, term)
     end
+    num_coeff[], num_dict = _flatten_product_powers(num_coeff[], num_dict)
+    den_coeff[], den_dict = _flatten_product_powers(den_coeff[], den_dict)
     for k in keys(num_dict)
         haskey(den_dict, k) || continue
         numexp = num_dict[k]

@@ -13,6 +13,7 @@ include("utils.jl")
     @test unwrap_const(simplify_fractions( (1/x)^2 * x^2)) == 1
     @test unwrap_const(simplify_fractions(x/(x+3) + 3/(x+3))) == 1
     @test repr(simplify(simplify_fractions(cos(x)/sin(x) + sin(x)/cos(x)))) == "2 / sin(2x)"
+    @eqtest simplify_fractions((x^2 - 4y^2) / (x + 2y)) == (x - 2y)
 end
 
 @testset "expand" begin
@@ -20,6 +21,7 @@ end
 
     @test unwrap_const(expand(term(*, 0, a))) == 0
     @test unwrap_const(expand(a * (b + -1 * c) + -1 * (b * a + -1 * c * a))) == 0
+    @eqtest expand((a + 2b) * (a - 2b)) == (a^2 - 4b^2)
     @eqtest simplify(expand(sin((a+b)^2)^2)) == simplify(sin(a^2+2*(b*a)+b^2)^2)
     @test unwrap_const(simplify(expand(sin((a+b)^2)^2 + cos((a+b)^2)^2))) == 1
     @syms x1::Real f(::Real)::Real

@@ -110,3 +110,21 @@ end
     @test string(ex) isa String
     @test SymbolicUtils.:<ₑ("a", :b) != SymbolicUtils.:<ₑ(:b, "a")
 end
+
+@testset "ordering of held numeric terms" begin
+    @syms x
+    h = SymbolicUtils.term(^, 4, 1//2)
+    @test isempty(get_degrees(h))
+    @test isempty(get_degrees(1 + h))
+    @test isempty(get_degrees((1 + h) / 3))
+    @test isempty(get_degrees(3 / (1 + h)))
+    @test get_degrees(h + 1 / x) == get_degrees(1 + 1 / x)
+    @test get_degrees(1 / x + h) == get_degrees(1 + 1 / x)
+    @test istotal((1 + h) / 3, x)
+    @test (1 + h) / 3 <ₑ x
+    @test istotal((1 + h) / 3, (2 + h) / 3)
+    @test istotal((1 + h) * x, x^2)
+    @test (1 + h) * x <ₑ x^2
+    @test_nowarn @inferred get_degrees(1 + h)
+    @test_nowarn @inferred get_degrees((1 + h) / 3 + x)
+end

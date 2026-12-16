@@ -180,7 +180,7 @@ function _add_small(::Type{T}, awb::AddWorkerBuffer{T}, terms, shape, nadds) whe
                                 append!(result.keyhashes, dict.keyhashes)
                                 append!(result.keys, dict.keys)
                                 append!(result.vals, dict.vals)
-                                zref[] += count(iszero, dict.vals)
+                                zref[] += count(_iszero, dict.vals)
                             else
                                 # merging reads both inputs without mutating them,
                                 # so no defensive copy of `dict` is needed

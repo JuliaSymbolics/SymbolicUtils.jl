@@ -569,7 +569,7 @@ function inplace_expr(x::BasicSymbolic{T}, outsym) where {T}
     if is_array_shape(sh)
         # Unless the ranges are honoured, write to the loop value as before, which throws for
         # most ranges that are not positions.
-        honours = honours_ranges(x.expr, x.reduce)
+        honours = !isempty(ranges) && honours_ranges(x.expr, x.reduce)
         out_positions = map(i -> arrayop_output_position(i, honours ? get(ranges, i, nothing) : nothing), x.output_idx)
         inner_expr = SetArray(false, outsym, [AtIndex(term(CartesianIndex, out_positions...), term(x.reduce, term(getindex, outsym, out_positions...), new_expr))])
     else

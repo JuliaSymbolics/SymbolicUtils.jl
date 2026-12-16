@@ -348,6 +348,15 @@ function __stable_getindex(arr::BasicSymbolic{T}, sidxs::StableIndex{I}) where {
     end
 end
 
+# A `mapreduce` `init` is kept only in the stored term, which an empty sum over the ArrayOp
+# would ignore.
+function has_mapreduce_init(term)
+    while term isa BasicSymbolic && iscall(term) && operation(term) === getindex
+        term = arguments(term)[1]
+    end
+    return term isa BasicSymbolic && iscall(term) && operation(term) isa Mapreducer && operation(term).init !== nothing
+end
+
 function _getindex(::Type{T}, arr::BasicSymbolic{T}, idxs::Union{BasicSymbolic{T}, Int, AbstractRange{Int}, Colon}...) where {T}
     @match arr begin
         BSImpl.Const(; val) && if all(x -> !(x isa BasicSymbolic{T}) || isconst(x), idxs) end => return Const{T}(val[unwrap_const.(idxs)...])
@@ -438,9 +447,9 @@ function _getindex(::Type{T}, arr::BasicSymbolic{T}, idxs::Union{BasicSymbolic{T
             new_ranges = RangesT{T}()
             idxsym_idx = 1
             idxsym = idxs_for_arrayop(T)
-            # Where generated code does not honour the ranges, slice as before.
             default_ranges = RangesT{T}()
-            keep_ranges = Code.honours_ranges(expr, reduce, default_ranges)
+            Code.unidealize_indices(expr, RangesT{T}(), default_ranges)
+            colon_ranges = RangesT{T}()
             # Renaming an output index to one of these would capture it.
             is_reduction_idx = k -> !any(isequal(k), output_idx) &&
                 (haskey(ranges, k) || query(isequal(k), expr))
@@ -458,9 +467,8 @@ function _getindex(::Type{T}, arr::BasicSymbolic{T}, idxs::Union{BasicSymbolic{T
                         end
                         push!(new_output_idx, new_out_idx)
                         idxsym_idx += 1
-                        if keep_ranges && haskey(ranges, outidx)
-                            new_ranges[new_out_idx] = ranges[outidx]
-                        end
+                        r = get(ranges, outidx, get(default_ranges, outidx, nothing))
+                        r === nothing || (colon_ranges[new_out_idx] = r)
                     elseif newidx isa AbstractRange{Int}
                         while is_reduction_idx(idxsym[idxsym_idx])
                             idxsym_idx += 1
@@ -496,12 +504,13 @@ function _getindex(::Type{T}, arr::BasicSymbolic{T}, idxs::Union{BasicSymbolic{T
                 return result
             else
                 new_expr = substitute(expr, subrules; filterer = !isarrayop)
-                # Fixing an output index can cancel a reduction index or the accesses that give
-                # it its range, so make every reduction range explicit, except an empty axis,
-                # whose sum would ignore a `mapreduce` `init` (kept only in `term`).
-                if keep_ranges
+                # Where generated code honours the slice's ranges, keep them all explicit, since
+                # fixing an output index can cancel an index or the accesses that give it its
+                # range. Otherwise slice as before.
+                if !has_mapreduce_init(term) && Code.honours_ranges(new_expr, reduce)
+                    merge!(new_ranges, colon_ranges)
                     for (k, r) in merge(default_ranges, ranges)
-                        (isempty(r) && !haskey(ranges, k)) || any(isequal(k), output_idx) || (new_ranges[k] = r)
+                        any(isequal(k), output_idx) || (new_ranges[k] = r)
                     end
                 end
                 if term !== nothing

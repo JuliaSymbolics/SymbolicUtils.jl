@@ -416,7 +416,7 @@ function codegen_function!(::Type{ArrayOp{T}}, cs::CodegenState{T}, expr::BasicS
     hoist_invariant_arrays!(cs, new_expr)
     # Unless the ranges are honoured, write to the loop value as before, which throws for most
     # ranges that are not positions.
-    out_ranges = honours_ranges(innerexpr, reducer) ? ranges : RangesT{T}()
+    out_ranges = !isempty(ranges) && honours_ranges(innerexpr, reducer) ? ranges : RangesT{T}()
 
     scoped_cs, bm = enter_scope(cs)
 

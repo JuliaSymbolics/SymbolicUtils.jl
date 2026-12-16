@@ -546,7 +546,7 @@ function (mwb::MulWorkerBuffer{T})(terms) where {T}
                     mwb.nflatkeys = BasicSymbolic{T}[]
                     mwb.nflatvals = Number[]
                     mwb.nkeyhashes = UInt[]
-                else
+                elseif num_dict === mwb.num_dict
                     mwb.num_dict = ACDict{T}()
                 end
             end
@@ -565,7 +565,7 @@ function (mwb::MulWorkerBuffer{T})(terms) where {T}
                     mwb.dflatkeys = BasicSymbolic{T}[]
                     mwb.dflatvals = Number[]
                     mwb.dkeyhashes = UInt[]
-                else
+                elseif den_dict === mwb.den_dict
                     mwb.den_dict = ACDict{T}()
                 end
             end

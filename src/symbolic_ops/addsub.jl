@@ -357,7 +357,6 @@ function _add_large(::Type{T}, awb::AddWorkerBuffer{T}, terms, shape) where {T}
                 awb.flatkeys = BasicSymbolic{T}[]
                 awb.flatvals = Number[]
                 awb.keyhashes = UInt[]
-                awb.perm = Int[]
             end
             _ => nothing
         end

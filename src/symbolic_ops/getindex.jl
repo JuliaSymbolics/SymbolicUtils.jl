@@ -497,11 +497,11 @@ function _getindex(::Type{T}, arr::BasicSymbolic{T}, idxs::Union{BasicSymbolic{T
             else
                 new_expr = substitute(expr, subrules; filterer = !isarrayop)
                 # Fixing an output index can cancel a reduction index or the accesses that give
-                # it its range, so make every reduction range explicit. An empty one cannot be
-                # reduced over, so it stays as before.
+                # it its range, so make every reduction range explicit, except an empty axis,
+                # whose sum would ignore a `mapreduce` `init` (kept only in `term`).
                 if keep_ranges
                     for (k, r) in merge(default_ranges, ranges)
-                        isempty(r) || any(isequal(k), output_idx) || (new_ranges[k] = r)
+                        (isempty(r) && !haskey(ranges, k)) || any(isequal(k), output_idx) || (new_ranges[k] = r)
                     end
                 end
                 if term !== nothing

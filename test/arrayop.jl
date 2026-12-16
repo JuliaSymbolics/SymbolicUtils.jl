@@ -600,6 +600,8 @@ end
         (c2[:, 2:3][1, :], 4 .* bv[2:3]),
         (c3[1, :], 10 .* bv[2:3]),
         (empty[1, 1:3], zeros(3)),
+        ((@arrayop (i,) A[i, j] i in 2:3 j in 2:1)[:], zeros(2)),
+        ((@arrayop (i, l) (A[i, j] - A[2, j] + b[l]) i in 2:3 j in 2:1)[1, :], zeros(3)),
     )
     for (expr, expected) in cases
         @test [evaluate(expr[k]) for k in eachindex(expected)] == expected

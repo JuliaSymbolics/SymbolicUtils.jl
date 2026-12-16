@@ -539,6 +539,9 @@ function _reduce_eliminated_idxs(expr::BasicSymbolic{T}, output_idx::OutIdxT{T},
         for i in collapsed
             push!(collapsed_ranges, new_ranges[i])
         end
+        if Code.zero_is_identity(reduce) && any(i -> isempty(get(ranges, i, 1:1)), collapsed)
+            return Const{T}(0)
+        end
         return mapreduce(reduce, Iterators.product(collapsed_ranges...)) do iidxs
             for (idx, ii) in zip(iidxs, collapsed)
                 subrules[ii] = idx

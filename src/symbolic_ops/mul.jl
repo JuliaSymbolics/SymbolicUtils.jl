@@ -253,7 +253,8 @@ function _mul_combine_small(::Type{T}, buf::ACDict{T}, muls::Vector{ACDict{T}}, 
     return result
 end
 
-function _mul_worker!(::Type{T}, num_coeff, den_coeff, num_dict, den_dict, term) where {T}
+function _mul_worker!(::Type{T}, num_coeff, den_coeff, num_dict, den_dict, term,
+                      zref::Base.RefValue{Int} = Ref(0)) where {T}
     @nospecialize term
     if term isa BasicSymbolic{T}
         @match term begin
@@ -261,26 +262,26 @@ function _mul_worker!(::Type{T}, num_coeff, den_coeff, num_dict, den_dict, term)
             BSImpl.AddMul(; coeff, dict, variant) && if variant == AddMulVariant.MUL end => begin
                 num_coeff[] *= coeff
                 for (k, v) in dict
-                    _accumulate!(num_dict, k, v)
+                    _accumulate!(num_dict, k, v, zref)
                 end
             end
             BSImpl.Term(; f, args) && if f === (^) && !isconst(args[1]) && isconst(args[2]) end => begin
                 base, exp = args
-                _accumulate!(num_dict, base, unwrap_const(exp))
+                _accumulate!(num_dict, base, unwrap_const(exp), zref)
             end
             BSImpl.Div(; num, den) => begin
-                _mul_worker!(T, num_coeff, den_coeff, num_dict, den_dict, num)
-                _mul_worker!(T, den_coeff, num_coeff, den_dict, num_dict, den)
+                _mul_worker!(T, num_coeff, den_coeff, num_dict, den_dict, num, zref)
+                _mul_worker!(T, den_coeff, num_coeff, den_dict, num_dict, den, zref)
             end
             x => begin
-                _accumulate!(num_dict, x, 1)
+                _accumulate!(num_dict, x, 1, zref)
             end
         end
     elseif term isa BasicSymbolic{SymReal} || term isa BasicSymbolic{SafeReal} || term isa BasicSymbolic{TreeReal}
         error(LazyString("Cannot operate on symbolics with different vartypes. Found `", T, "` and `", vartype(term), "`."))
     elseif term isa AbstractIrrational
         base = BSImpl.Term{T}(identity, ArgsT{T}((Const{T}(term),)); type = Real, shape = ShapeVecT())
-        _accumulate!(num_dict, base, 1)
+        _accumulate!(num_dict, base, 1, zref)
     else
         num_coeff[] *= term
     end
@@ -361,8 +362,8 @@ function _mul_flat_terms(::Type{T}, mwb::MulWorkerBuffer{T}, terms, type::TypeT)
             _mul_accumulate_flat!(T, nfk, nfv, num_coeff, den_coeff, dfk, dfv, term)
         end
     end
-    num_dict = isempty(nfk) ? ACDict{T}() : VecDict_combine(nfk, nfv, mwb.nkeyhashes, mwb.nperm)::ACDict{T}
-    den_dict = isempty(dfk) ? ACDict{T}() : VecDict_combine(dfk, dfv, mwb.dkeyhashes, mwb.dperm)::ACDict{T}
+    num_dict = isempty(nfk) ? ACDict{T}() : VecDict_combine(nfk, nfv, mwb.nkeyhashes, mwb.nperm; dropzeros = true)::ACDict{T}
+    den_dict = isempty(dfk) ? ACDict{T}() : VecDict_combine(dfk, dfv, mwb.dkeyhashes, mwb.dperm; dropzeros = true)::ACDict{T}
     return num_dict, den_dict, type, arrterms
 end
 
@@ -388,6 +389,11 @@ function _mul_small_terms(::Type{T}, mwb::MulWorkerBuffer{T}, terms, type::TypeT
         end
     end
     if !needs_merge
+        # zero exponents arise when the same key accumulates to zero within one
+        # side (e.g. x^2 * x^-2 with true negative-exponent ^ terms); zref tracks
+        # them so they can be dropped — the num/den cancellation scan only zeros
+        # entries across sides and its filtering is gated on `anycancelled`.
+        zref = Ref(0)
         for term in terms
             term = unwrap(term)
             if _is_array_of_symbolics(term)
@@ -396,7 +402,7 @@ function _mul_small_terms(::Type{T}, mwb::MulWorkerBuffer{T}, terms, type::TypeT
             type = promote_symtype(*, type, symtype(term))::TypeT
             if is_array_shape(shape(term))
                 coeff, arrterm = _split_arrterm_scalar_coeff(T, term)
-                _mul_worker!(T, num_coeff, den_coeff, num_dict, den_dict, coeff)
+                _mul_worker!(T, num_coeff, den_coeff, num_dict, den_dict, coeff, zref)
                 if iscall(arrterm) && operation(arrterm) === (*)
                     append!(arrterms, arguments(arrterm))
                 else
@@ -404,7 +410,11 @@ function _mul_small_terms(::Type{T}, mwb::MulWorkerBuffer{T}, terms, type::TypeT
                 end
                 continue
             end
-            _mul_worker!(T, num_coeff, den_coeff, num_dict, den_dict, term)
+            _mul_worker!(T, num_coeff, den_coeff, num_dict, den_dict, term, zref)
+        end
+        if zref[] > 0
+            _vecdict_filter!((k, v) -> !_iszero(v), num_dict)
+            _vecdict_filter!((k, v) -> !_iszero(v), den_dict)
         end
     else
         nummuls = ACDict{T}[]

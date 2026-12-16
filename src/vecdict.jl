@@ -589,9 +589,3 @@ function _accumulate!(h::VecDict{K}, key::K, val, zref::Base.RefValue{Int}) wher
     end
     return h
 end
-
-# Zero-valued results are left in place — callers that need them gone filter
-# afterwards.
-function _accumulate!(h::VecDict{K}, key::K, val) where {K}
-    return _accumulate!(h, key, val, Ref(0))
-end

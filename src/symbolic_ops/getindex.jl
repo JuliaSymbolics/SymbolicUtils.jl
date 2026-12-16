@@ -318,7 +318,9 @@ function __stable_getindex(arr::BasicSymbolic{T}, sidxs::StableIndex{I}) where {
     type = eltype(symtype(arr))::TypeT
     newshape = ShapeVecT()
     @match arr begin
-        BSImpl.ArrayOp(; output_idx, expr, ranges, reduce, term) && if !any(((newidx, outidx),) -> unwrap_const(newidx) isa BasicSymbolic{T} && haskey(ranges, outidx), zip(idxs, output_idx)) end => begin
+        # A symbolic position into a ranged output becomes a `getindex` term, which generated
+        # code evaluates correctly only if it honours the ranges.
+        BSImpl.ArrayOp(; output_idx, expr, ranges, reduce, term) && if !(Code.honours_ranges(expr, reduce) && any(((newidx, outidx),) -> unwrap_const(newidx) isa BasicSymbolic{T} && haskey(ranges, outidx), zip(idxs, output_idx))) end => begin
             subrules = Dict{BasicSymbolic{T}, Union{BasicSymbolic{T}, Int}}()
             empty!(subrules)
             idxsym_idx = 1
@@ -344,24 +346,6 @@ function __stable_getindex(arr::BasicSymbolic{T}, sidxs::StableIndex{I}) where {
             return BSImpl.Term{T}(getindex, args; type, shape = newshape)
         end
     end
-end
-
-# `:` used to drop an output range, so generated code looped over the whole axis and threw
-# if the output did not cover it. When the range values are all valid positions codegen
-# cannot tell, so do not turn that error into a zero-initialised result here.
-function keeps_range_on_colon(expr::BasicSymbolic{T}, idx, r, reduce) where {T}
-    Code.zero_is_identity(reduce) && return true
-    (isempty(r) || minimum(r) != 1 || maximum(r) != length(r)) && return true
-    # Dropping a `1:n` range changes no element.
-    step(r) == 1 && return false
-    axes_ranges = RangesT{T}()
-    Code.unidealize_indices(expr, RangesT{T}(), axes_ranges)
-    length(get(axes_ranges, idx, r)) == length(r) && return true
-    throw(ArgumentError("""
-    Cannot slice an `ArrayOp` which reduces with `$reduce` with `:` along the output range \
-    `$r`, since it is shorter than the axis and generated code would give wrong values. \
-    See https://github.com/JuliaSymbolics/SymbolicUtils.jl/issues/1159.
-    """))
 end
 
 function _getindex(::Type{T}, arr::BasicSymbolic{T}, idxs::Union{BasicSymbolic{T}, Int, AbstractRange{Int}, Colon}...) where {T}
@@ -454,6 +438,9 @@ function _getindex(::Type{T}, arr::BasicSymbolic{T}, idxs::Union{BasicSymbolic{T
             new_ranges = RangesT{T}()
             idxsym_idx = 1
             idxsym = idxs_for_arrayop(T)
+            # Where generated code does not honour the ranges, slice as before.
+            default_ranges = RangesT{T}()
+            keep_ranges = Code.honours_ranges(expr, reduce, default_ranges)
             # Renaming an output index to one of these would capture it.
             is_reduction_idx = k -> !any(isequal(k), output_idx) &&
                 (haskey(ranges, k) || query(isequal(k), expr))
@@ -471,7 +458,7 @@ function _getindex(::Type{T}, arr::BasicSymbolic{T}, idxs::Union{BasicSymbolic{T
                         end
                         push!(new_output_idx, new_out_idx)
                         idxsym_idx += 1
-                        if haskey(ranges, outidx) && keeps_range_on_colon(expr, outidx, ranges[outidx], reduce)
+                        if keep_ranges && haskey(ranges, outidx)
                             new_ranges[new_out_idx] = ranges[outidx]
                         end
                     elseif newidx isa AbstractRange{Int}
@@ -508,37 +495,13 @@ function _getindex(::Type{T}, arr::BasicSymbolic{T}, idxs::Union{BasicSymbolic{T
                 result = substitute(new_expr, subrules; filterer = !isarrayop)
                 return result
             else
-                is_reduced = k -> !any(isequal(k), output_idx)
-                is_empty_slice = newshape isa ShapeVecT && any(isempty, newshape)
                 new_expr = substitute(expr, subrules; filterer = !isarrayop)
-                if !is_empty_slice && !isempty(new_ranges)
-                    default_ranges = RangesT{T}()
-                    dropped = Code.unidealize_indices(expr, filter(((k, _),) -> !is_reduced(k), ranges), default_ranges)
-                    # Fixing an output index can cancel a reduced one, or the accesses that
-                    # give it its range.
-                    sliced_ranges = RangesT{T}()
-                    Code.unidealize_indices(new_expr, RangesT{T}(), sliced_ranges)
-                    lost = any(merge(default_ranges, ranges)) do (k, r)
-                        is_reduced(k) && query(isequal(k), expr) &&
-                            (query(isequal(k), new_expr) ? get(sliced_ranges, k, nothing) != r : length(r) != 1)
+                # Fixing an output index can cancel a reduction index or the accesses that give
+                # it its range, so make every reduction range explicit.
+                if keep_ranges
+                    for (k, r) in merge(default_ranges, ranges)
+                        any(isequal(k), output_idx) || (new_ranges[k] = r)
                     end
-                    if lost || !isequal(dropped, Code.unidealize_indices(expr, ranges, RangesT{T}())) ||
-                            any(((k, r),) -> is_reduced(k) && get(default_ranges, k, nothing) != r &&
-                                !(length(r) == 1 && !query(isequal(k), expr)), ranges)
-                        throw(ArgumentError("""
-                        Slicing an `ArrayOp` into an array with an explicitly ranged output index \
-                        is not supported when it reduces over an explicit index range other than \
-                        the full axis, or when fixing an index cancels a reduced one, since the \
-                        slice would not keep the reduction range. Index \
-                        its elements with integers instead, or write the slice as an `@arrayop` \
-                        with the ranges it needs.
-                        """))
-                    end
-                end
-                # With no ranged output index left to restrict, the slice can carry the
-                # reduction ranges instead of widening them to the full axes.
-                if isempty(new_ranges)
-                    merge!(new_ranges, filter(((k, _),) -> is_reduced(k), ranges))
                 end
                 if term !== nothing
                     term = getindex(term, idxs...)

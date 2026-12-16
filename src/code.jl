@@ -519,6 +519,15 @@ function unidealize_indices(expr::BasicSymbolic{T}, ranges, new_ranges) where {T
     return maketerm(typeof(expr), getindex, args, nothing)
 end
 
+# Generated code reduces into a zeroed buffer, which only a sum may start from (#1159), and
+# reads an offset axis through an explicitly ranged index as if it were one-based. Only where
+# neither applies does it honour every explicit range of `expr`; `defaults` receives the
+# ranges of its unranged indices.
+function honours_ranges(expr::BasicSymbolic{T}, reducer, defaults = RangesT{T}()) where {T}
+    (reducer === (+) || reducer === Base.add_sum) || return false
+    return isequal(unidealize_indices(expr, RangesT{T}(), defaults), expr)
+end
+
 # The one-based position in an `ArrayOp`'s output that loop variable `idx` (symbolic, or its
 # generated `Symbol`) writes while iterating over its explicit range `r` (`nothing` if none).
 function arrayop_output_position(idx, r)
@@ -538,26 +547,6 @@ function range_position(i::Int, start::Int, stride::Int)
     return div(offset, abs(stride) % UInt) % Int + 1
 end
 
-# Generated code reduces into a zeroed buffer, which only a sum may start from (#1159).
-zero_is_identity(reducer) = reducer === (+) || reducer === Base.add_sum
-
-# A range whose values are not positions in the output used to throw when written, so keep
-# that an error for the reductions that would otherwise silently start from zero.
-function check_arrayop_reducer(output_idx, ranges, reducer, sh)
-    zero_is_identity(reducer) && return
-    (any(isempty, sh) || any(isempty, values(ranges))) && return
-    for idx in output_idx
-        r = get(ranges, idx, nothing)
-        (r === nothing || (minimum(r) >= 1 && maximum(r) <= length(r))) && continue
-        throw(ArgumentError("""
-        Cannot generate code for an `ArrayOp` which reduces with `$reducer` into the output \
-        range `$r`: the output buffer starts at zero, which gives wrong values for reductions \
-        other than a sum. See https://github.com/JuliaSymbolics/SymbolicUtils.jl/issues/1159.
-        """))
-    end
-    return
-end
-
 function inplace_expr(x::BasicSymbolic{T}, outsym) where {T}
     # TODO:
     # if x.term !== nothing
@@ -571,13 +560,15 @@ function inplace_expr(x::BasicSymbolic{T}, outsym) where {T}
     end
     sh = shape(x)
     ranges = x.ranges
-    check_arrayop_reducer(x.output_idx, ranges, x.reduce, sh)
     new_ranges = RangesT{T}()
     new_expr = unidealize_indices(x.expr, ranges, new_ranges)
     loopvar_order = unique!(filter(x -> x isa BasicSymbolic{T}, vcat(reverse(x.output_idx), collect(keys(ranges)), collect(keys(new_ranges)))))
 
     if is_array_shape(sh)
-        out_positions = map(i -> arrayop_output_position(i, get(ranges, i, nothing)), x.output_idx)
+        # Unless the ranges are honoured, write to the loop value as before, which throws for
+        # most ranges that are not positions.
+        honours = honours_ranges(x.expr, x.reduce)
+        out_positions = map(i -> arrayop_output_position(i, honours ? get(ranges, i, nothing) : nothing), x.output_idx)
         inner_expr = SetArray(false, outsym, [AtIndex(term(CartesianIndex, out_positions...), term(x.reduce, term(getindex, outsym, out_positions...), new_expr))])
     else
         inner_expr = Assignment(outsym, term(x.reduce, outsym, new_expr))

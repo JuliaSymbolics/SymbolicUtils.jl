@@ -402,7 +402,6 @@ function hoist_invariant_arrays!(cs::CodegenState{T}, ex::BasicSymbolic{T}) wher
 end
 
 function codegen_function!(::Type{ArrayOp{T}}, cs::CodegenState{T}, expr::BasicSymbolic{T}, expr_idx::Integer) where {T}
-    check_arrayop_reducer(expr.output_idx, expr.ranges, expr.reduce, shape(expr))
     _allocator = get_allocator!(cs, zeros)
     output_buffer = codegen_allocator_call!(cs, _allocator, expr, expr_idx)
 
@@ -415,6 +414,9 @@ function codegen_function!(::Type{ArrayOp{T}}, cs::CodegenState{T}, expr::BasicS
     new_ranges = RangesT{T}()
     new_expr = unidealize_indices(innerexpr, ranges, new_ranges)
     hoist_invariant_arrays!(cs, new_expr)
+    # Unless the ranges are honoured, write to the loop value as before, which throws for most
+    # ranges that are not positions.
+    out_ranges = honours_ranges(innerexpr, reducer) ? ranges : RangesT{T}()
 
     scoped_cs, bm = enter_scope(cs)
 
@@ -434,7 +436,7 @@ function codegen_function!(::Type{ArrayOp{T}}, cs::CodegenState{T}, expr::BasicS
             # so we never populate `loopvar_order`.
             output_idx = val::SymbolicUtils.OutIdxT{T}
             @union_split_smallvec output_idx for i in output_idx
-                push!(index_expr.args, arrayop_output_position(scoped_cs(i), get(ranges, i, nothing)))
+                push!(index_expr.args, arrayop_output_position(scoped_cs(i), get(out_ranges, i, nothing)))
                 if i isa BasicSymbolic{T}
                     push!(loopvar_order, i)
                 end
@@ -451,7 +453,7 @@ function codegen_function!(::Type{ArrayOp{T}}, cs::CodegenState{T}, expr::BasicS
                     BSImpl.Const(; val) => push!(index_expr.args, val::Int)
                     # Symbolic index - parallel loop
                     _ => begin
-                        push!(index_expr.args, arrayop_output_position(scoped_cs(out_idx), get(ranges, out_idx, nothing)))
+                        push!(index_expr.args, arrayop_output_position(scoped_cs(out_idx), get(out_ranges, out_idx, nothing)))
                         push!(loopvar_order, out_idx)
                     end
                 end

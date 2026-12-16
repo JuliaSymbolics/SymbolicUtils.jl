@@ -58,8 +58,8 @@ VecDict{K}() where {K} = VecDict{K, Number}()
 """
     $(TYPEDSIGNATURES)
 
-Sort parallel key/value vectors by key hash into a `VecDict`. The input vectors
-are captured, not copied — they must be freshly allocated.
+Sort parallel key/value vectors by key hash into a `VecDict`, deduplicating
+repeated keys (last value wins).
 """
 function (::Type{VecDict{K, V}})(keys::Vector{K}, vals::Vector{V}) where {K, V}
     length(keys) == length(vals) ||
@@ -69,8 +69,9 @@ function (::Type{VecDict{K, V}})(keys::Vector{K}, vals::Vector{V}) where {K, V}
     if n == 1
         return VecDict{K, V}(UInt[hash(keys[1])], copy(keys), copy(vals))
     end
-    # duplicate keys combine last-wins, matching `Dict` semantics
-    return VecDict_combine(keys, vals, Vector{UInt}(undef, n), Vector{Int}(undef, n); combine = (a, b) -> b)
+    # duplicate keys combine last-wins, matching `Dict` semantics; inputs are
+    # copied before combining since `VecDict_combine` permutes them in place
+    return VecDict_combine(copy(keys), copy(vals), Vector{UInt}(undef, n), Vector{Int}(undef, n); combine = (a, b) -> b)
 end
 VecDict{K}(keys::Vector{K}, vals::Vector{Number}) where {K} = VecDict{K, Number}(keys, vals)
 

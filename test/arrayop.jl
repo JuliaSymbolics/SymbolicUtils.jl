@@ -1,5 +1,5 @@
 using SymbolicUtils
-using SymbolicUtils: BasicSymbolic, Term, Const, ArgsT, ShapeVecT, scalarize, symtype, isarrayop, shape
+using SymbolicUtils: BasicSymbolic, Term, Const, ArgsT, ShapeVecT, scalarize, symtype, isarrayop, shape, idxs_for_arrayop, ArrayOp
 using SymbolicUtils.Code
 using LinearAlgebra
 using Test
@@ -673,4 +673,18 @@ end
     @test Base.invokelatest(eval(toexpr(thunk)), av) == av[1:2]
     @test Base.invokelatest(eval(Code.fast_toexpr(thunk, Code.IRStructure{SymReal}(), Dict{Any, Any}())), av) == av[1:2]
     @test_throws ArgumentError (@arrayop (i,) (a[i] + a[j] - a[j]) i in 1:2 j in 1:2)[:]
+end
+
+@testset "ArrayOp with a literal output index can be rebuilt" begin
+    @syms A[1:3] B[1:3]
+    i = idxs_for_arrayop(SymReal)[1]
+
+    single = ArrayOp{SymReal}([1], A[2]^2, +, nothing, Dict())
+    @test isequal(scalarize(substitute(single, Dict(A => B))), [B[2]^2])
+
+    mixed = ArrayOp{SymReal}([i, 1], A[i]^2, +, nothing, Dict(i => 1:3))
+    @test isequal(scalarize(substitute(mixed, Dict(A => B))), reshape([B[k]^2 for k in 1:3], 3, 1))
+
+    constant = ArrayOp{SymReal}([1], Const{SymReal}(0.0), +, nothing, Dict())
+    @test unwrap_const.(scalarize(substitute(constant, Dict(A => B); fold = Val(true)))) == [0.0]
 end

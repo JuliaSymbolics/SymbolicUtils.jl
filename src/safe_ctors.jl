@@ -123,10 +123,8 @@ preferred over the `BSImpl.AddMul{T}` constructor.
         if _isone(v)
             @match k begin
                 BSImpl.AddMul(; coeff = c2, dict = d2, variant) && if variant === AddMulVariant.ADD end => begin
-                    empty!(dict)
-                    for (k, v) in d2
-                        dict[k] = -v
-                    end
+                    dict = copy(d2)
+                    map!(-, dict.vals, dict.vals)
                     return BSImpl.AddMul{T}(-c2, dict, variant; kw...)
                 end
                 _ => nothing
@@ -602,12 +600,12 @@ function ArrayOp{T}(output_idx, expr, reduce, term, ranges; metadata = nothing, 
     else
         type = Array{symtype(expr), length(output_idx)}
     end
-    output_idx = unwrap_args(collect(unwrap(output_idx)))
-    expr = unwrap(expr)
+    output_idx = parse_output_idxs(T, collect(unwrap(output_idx)))
+    expr = Const{T}(unwrap(expr))
     ranges = unwrap_dict(unwrap_const(ranges))
     reduce = unwrap_const(reduce)
     term = unwrap_const(unwrap(term))
-    sh = arrayop_shape(collect(unwrap(output_idx)), unwrap(expr), unwrap_const(ranges))
+    sh = arrayop_shape(output_idx, unwrap(expr), unwrap_const(ranges))
     if term !== nothing && shape(term) != sh
         throw(ArgumentError(LazyString(
             "Shape of `term` ", term, " provided to `ArrayOp` (",

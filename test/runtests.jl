@@ -56,6 +56,7 @@ if GROUP == "Core"
             @safetestset "Fuzz" begin include("fuzz.jl") end
             @safetestset "Adjoints" begin include("adjoints.jl") end
             @safetestset "Hash Consing" begin include("hash_consing.jl") end
+            @safetestset "VecDict" begin include("vecdict.jl") end
             @safetestset "Cache macro" begin include("cache_macro.jl") end
             @safetestset "Recursive utilities" begin include("recursive_utils.jl") end
             @safetestset "Misc" begin include("misc.jl") end

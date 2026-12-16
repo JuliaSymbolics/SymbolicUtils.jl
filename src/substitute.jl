@@ -539,6 +539,8 @@ function _reduce_eliminated_idxs(expr::BasicSymbolic{T}, output_idx::OutIdxT{T},
         for i in collapsed
             push!(collapsed_ranges, new_ranges[i])
         end
+        # A sum over an explicit empty range is zero. An empty axis is left to throw, since a
+        # `mapreduce` `init` is kept only in the stored term.
         if Code.zero_is_identity(reduce) && any(i -> isempty(get(ranges, i, 1:1)), collapsed)
             return Const{T}(0)
         end

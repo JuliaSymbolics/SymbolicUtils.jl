@@ -178,7 +178,7 @@ function _mul_accumulate_flat!(::Type{T}, keys::Vector{BasicSymbolic{T}}, vals::
                 push!(vals, 1)
             end
         end
-    elseif term isa BasicSymbolic{SymReal} || term isa BasicSymbolic{SafeReal}
+    elseif term isa BasicSymbolic{SymReal} || term isa BasicSymbolic{SafeReal} || term isa BasicSymbolic{TreeReal}
         error(LazyString("Cannot operate on symbolics with different vartypes. Found `", T, "` and `", vartype(term), "`."))
     elseif term isa AbstractIrrational
         base = BSImpl.Term{T}(identity, ArgsT{T}((Const{T}(term),)); type = Real, shape = ShapeVecT())
@@ -216,7 +216,7 @@ function _mul_classify!(::Type{T}, muls::Vector{ACDict{T}}, singles::Vector{Tupl
                 push!(singles, (x, 1))
             end
         end
-    elseif term isa BasicSymbolic{SymReal} || term isa BasicSymbolic{SafeReal}
+    elseif term isa BasicSymbolic{SymReal} || term isa BasicSymbolic{SafeReal} || term isa BasicSymbolic{TreeReal}
         error(LazyString("Cannot operate on symbolics with different vartypes. Found `", T, "` and `", vartype(term), "`."))
     elseif term isa AbstractIrrational
         base = BSImpl.Term{T}(identity, ArgsT{T}((Const{T}(term),)); type = Real, shape = ShapeVecT())
@@ -276,7 +276,7 @@ function _mul_worker!(::Type{T}, num_coeff, den_coeff, num_dict, den_dict, term)
                 _accumulate!(num_dict, x, 1)
             end
         end
-    elseif term isa BasicSymbolic{SymReal} || term isa BasicSymbolic{SafeReal}
+    elseif term isa BasicSymbolic{SymReal} || term isa BasicSymbolic{SafeReal} || term isa BasicSymbolic{TreeReal}
         error(LazyString("Cannot operate on symbolics with different vartypes. Found `", T, "` and `", vartype(term), "`."))
     elseif term isa AbstractIrrational
         base = BSImpl.Term{T}(identity, ArgsT{T}((Const{T}(term),)); type = Real, shape = ShapeVecT())

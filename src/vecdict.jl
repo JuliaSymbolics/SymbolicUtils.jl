@@ -143,26 +143,27 @@ end
 Returns `(idx, found)`: `idx` is the index of `k` if `found`, else the sorted
 insertion point.
 """
-@inline function _vecdict_search(d::VecDict{K}, k::K) where {K}
+@inline function _vecdict_search(d::VecDict, k)
     return _vecdict_search_hashed(d, k, hash(k)::UInt)
 end
 
-function Base.haskey(d::VecDict{K}, k::K) where {K}
+function Base.haskey(d::VecDict, k)
     _vecdict_search(d, k)[2]
 end
 
-function Base.getindex(d::VecDict{K}, k::K) where {K}
+function Base.getindex(d::VecDict, k)
     idx, found = _vecdict_search(d, k)
     found || throw(KeyError(k))
     return @inbounds d.vals[idx]
 end
 
-function Base.get(d::VecDict{K}, k::K, default) where {K}
+function Base.get(d::VecDict, k, default)
     idx, found = _vecdict_search(d, k)
     return found ? @inbounds(d.vals[idx]) : default
 end
 
-function Base.setindex!(d::VecDict{K, V}, v, k::K) where {K, V}
+function Base.setindex!(d::VecDict{K, V}, v, k) where {K, V}
+    k = convert(K, k)::K
     v = convert(V, v)::V
     h = hash(k)::UInt
     idx, found = _vecdict_search_hashed(d, k, h)
@@ -177,7 +178,7 @@ function Base.setindex!(d::VecDict{K, V}, v, k::K) where {K, V}
 end
 
 # `_vecdict_search` with the key hash precomputed.
-@inline function _vecdict_search_hashed(d::VecDict{K}, k::K, h::UInt) where {K}
+@inline function _vecdict_search_hashed(d::VecDict, k, h::UInt)
     hashes = d.keyhashes
     ks = d.keys
     n = length(hashes)
@@ -217,7 +218,7 @@ end
     return (lo, false)
 end
 
-function Base.delete!(d::VecDict{K}, k::K) where {K}
+function Base.delete!(d::VecDict, k)
     idx, found = _vecdict_search(d, k)
     if found
         deleteat!(d.keyhashes, idx)
@@ -318,7 +319,7 @@ function Base.:(==)(d1::VecDict, d2::VecDict)
     for (k1, v1) in d1
         idx, found = _vecdict_search(d2, k1)
         found || return false
-        (@inbounds(d2.vals[idx]) == v1)::Bool || return false
+        (@inbounds(d2.vals[idx]) == v1) === true || return false
     end
     return true
 end

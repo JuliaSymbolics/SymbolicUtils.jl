@@ -232,11 +232,16 @@ end
 # fresh objects — the caller's ownership-transfer protocol depends on this.
 function _mul_combine_small(::Type{T}, buf::ACDict{T}, muls::Vector{ACDict{T}}, singles::Vector{Tuple{BasicSymbolic{T}, Number}}) where {T}
     acc = nothing
-    for md in muls
+    nmuls = length(muls)
+    for idx in 1:nmuls
+        md = muls[idx]
         if acc === nothing
-            acc = copy(md)
+            # merging never mutates its operands, so the first operand is only
+            # copied when it is the final accumulation target — further merges
+            # replace it wholesale, and singles insertion/cancellation mutate
+            acc = nmuls == 1 ? copy(md) : md
         else
-            acc = merge_vecdicts(acc, md)
+            acc = merge_vecdicts(acc, md; dropzeros = true)
         end
     end
     result = acc === nothing ? buf : acc::ACDict{T}
@@ -480,6 +485,7 @@ function (mwb::MulWorkerBuffer{T})(terms) where {T}
     # skipped without probing.
     nh = num_dict.keyhashes
     dh = den_dict.keyhashes
+    anycancelled = false
     if !isempty(nh) && !isempty(dh)
         nk = num_dict.keys
         nv = num_dict.vals
@@ -516,6 +522,7 @@ function (mwb::MulWorkerBuffer{T})(terms) where {T}
                         nv[i] = 0
                         dv[matchj] = denexp - numexp
                     end
+                    anycancelled = true
                 end
                 # den keys in this tie run that matched nothing are passed over
                 # naturally once the numerator hash moves past them; matched keys
@@ -524,8 +531,10 @@ function (mwb::MulWorkerBuffer{T})(terms) where {T}
             end
         end
     end
-    _vecdict_filter!((k, v) -> !_iszero(v), num_dict)
-    _vecdict_filter!((k, v) -> !_iszero(v), den_dict)
+    if anycancelled
+        _vecdict_filter!((k, v) -> !_iszero(v), num_dict)
+        _vecdict_filter!((k, v) -> !_iszero(v), den_dict)
+    end
 
     ntrivialcoeff = _isone(num_coeff[])::Bool
     dtrivialcoeff = _isone(den_coeff[])::Bool

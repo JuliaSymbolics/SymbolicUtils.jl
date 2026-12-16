@@ -197,6 +197,205 @@ end
     @test simplify_fractions((1.0 + 0.5*x - x^2) / ((1//2)*x^2 - 1)) isa Any
 end
 
+@testset "small float coefficients are not cancelled against sqrt (#1050)" begin
+    @syms x
+    numeval(ex, v) = Core.eval(Main, SymbolicUtils.Code.toexpr(substitute(ex, Dict(x => v))))
+    e = 1.0e-9 * (3.0 + 5.0x) / sqrt(1 + x)
+    s = simplify(e)
+    @test isequal(s, e)
+    @test isequal(simplify_fractions(e), e)
+    @test !isequal(s, 5.0e-9 * sqrt(1 + x))
+    for v in (2.0, 0.0, -0.5)
+        @test numeval(s, v) ≈ numeval(e, v) rtol = 1.0e-12
+        @test abs(numeval(s, v) - 5.0e-9 * sqrt(1 + v)) / abs(numeval(e, v)) > 0.05
+    end
+    e2 = 9.44e-8 * (3.945e-5 + 4.72e-8 * x) / (2 * sqrt(1.0 + x))
+    s2 = simplify(e2)
+    @test isequal(s2, e2)
+    @test !isequal(s2, 2.22784e-15 * sqrt(1.0 + x))
+    @test numeval(s2, 2.0) ≈ numeval(e2, 2.0) rtol = 1.0e-12
+    e3 = 1.0e-8 * (3.0 + 5.0x) / sqrt(1 + x)
+    @test isequal(simplify(e3), e3)
+end
+
+@testset "float cancellation preserves Float64 result type" begin
+    @syms x::Real
+    e = (0.5x^2 + 0.75x + 0.25) / (x + 1)
+    s = simplify(e)
+    @test isequal(s, 0.25 + 0.5x)
+    c0 = unwrap_const(substitute(s, Dict(x => 0)))
+    @test c0 isa Float64
+    @test c0 == 0.25
+    c03 = unwrap_const(substitute(s, Dict(x => 0.3)))
+    @test c03 isa Float64
+    @test c03 ≈ 0.25 + 0.5 * 0.3
+    e2 = (0.5x^2 + 0.75x + 0.25) / ((1 // 2) * x + 1 // 2)
+    s2 = simplify(e2)
+    @test unwrap_const(substitute(s2, Dict(x => 0))) isa Float64
+    @test unwrap_const(substitute(s2, Dict(x => 0.3))) isa Float64
+end
+
+_val(ex, d) = unwrap_const(substitute(ex, d))
+
+_exact_lit(c::AbstractFloat) = Rational{BigInt}(c)
+_exact_lit(c::Complex{<:AbstractFloat}) = complex(_exact_lit(real(c)), _exact_lit(imag(c)))
+_exact_lit(c::Expr) = Expr(c.head, map(_exact_lit, c.args)...)
+_exact_lit(c) = c
+# Value of `ex` in exact rational arithmetic, reading every float as its exact value.
+function _exact_val(ex, vals::Pair{Symbol}...)
+    binds = [:($k = $(Rational{BigInt}(v))) for (k, v) in vals]
+    return Core.eval(Main, Expr(:let, Expr(:block, binds...), _exact_lit(SymbolicUtils.Code.toexpr(ex))))
+end
+
+@testset "float gcd cancellation is exact at every scale (#1050)" begin
+    @syms x::Real
+    sameval(s, e) = all(v -> _exact_val(s, :x => v) == _exact_val(e, :x => v), (3 // 10, -7 // 10, 5 // 2))
+
+    rng = Random.MersenneTwister(721)
+    for _ in 1:40
+        c = randn(rng, 5) .* 10.0^rand(rng, -12:3)
+        e = (c[1] + c[2] * x + c[3] * x^2) / (1 // 3 + c[4] * x + c[5] * x^2)
+        @test sameval(simplify(e), e)
+    end
+
+    for a in (2.0^-40, 1.0, 2.0^40)
+        e = (a * x^2 + 3a * x + 2a) / (x + 1)
+        s = simplify(e)
+        @test !SymbolicUtils.isdiv(s)
+        @test sameval(s, a * x + 2a)
+    end
+    # `3a` rounds, so `x + 1` does not divide the numerator.
+    for a in (1.0e-12, 0.1)
+        @test Rational{BigInt}(3a) != 3 * Rational{BigInt}(a)
+        e = (a * x^2 + 3a * x + 2a) / (x + 1)
+        @test isequal(simplify(e), e)
+    end
+
+    e = (1.0e100 * x^2 + 2.0e100 * x + 1.0e100) / (1.0e-100 * x^2 + 3.0e-100 * x + 2.0e-100)
+    @test sameval(simplify(e), e)
+    a, b = 2.0^300, 2.0^-300
+    e = (a * x^2 + 2a * x + a) / (b * x^2 + 3b * x + 2b)
+    s = simplify(e)
+    @test !isequal(s, e)
+    @test sameval(s, e)
+    @test sameval(s, 2.0^600 * (x + 1) / (x + 2))
+end
+
+@testset "exact float gcd does not invent common factors" begin
+    @syms x::Real
+    for a in (2.0^30 + 0.5, 0.5)
+        e = (a * x + nextfloat(a)) / (x + 1)
+        @test isequal(simplify(e), e)
+    end
+    @test Rational{BigInt}(0.1) + Rational{BigInt}(0.2) != Rational{BigInt}(0.3)
+    e = (0.1x^2 + 0.3x + 0.2) / (x + 1)
+    @test isequal(simplify(e), e)
+end
+
+@testset "verified gcd cancellation keeps mixed and complex coefficient domains" begin
+    @syms x::Real y::Real
+    for a in (big(1) // big(10)^400, big(10)^400 // big(3), big(2)^1100)
+        e = (a + 0.5x + a * x^2 + 0.5x^3) / (x^2 + 1)
+        s = simplify(e)
+        @test _exact_val(s, :x => 0) == a
+        @test _exact_val(s, :x => 3 // 10) == _exact_val(e, :x => 3 // 10)
+        # Only the integer `a` converts to a float without rounding.
+        @test SymbolicUtils.isdiv(s) == (a isa Rational)
+    end
+
+    @testset for e in (
+            (0.5 + (1 + im) * x) / (x + 1), ((1 + im) + 0.5x) / (x + 1),
+            (0.5x^2 + 0.75x + 0.25) / ((1 + im) * x + (1 + im)),
+            ((1 + im) * x^2 + (1 + im) * x) / (x + 1),
+        )
+        s = simplify(e)
+        @test _exact_val(s, :x => 3 // 10) == _exact_val(e, :x => 3 // 10)
+    end
+
+    D = Int64(2)^40
+    e = ((x + 1 // D)^2 + 0.5 * y * (x + 1 // D)) / (x + 1 // D)
+    s = simplify(e)
+    @test !SymbolicUtils.isdiv(s)
+    @test _val(s, Dict(x => 0.3, y => 0.2)) isa Float64
+    @test _exact_val(s, :x => 3 // 10, :y => 1 // 5) == 3 // 10 + 1 // D + 1 // 10
+end
+
+@testset "mixed rational and float coefficients cancel only exactly" begin
+    @syms x::Real
+    # 1//10 rounds to 0.1 == 0.5 * 0.2 in the float gcd, but 1//10 != 0.5 * 0.2.
+    @test 1 // 10 != Rational{BigInt}(0.5) * Rational{BigInt}(0.2)
+    e = (0.5x + 1 // 10) / (x + 0.2)
+    @test isequal(simplify(e), e)
+    @test unwrap_const(simplify((0.5x + 1 // 4) / (x + 0.5))) === 0.5
+end
+
+@testset "float cancellation does not drop small coefficients (#1050)" begin
+    @syms x::Real
+    for (a, c) in ((1.0e20, 1.5), (2.0^30 + 0.5, 1.0e-4), (1.0e300, 1.5))
+        e = (a * x^2 + a * x + c) / (x + 1)
+        @test _val(simplify(e), Dict(x => 0)) == c
+    end
+end
+
+@testset "float cancellation leaves no constant denominator" begin
+    @syms x::Real y::Real
+    @test isequal(simplify((x^2 - 6.25) / (x - 2.5)), x + 2.5)
+    @test isequal(simplify((x^2 - 4.5x + 3.5) / (x - 3.5)), x - 1.0)
+    @test isequal(simplify((x^2 * y - 6.25y) / (x * y - 2.5y)), x + 2.5)
+
+    # The fully reduced quotient 2^1320 * (x + 2) would overflow Float64.
+    a, b = 2.0^660, 2.0^-660
+    e = (a * x^2 + 3a * x + 2a) / (b * x + b)
+    s = simplify(e)
+    @test !isequal(s, e)
+    @test _exact_val(s, :x => 3 // 10) == _exact_val(e, :x => 3 // 10)
+end
+
+@testset "a monomial gcd candidate must divide every term" begin
+    @syms x::Real y::Real
+    # MP's float gcd returns `x` here, which divides neither polynomial.
+    for e in (
+            (x^2 + 1.0e-10) / (x^2 + x + 1.0e-10),
+            (x^2 + 1.0e-9) / (x^2 - x + 1.0e-9),
+            (x^3 + 1.0e-10) / (x^3 + x + 1.0e-10),
+        )
+        @test isequal(simplify_fractions(e), e)
+        @test isequal(simplify(e), e)
+    end
+    t = term(^, x, -1; type = Real)
+    @test isequal(simplify_fractions((t * y + y) / (t + 1)), y)
+end
+
+@testset "a pre-gcd scaling underflow leaves the operands intact" begin
+    @syms x::Real y::Real
+    for e in (
+            (1.0e-200 + 1.0e200x) / x, x / (1.0e-200 + 1.0e200x),
+            (1.0e-200y + 1.0e200x) / (x * y), (1.0f30x + 1.0f-30) / x,
+            ((1.0e-200 + 1.0e200im) * x + 1.0e-200) / x,
+            (1.0e200x^2 + 1.0e200x + 1.0e-200) / (x + 1),
+        )
+        @test isequal(simplify_fractions(e), e)
+    end
+    s = simplify_fractions((1.0e200x^2 + 1.0e-200x) / x)
+    @test isequal(s, 1.0e-200 + 1.0e200x)
+end
+
+@testset "rescaling does not hand MP's gcd a partly zero operand" begin
+    @syms x::Real y::Real
+    for e in (
+            (1.999999999e-10x * y - 1.0e-20) /
+                (5.0e-11 + y + 1.0e-20x^2 + 1.0e-19x^3 * y),
+            (-x^2 - floatmax(Float64) * x * y) / (1.0 - x + 1.0e200x * y - x^2 * y),
+        )
+        @test isequal(simplify_fractions(e), e)
+    end
+    # A univariate operand with only tiny coefficients is still rescaled.
+    e = (1.0e-19x^2 + 2.0e-9x^3) / (1.0e-9x^4)
+    s = simplify_fractions(e)
+    @test !isequal(s, e)
+    @test _exact_val(s, :x => 3 // 10) == _exact_val(e, :x => 3 // 10)
+end
+
 @testset "exact gcd cancellation survives Int64 overflow (#1139)" begin
     @syms x::Real
     val(ex, d) = unwrap_const(substitute(ex, d))

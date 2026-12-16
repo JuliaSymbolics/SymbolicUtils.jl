@@ -585,6 +585,7 @@ end
     c2 = @arrayop (i, l) (A[i, j] - A[2, j] + b[l]) i in 2:3
     # Here `j` survives, but no access is left to give it a range.
     c3 = @arrayop (i, l) (A[i, j] - A[1, j] + j * b[l]) l in 2:3
+    empty = @arrayop (i, l) (A[i, j] - A[1, j] + (i - 1) * b[l]) j in 2:1
     cases = (
         (r[:], rowsums(2:3, 2:3)),
         (r[2:-1:1], rowsums(3:-1:2, 2:3)),
@@ -597,6 +598,7 @@ end
         (c2[1, :], 4 .* bv),
         (c2[:, 2:3][1, :], 4 .* bv[2:3]),
         (c3[1, :], 10 .* bv[2:3]),
+        (empty[1, 1:3], zeros(3)),
     )
     for (expr, expected) in cases
         @test [evaluate(expr[k]) for k in eachindex(expected)] == expected
@@ -698,7 +700,7 @@ end
     # A full-axis reduction did not throw before, and still does not.
     full = @arrayop (i,) A[i, j] reduce = max
     for generate in generators
-        @test Base.invokelatest(eval(generate(full)), Av) == [0.0, 0.0, 0.0]
+        @test_broken Base.invokelatest(eval(generate(full)), Av) == [-1.0, -3.0, -5.0]
         @test Base.invokelatest(eval(generate(maximum(A; dims = 1)[1, :])), -Av) == [5.0, 6.0]
         @test Base.invokelatest(eval(generate(maximum(A; dims = 1)[1, 2:-1:1][:])), -Av) == [6.0, 5.0]
     end

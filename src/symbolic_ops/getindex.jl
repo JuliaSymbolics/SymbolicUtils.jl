@@ -320,7 +320,7 @@ function __stable_getindex(arr::BasicSymbolic{T}, sidxs::StableIndex{I}) where {
     @match arr begin
         # A symbolic position into a ranged output becomes a `getindex` term, which generated
         # code evaluates correctly only if it honours the ranges.
-        BSImpl.ArrayOp(; output_idx, expr, ranges, reduce, term) && if !(Code.honours_ranges(expr, reduce) && any(((newidx, outidx),) -> unwrap_const(newidx) isa BasicSymbolic{T} && haskey(ranges, outidx), zip(idxs, output_idx))) end => begin
+        BSImpl.ArrayOp(; output_idx, expr, ranges, reduce, term) && if !(any(((newidx, outidx),) -> unwrap_const(newidx) isa BasicSymbolic{T} && haskey(ranges, outidx), zip(idxs, output_idx)) && Code.honours_ranges(expr, reduce)) end => begin
             subrules = Dict{BasicSymbolic{T}, Union{BasicSymbolic{T}, Int}}()
             empty!(subrules)
             idxsym_idx = 1

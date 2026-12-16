@@ -519,12 +519,14 @@ function unidealize_indices(expr::BasicSymbolic{T}, ranges, new_ranges) where {T
     return maketerm(typeof(expr), getindex, args, nothing)
 end
 
+zero_is_identity(reducer) = reducer === (+) || reducer === Base.add_sum
+
 # Generated code reduces into a zeroed buffer, which only a sum may start from (#1159), and
 # reads an offset axis through an explicitly ranged index as if it were one-based. Only where
 # neither applies does it honour every explicit range of `expr`; `defaults` receives the
 # ranges of its unranged indices.
 function honours_ranges(expr::BasicSymbolic{T}, reducer, defaults = RangesT{T}()) where {T}
-    (reducer === (+) || reducer === Base.add_sum) || return false
+    zero_is_identity(reducer) || return false
     return isequal(unidealize_indices(expr, RangesT{T}(), defaults), expr)
 end
 

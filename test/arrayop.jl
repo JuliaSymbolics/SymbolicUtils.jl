@@ -581,6 +581,15 @@ end
     @test_throws ArgumentError r[1:2]
     @test_throws ArgumentError r2[2:3]
     @test_throws ArgumentError t[2, :]
+    # Fixing `i = 1` cancels every occurrence of `j`, which would lose the sum over it.
+    @syms b[1:3]
+    c = @arrayop (i, l) (A[i, j] - A[1, j] + b[l]) l in 2:3 j in 1:4
+    c2 = @arrayop (i, l) (A[i, j] - A[1, j] + b[l]) l in 2:3
+    for op in (c, c2)
+        @test_throws ArgumentError op[1, :]
+        @test isequal(op[1, 1], 4b[2])
+        @test op[2, :] isa SymbolicUtils.BasicSymbolic
+    end
     @syms O[1:3, 0:3]
     idx = SymbolicUtils.idxs_for_arrayop(SymReal)
     shifted = SymbolicUtils.ArrayOp{SymReal}([idx[1]], O[idx[1], idx[2] - 1], +, nothing, Dict(idx[1] => 2:3, idx[2] => 1:4))

@@ -483,22 +483,28 @@ function _getindex(::Type{T}, arr::BasicSymbolic{T}, idxs::Union{BasicSymbolic{T
             else
                 is_reduced = k -> !any(isequal(k), output_idx)
                 is_empty_slice = newshape isa ShapeVecT && any(isempty, newshape)
-                if !is_empty_slice && !isempty(new_ranges) && any(is_reduced, keys(ranges))
+                new_expr = substitute(expr, subrules; filterer = !isarrayop)
+                if !is_empty_slice && !isempty(new_ranges)
                     default_ranges = RangesT{T}()
                     dropped = Code.unidealize_indices(expr, filter(((k, _),) -> !is_reduced(k), ranges), default_ranges)
-                    if !isequal(dropped, Code.unidealize_indices(expr, ranges, RangesT{T}())) ||
+                    # Fixing an output index can cancel every term carrying a reduced one.
+                    lost = any(merge(default_ranges, ranges)) do (k, r)
+                        is_reduced(k) && length(r) != 1 && query(isequal(k), expr) &&
+                            !query(isequal(k), new_expr)
+                    end
+                    if lost || !isequal(dropped, Code.unidealize_indices(expr, ranges, RangesT{T}())) ||
                             any(((k, r),) -> is_reduced(k) && get(default_ranges, k, nothing) != r &&
                                 !(length(r) == 1 && !query(isequal(k), expr)), ranges)
                         throw(ArgumentError("""
                         Slicing an `ArrayOp` into an array with an explicitly ranged output index \
                         is not supported when it reduces over an explicit index range other than \
-                        the full axis, since the slice would not keep the reduction range. Index \
+                        the full axis, or when fixing an index cancels a reduced one, since the \
+                        slice would not keep the reduction range. Index \
                         its elements with integers instead, or write the slice as an `@arrayop` \
                         with the ranges it needs.
                         """))
                     end
                 end
-                new_expr = substitute(expr, subrules; filterer = !isarrayop)
                 if term !== nothing
                     term = getindex(term, idxs...)
                 end

@@ -436,11 +436,17 @@ function _getindex(::Type{T}, arr::BasicSymbolic{T}, idxs::Union{BasicSymbolic{T
             new_ranges = RangesT{T}()
             idxsym_idx = 1
             idxsym = idxs_for_arrayop(T)
+            # Renaming an output index to one of these would capture it.
+            is_reduction_idx = k -> !any(isequal(k), output_idx) &&
+                (haskey(ranges, k) || query(isequal(k), expr))
             for (i, (newidx, outidx)) in enumerate(zip(idxs, output_idx))
                 if outidx isa Int
                     newidx isa Colon && push!(new_output_idx, outidx)
                 elseif outidx isa BasicSymbolic{T}
                     if newidx isa Colon
+                        while is_reduction_idx(idxsym[idxsym_idx])
+                            idxsym_idx += 1
+                        end
                         new_out_idx = idxsym[idxsym_idx]
                         if !isequal(outidx, new_out_idx)
                             subrules[outidx] = new_out_idx
@@ -451,6 +457,9 @@ function _getindex(::Type{T}, arr::BasicSymbolic{T}, idxs::Union{BasicSymbolic{T
                             new_ranges[new_out_idx] = ranges[outidx]
                         end
                     elseif newidx isa AbstractRange{Int}
+                        while is_reduction_idx(idxsym[idxsym_idx])
+                            idxsym_idx += 1
+                        end
                         new_out_idx = idxsym[idxsym_idx]
                         if !isequal(outidx, new_out_idx)
                             subrules[outidx] = new_out_idx

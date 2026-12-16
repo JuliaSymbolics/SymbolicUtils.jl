@@ -676,6 +676,20 @@ end
     end
 end
 
+@testset "slicing renames an output index without capturing a reduced one" begin
+    for n in (3, 4)
+        @syms A[1:3, 1:n]
+        Av = [10.0i + j for i in 1:3, j in 1:n]
+        total = sum(A; dims = 1)
+        for (slice, cols) in ((total[1, 2:3], 2:3), (total[1, :], 1:n))
+            @test isequal([slice[k] for k in eachindex(cols)], [total[1, j] for j in cols])
+            thunk = Func([A], [], slice)
+            @test Base.invokelatest(eval(toexpr(thunk)), Av) == vec(sum(Av; dims = 1))[cols]
+            @test Base.invokelatest(eval(Code.fast_toexpr(thunk, Code.IRStructure{SymReal}(), Dict{Any, Any}())), Av) == vec(sum(Av; dims = 1))[cols]
+        end
+    end
+end
+
 @testset "slicing drops an unused singleton reduction range" begin
     @syms a[1:3]
     av = [10.0, 20.0, 30.0]

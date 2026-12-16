@@ -223,18 +223,23 @@ end
     kA = ScanKey(UInt(7), 1)
     kB = ScanKey(UInt(7), 2)
     T = SymReal
+    tkA = SymbolicUtils.Term{T}(identity, [kA]; type = Real)
+    tkB = SymbolicUtils.Term{T}(identity, [kB]; type = Real)
     d1 = ACDict{T}()
-    d1[SymbolicUtils.Term{T}(identity, [kA]; type = Real)] = 2
-    d1[SymbolicUtils.Term{T}(identity, [kB]; type = Real)] = 3
+    d1[tkA] = 2
+    d1[tkB] = 3
     d2 = ACDict{T}()
-    d2[SymbolicUtils.Term{T}(identity, [kB]; type = Real)] = 1
-    d2[SymbolicUtils.Term{T}(identity, [kA]; type = Real)] = 2
+    d2[tkB] = 1
+    d2[tkA] = 2
+    @test d1.keyhashes[1] == d1.keyhashes[2]
+    @test d2.keyhashes[1] == d2.keyhashes[2]
     out = _mul_cancel_scan(d1, d2)
     @test out !== nothing
     r1, r2 = out
     # kA cancels exactly (2 vs 2); kB survives in d1 with exponent 2
     @test length(r1) == 1
-    @test length(r2) == 0 || !any(!iszero, values(r2))
+    @test r1[tkB] == 2
+    @test isempty(r2)
 end
 
 @testset "zero-exponent cancellation without denominators" begin

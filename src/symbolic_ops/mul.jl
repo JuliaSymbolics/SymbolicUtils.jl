@@ -333,8 +333,7 @@ const SAFEREAL_MULBUFFER = TaskLocalValue{MulWorkerBuffer{SafeReal}}(MulWorkerBu
 
 # Large-input accumulation: collect `(key, exp)` pairs into the flat buffers and
 # combine them once at the end. The result dicts capture the buffer vectors (see
-# `VecDict_combine`), so the buffers are replaced when that happens. `@noinline`
-# keeps this cold path out of the caller's compiled body.
+# `VecDict_combine`), so the buffers are replaced when that happens.
 function _mul_flat_terms(::Type{T}, mwb::MulWorkerBuffer{T}, terms, type::TypeT) where {T}
     nfk = mwb.nflatkeys
     nfv = mwb.nflatvals

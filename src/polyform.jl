@@ -563,8 +563,7 @@ end
 # common factors: keys present in only one side pass through; for shared keys the
 # exponent difference goes to the side with the larger exponent (dropped entirely
 # when equal). Returns `nothing` when no key is shared, else the two reduced
-# dicts. This replaces the hash-table-style probe/delete/insert loop, which is
-# quadratic in sorted-vector storage.
+# dicts.
 function _mul_cancel_scan(d1::ACDict{T}, d2::ACDict{T}) where {T}
     K = BasicSymbolic{T}
     na = length(d1)

@@ -38,7 +38,7 @@ insertion/deletion is `O(n)` from vector shifting — bulk construction and sort
 merges are the intended fast paths.
 
 !!! note
-    `BasicSymbolic` keys are NEVER stored or sorted using the full
+    `BasicSymbolic` keys are not stored or sorted using the full
     (metadata-including) hash: `keyhashes` holds only the metadata-free structural
     hash, and key equality is `isequal_bsimpl(a, b, false)`. A `VecDict` cannot
     distinguish keys differing only in metadata.

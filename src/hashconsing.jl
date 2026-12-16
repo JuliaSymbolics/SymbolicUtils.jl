@@ -408,8 +408,7 @@ function hash_addmuldict(d::ACDict, h::UInt, full::Bool)
     m = min(n, ADDMULDICT_HASH_LIMIT)
     ks = d.keys
     vs = d.vals
-    # dense prefix: since the dict is a flat vector this is direct indexing,
-    # mirroring `hash_argsvec` — no pair iteration or slot walking
+    # dense prefix: direct indexing into the flat vectors, no pair iteration
     @inbounds for pos in 1:m
         h1 = hash_somescalar(vs[pos], zero(UInt))
         full && (h1 = hash_maybe_fntype(typeof(vs[pos]), h1))

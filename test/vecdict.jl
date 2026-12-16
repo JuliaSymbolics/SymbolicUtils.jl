@@ -42,7 +42,7 @@ using SymbolicUtils: VecDict, ACDict, SymReal, merge_vecdicts, VecDict_combine,
         @test d2[:a] == 2
         d3 = VecDict{Symbol, Int}([:a => 1])
         @test length(d3) == 1
-        # larger inputs where sorting actually engages: every key's last
+        # larger inputs: every key's last
         # occurrence must win regardless of how the sort permutes ties
         ks = repeat([:a, :b, :c, :d, :e], 8)
         vs = collect(1:40)
@@ -213,7 +213,7 @@ end
 
     # direct scan over dicts with multi-element tie runs: two keys of d1 and two
     # keys of d2 share one hash, in crossed orders — the multiset matching must
-    # still cancel the pairs that are actually equal
+    # still cancel the pairs that are equal
     struct ScanKey
         h::UInt
         id::Int

@@ -151,8 +151,8 @@ end
 
 # Small input (<= `AC_MERGE_SMALL_INPUT_MAX` non-trivial terms): merge the sorted
 # dicts of ADD children pairwise with merge-sort-style iteration, insert the few
-# single terms into the sorted result. The per-term loop structure mirrors the
-# original worker so canonicalization behavior is identical.
+# single terms into the sorted result. Per-term canonicalization must match the
+# other accumulation paths exactly — outputs are interned and compared.
 function _add_small(::Type{T}, awb::AddWorkerBuffer{T}, terms, shape, nadds) where {T}
     type::TypeT = symtype(Const{T}(first(terms)))
     newcoeff = Ref{Any}(0)
@@ -327,8 +327,8 @@ function _add_large(::Type{T}, awb::AddWorkerBuffer{T}, terms, shape) where {T}
 end
 
 # Find an array-shaped key in `result` to witness the shape in the all-cancelled
-# case (a scalar `0` cannot stand in for a zero vector). Must be called BEFORE
-# zero-valued entries are dropped — after cancellation the witness key only
+# case (a scalar `0` cannot stand in for a zero vector). Must be called before
+# zero-valued entries are dropped: after cancellation the witness key only
 # survives in the unfiltered dict.
 function _arr_witness(result, shape)
     if is_array_shape(shape)

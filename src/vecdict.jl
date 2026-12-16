@@ -106,7 +106,10 @@ function (::Type{VecDict{K, V}})(kvpairs) where {K, V}
         end
         return VecDict{K, V}(keyhashes, ks, vs)
     end
-    return VecDict{K, V}(ks, vs)
+    # ks/vs are owned here, so combine them in place without the copying
+    # constructor — same last-wins semantics (stable sort for tie order)
+    return VecDict_combine(ks, vs, Vector{UInt}(undef, length(ks)), Vector{Int}(undef, length(ks));
+                           combine = (a, b) -> b, alg = Base.DEFAULT_STABLE)
 end
 VecDict{K}(kvpairs) where {K} = VecDict{K, Number}(kvpairs)
 

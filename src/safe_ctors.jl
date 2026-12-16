@@ -603,7 +603,7 @@ function ArrayOp{T}(output_idx, expr, reduce, term, ranges; metadata = nothing, 
         type = Array{symtype(expr), length(output_idx)}
     end
     output_idx = parse_output_idxs(T, collect(unwrap(output_idx)))
-    expr = unwrap(expr)
+    expr = Const{T}(unwrap(expr))
     ranges = unwrap_dict(unwrap_const(ranges))
     reduce = unwrap_const(reduce)
     term = unwrap_const(unwrap(term))

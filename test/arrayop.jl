@@ -511,7 +511,7 @@ end
 end
 
 @testset "ArrayOp with a literal output index can be rebuilt" begin
-    using SymbolicUtils: idxs_for_arrayop, ArrayOp, scalarize
+    using SymbolicUtils: idxs_for_arrayop, ArrayOp, scalarize, unwrap_const
 
     @syms A[1:3] B[1:3]
     i = idxs_for_arrayop(SymReal)[1]
@@ -521,4 +521,7 @@ end
 
     mixed = ArrayOp{SymReal}([i, 1], A[i]^2, +, nothing, Dict(i => 1:3))
     @test isequal(scalarize(substitute(mixed, Dict(A => B))), reshape([B[k]^2 for k in 1:3], 3, 1))
+
+    constant = ArrayOp{SymReal}([1], Const{SymReal}(0.0), +, nothing, Dict())
+    @test unwrap_const.(scalarize(substitute(constant, Dict(A => B); fold = Val(true)))) == [0.0]
 end

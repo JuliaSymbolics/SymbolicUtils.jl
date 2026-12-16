@@ -183,8 +183,10 @@ function _add_small(::Type{T}, awb::AddWorkerBuffer{T}, terms, shape, nadds) whe
                                 zref[] += count(_iszero, dict.vals)
                             else
                                 # merging reads both inputs without mutating them,
-                                # so no defensive copy of `dict` is needed
-                                result = merge_vecdicts(result, dict; dropzeros = false)
+                                # so no defensive copy of `dict` is needed. Zeros are
+                                # kept in the output so the array witness survives
+                                # cancellation; the merge counts them into `zref`.
+                                result = merge_vecdicts(result, dict; dropzeros = false, zref)
                                 result_owned = true
                             end
                         end
@@ -217,7 +219,7 @@ function _add_small(::Type{T}, awb::AddWorkerBuffer{T}, terms, shape, nadds) whe
         end
     end
     witness = _arr_witness(result, shape)
-    _vecdict_filter!((k, v) -> !_iszero(v), result)
+    zref[] > 0 && _vecdict_filter!((k, v) -> !_iszero(v), result)
     var = _finish_add(T, result, newcoeff[], type, shape, witness)
     if !result_owned
         @match var begin

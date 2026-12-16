@@ -337,10 +337,13 @@ Base.:(==)(d1::AbstractDict, d2::VecDict) = invoke(==, Tuple{AbstractDict, Abstr
 Merge two sorted `VecDict`s into a freshly-allocated result by paired linear
 iteration. `combine(vA, vB)` computes values for shared keys, `combineright(vB)`
 transforms values of keys only in `B` (defaults to identity). Keys whose combined
-value `_iszero` are dropped when `dropzeros` is true.
+value `_iszero` are dropped when `dropzeros` is true. If `zref` is given it counts
+the combine-produced zeros, so callers can skip a zero-scan of the result when no
+key cancelled.
 """
 function merge_vecdicts(A::VecDict{K, V}, B::VecDict{K, V};
-                          combine = +, combineright = identity, dropzeros = false) where {K, V}
+                          combine = +, combineright = identity, dropzeros = false,
+                          zref::Union{Base.RefValue{Int}, Nothing} = nothing) where {K, V}
     na = length(A)
     nb = length(B)
     keyhashes = Vector{UInt}(undef, na + nb)
@@ -389,7 +392,9 @@ function merge_vecdicts(A::VecDict{K, V}, B::VecDict{K, V};
                 kb = bk[jstart]
                 if ka === kb || _vecdict_isequal(ka, kb)
                     v = combine(av[i], bv[jstart])
-                    if !dropzeros || !_iszero(v)
+                    vzero = (dropzeros || zref !== nothing) && _iszero(v)
+                    vzero && zref !== nothing && (zref[] += 1)
+                    if !(dropzeros && vzero)
                         out += 1
                         keyhashes[out] = h
                         keys[out] = ka
@@ -423,7 +428,9 @@ function merge_vecdicts(A::VecDict{K, V}, B::VecDict{K, V};
                 if matchj != 0
                     bmatched[matchj - jstart + 1] = true
                     v = combine(av[i], bv[matchj])
-                    if !dropzeros || !_iszero(v)
+                    vzero = (dropzeros || zref !== nothing) && _iszero(v)
+                    vzero && zref !== nothing && (zref[] += 1)
+                    if !(dropzeros && vzero)
                         out += 1
                         keyhashes[out] = h
                         keys[out] = ka

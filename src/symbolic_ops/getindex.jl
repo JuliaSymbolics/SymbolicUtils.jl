@@ -447,9 +447,8 @@ function _getindex(::Type{T}, arr::BasicSymbolic{T}, idxs::Union{BasicSymbolic{T
             new_ranges = RangesT{T}()
             idxsym_idx = 1
             idxsym = idxs_for_arrayop(T)
-            # Implicit ranges are positions, which are only index values on one-based axes.
             default_ranges = RangesT{T}()
-            isequal(Code.unidealize_indices(expr, RangesT{T}(), default_ranges), expr) || empty!(default_ranges)
+            Code.unidealize_indices(expr, RangesT{T}(), default_ranges)
             colon_ranges = RangesT{T}()
             # Renaming an output index to one of these would capture it.
             is_reduction_idx = k -> !any(isequal(k), output_idx) &&
@@ -468,7 +467,9 @@ function _getindex(::Type{T}, arr::BasicSymbolic{T}, idxs::Union{BasicSymbolic{T
                         end
                         push!(new_output_idx, new_out_idx)
                         idxsym_idx += 1
-                        r = get(ranges, outidx, get(default_ranges, outidx, nothing))
+                        # An implicit range is positions, which are the values only on a
+                        # one-based axis.
+                        r = get(ranges, outidx, sh isa ShapeVecT && first(sh[i]) == 1 ? get(default_ranges, outidx, nothing) : nothing)
                         r === nothing || (colon_ranges[new_out_idx] = r)
                     elseif newidx isa AbstractRange{Int}
                         while is_reduction_idx(idxsym[idxsym_idx])

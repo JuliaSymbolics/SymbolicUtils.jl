@@ -760,7 +760,7 @@ function _scalarize_arrayop(_, x::BasicSymbolic{T}, ::Val{toplevel}) where {T, t
     @match x begin
         BSImpl.ArrayOp(; output_idx, expr, term, ranges, reduce, shape = sh) => begin
             subrules = OrderedDict()
-            new_expr = reduce_eliminated_idxs(expr, output_idx, ranges, reduce)
+            new_expr = reduce_eliminated_idxs(expr, output_idx, ranges, reduce, term)
             empty!(subrules)
             # Output ranges are honoured as slicing keeps them (see `Code.honours_ranges`).
             honours = any(i -> haskey(ranges, i), output_idx) && Code.honours_ranges(expr, reduce)

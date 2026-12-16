@@ -757,6 +757,27 @@ end
     @test isequal(twice[:][2], twice[2])
 end
 
+@testset "symbolic reductions keep a mapreduce init" begin
+    @syms x[1:5]
+    xv = [1.0, 10.0, 100.0, 1000.0, 10000.0]
+    values = Dict(x[i] => xv[i] for i in 1:5)
+    for (expr, expected) in ((sum(x; init = 7), sum(xv) + 7), (sum(x[2:4]; init = 7), sum(xv[2:4]) + 7),
+            (prod(x[4:-1:2][:]; init = 2), 2 * prod(xv[2:4])), (maximum(x[2:4]; init = 1e9), 1e9))
+        @test SymbolicUtils.unwrap_const(substitute(scalarize(expr), values; fold = Val(true))) == expected
+        thunk = Func([x], [], expr)
+        @test Base.invokelatest(eval(toexpr(thunk)), xv) == expected
+        @test Base.invokelatest(eval(Code.fast_toexpr(thunk, Code.IRStructure{SymReal}(), Dict{Any, Any}())), xv) == expected
+    end
+end
+
+@testset "slicing a repeated output index throws" begin
+    @syms x[1:4]
+    d = @arrayop (i, i) x[i] i in 2:3
+    @test_throws ArgumentError d[:, :]
+    @test_throws ArgumentError d[1, :]
+    @test_throws ArgumentError d[1:2, 1:2]
+end
+
 @testset "ArrayOp with a literal output index can be rebuilt" begin
     @syms A[1:3] B[1:3]
     i = idxs_for_arrayop(SymReal)[1]

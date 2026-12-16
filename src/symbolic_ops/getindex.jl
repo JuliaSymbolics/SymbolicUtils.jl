@@ -334,7 +334,7 @@ function __stable_getindex(arr::BasicSymbolic{T}, sidxs::StableIndex{I}) where {
                     end
                 end
             end
-            new_expr = reduce_eliminated_idxs(expr, output_idx, ranges, reduce)
+            new_expr = reduce_eliminated_idxs(expr, output_idx, ranges, reduce, term)
             result = substitute(new_expr, subrules; filterer = !isarrayop)
             return result
         end
@@ -348,13 +348,21 @@ function __stable_getindex(arr::BasicSymbolic{T}, sidxs::StableIndex{I}) where {
     end
 end
 
-# A `mapreduce` `init` is kept only in the stored term, which an empty sum over the ArrayOp
-# would ignore.
-function has_mapreduce_init(term)
+# A `mapreduce` `init` is kept only in the stored term (`nothing` if there is none).
+function mapreduce_init(term)
     while term isa BasicSymbolic && iscall(term) && operation(term) === getindex
         term = arguments(term)[1]
     end
-    return term isa BasicSymbolic && iscall(term) && operation(term) isa Mapreducer && operation(term).init !== nothing
+    return term isa BasicSymbolic && iscall(term) && operation(term) isa Mapreducer ? operation(term).init : nothing
+end
+
+# An empty sum over the ArrayOp would ignore the `init`.
+has_mapreduce_init(term) = mapreduce_init(term) !== nothing
+
+function reduce_eliminated_idxs(expr, output_idx, ranges, reduce, term)
+    reduced = reduce_eliminated_idxs(expr, output_idx, ranges, reduce)
+    init = mapreduce_init(term)
+    return init === nothing ? reduced : reduce(init, reduced)
 end
 
 function _getindex(::Type{T}, arr::BasicSymbolic{T}, idxs::Union{BasicSymbolic{T}, Int, AbstractRange{Int}, Colon}...) where {T}
@@ -422,7 +430,7 @@ function _getindex(::Type{T}, arr::BasicSymbolic{T}, idxs::Union{BasicSymbolic{T
                     end
                 end
             end
-            new_expr = reduce_eliminated_idxs(expr, output_idx, ranges, reduce)
+            new_expr = reduce_eliminated_idxs(expr, output_idx, ranges, reduce, term)
             result = substitute(new_expr, subrules; filterer = !isarrayop)
             return result
         end
@@ -441,6 +449,10 @@ function _getindex(::Type{T}, arr::BasicSymbolic{T}, idxs::Union{BasicSymbolic{T
     end
     @match arr begin
         BSImpl.ArrayOp(; output_idx, expr, ranges, reduce, term) => begin
+            # Each sliced copy of a repeated output index would be renamed and loop on its own.
+            if any(x -> x isa Union{Colon, AbstractRange}, idxs) && !allunique(filter(x -> x isa BasicSymbolic{T}, output_idx))
+                throw(ArgumentError("Slicing an `ArrayOp` with a repeated output index is not supported; index its elements with integers instead."))
+            end
             subrules = Dict{BasicSymbolic{T}, Union{BasicSymbolic{T}, Int}}()
             empty!(subrules)
             new_output_idx = OutIdxT{T}()
@@ -501,7 +513,7 @@ function _getindex(::Type{T}, arr::BasicSymbolic{T}, idxs::Union{BasicSymbolic{T
                 end
             end
             if isempty(new_output_idx)
-                new_expr = reduce_eliminated_idxs(expr, output_idx, ranges, reduce)
+                new_expr = reduce_eliminated_idxs(expr, output_idx, ranges, reduce, term)
                 result = substitute(new_expr, subrules; filterer = !isarrayop)
                 return result
             else

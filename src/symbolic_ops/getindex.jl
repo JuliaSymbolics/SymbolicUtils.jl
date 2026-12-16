@@ -320,7 +320,7 @@ function __stable_getindex(arr::BasicSymbolic{T}, sidxs::StableIndex{I}) where {
     @match arr begin
         # A symbolic position into a ranged output becomes a `getindex` term, which generated
         # code evaluates correctly only if it honours the ranges.
-        BSImpl.ArrayOp(; output_idx, expr, ranges, reduce, term) && if !(any(((newidx, outidx),) -> unwrap_const(newidx) isa BasicSymbolic{T} && haskey(ranges, outidx), zip(idxs, output_idx)) && Code.honours_ranges(expr, reduce)) end => begin
+        BSImpl.ArrayOp(; output_idx, expr, ranges, reduce, term) && if !(any(((newidx, outidx),) -> unwrap_const(newidx) isa BasicSymbolic{T} && haskey(ranges, outidx), zip(idxs, output_idx)) && !has_mapreduce_init(term) && Code.honours_ranges(expr, reduce)) end => begin
             subrules = Dict{BasicSymbolic{T}, Union{BasicSymbolic{T}, Int}}()
             empty!(subrules)
             idxsym_idx = 1
@@ -447,8 +447,9 @@ function _getindex(::Type{T}, arr::BasicSymbolic{T}, idxs::Union{BasicSymbolic{T
             new_ranges = RangesT{T}()
             idxsym_idx = 1
             idxsym = idxs_for_arrayop(T)
+            # Implicit ranges are positions, which are only index values on one-based axes.
             default_ranges = RangesT{T}()
-            Code.unidealize_indices(expr, RangesT{T}(), default_ranges)
+            isequal(Code.unidealize_indices(expr, RangesT{T}(), default_ranges), expr) || empty!(default_ranges)
             colon_ranges = RangesT{T}()
             # Renaming an output index to one of these would capture it.
             is_reduction_idx = k -> !any(isequal(k), output_idx) &&

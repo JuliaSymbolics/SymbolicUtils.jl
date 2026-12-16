@@ -1,5 +1,5 @@
 using SymbolicUtils
-using SymbolicUtils: BasicSymbolic, Term, Const, ArgsT, ShapeVecT, scalarize, symtype, isarrayop, shape
+using SymbolicUtils: BasicSymbolic, Term, Const, ArgsT, ShapeVecT, scalarize, symtype, isarrayop, shape, idxs_for_arrayop, ArrayOp
 using SymbolicUtils.Code
 using LinearAlgebra
 using Test
@@ -511,8 +511,6 @@ end
 end
 
 @testset "ArrayOp with a literal output index can be rebuilt" begin
-    using SymbolicUtils: idxs_for_arrayop, ArrayOp, scalarize, unwrap_const
-
     @syms A[1:3] B[1:3]
     i = idxs_for_arrayop(SymReal)[1]
 

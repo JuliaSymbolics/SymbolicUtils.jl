@@ -65,15 +65,12 @@ function (::Type{VecDict{K, V}})(keys::Vector{K}, vals::Vector{V}) where {K, V}
     length(keys) == length(vals) ||
         throw(ArgumentError("Keys and values must have the same length."))
     n = length(keys)
-    keyhashes = Vector{UInt}(undef, n)
-    @inbounds for i in 1:n
-        keyhashes[i] = hash(keys[i])
+    n == 0 && return VecDict{K, V}(UInt[], K[], V[])
+    if n == 1
+        return VecDict{K, V}(UInt[hash(keys[1])], copy(keys), copy(vals))
     end
-    perm = sortperm(keyhashes; alg = Base.DEFAULT_UNSTABLE)
-    permute!(keyhashes, perm)
-    permute!(keys, perm)
-    permute!(vals, perm)
-    return VecDict{K, V}(keyhashes, keys, vals)
+    # duplicate keys combine last-wins, matching `Dict` semantics
+    return VecDict_combine(keys, vals, Vector{UInt}(undef, n), Vector{Int}(undef, n); combine = (a, b) -> b)
 end
 VecDict{K}(keys::Vector{K}, vals::Vector{Number}) where {K} = VecDict{K, Number}(keys, vals)
 
@@ -92,22 +89,6 @@ VecDict{K}(p::Pair, ps::Pair...) where {K} = VecDict{K, Number}(p, ps...)
 
 Construct a `VecDict` of key type `K` from key-value pairs.
 """
-function VecDict{K}(kvpairs) where {K}
-    ks = K[]
-    vs = Number[]
-    for (k, v) in kvpairs
-        push!(ks, k)
-        push!(vs, v)
-    end
-    if length(ks) <= 1
-        keyhashes = Vector{UInt}(undef, length(ks))
-        @inbounds for i in eachindex(ks)
-            keyhashes[i] = hash(ks[i])
-        end
-        return VecDict{K, Number}(keyhashes, ks, vs)
-    end
-    return VecDict{K, Number}(ks, vs)
-end
 function (::Type{VecDict{K, V}})(kvpairs) where {K, V}
     ks = K[]
     vs = V[]
@@ -124,6 +105,7 @@ function (::Type{VecDict{K, V}})(kvpairs) where {K, V}
     end
     return VecDict{K, V}(ks, vs)
 end
+VecDict{K}(kvpairs) where {K} = VecDict{K, Number}(kvpairs)
 
 Base.IteratorSize(::Type{<:VecDict}) = Base.HasLength()
 Base.length(d::VecDict) = length(d.keys)

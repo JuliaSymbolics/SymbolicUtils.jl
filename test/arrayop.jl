@@ -676,6 +676,61 @@ end
     end
 end
 
+# Generated code starts every reduction from a zeroed buffer, which is wrong for `max`, `min`
+# and `*` (#1159). Ranged outputs that used to throw must not start returning those zeros.
+@testset "a non-sum reduction into a ranged output still throws in generated code" begin
+    @syms A[1:3, 1:2]
+    Av = [-1.0 -2.0; -3.0 -4.0; -5.0 -6.0]
+    thunks(expr) = (toexpr(Func([A], [], expr)),
+        Code.fast_toexpr(Func([A], [], expr), Code.IRStructure{SymReal}(), Dict{Any, Any}()))
+    function throws(build)
+        for i in 1:2
+            @test_throws Union{ArgumentError, BoundsError} Base.invokelatest(eval(thunks(build())[i]), Av)
+        end
+    end
+    for red in (max, min, *)
+        op(r) = eval(:(@arrayop (i,) $A[i, j] i in $r reduce = $red))
+        full = eval(:(@arrayop (i,) $A[i, j] reduce = $red))
+        for r in (2:3, 3:-1:2), slice in (nothing, :, 1:2, 2:-1:1)
+            throws(() -> slice === nothing ? op(r) : op(r)[slice])
+        end
+        for r in (1:2, 2:-1:1)
+            throws(() -> op(r)[:])
+        end
+        for build in (() -> full[2:3], () -> op(1:3)[2:3], () -> op(3:-1:1)[1:2])
+            throws(build)
+        end
+        @test isequal(op(2:3)[:][1], red(A[2, 1], A[2, 2]))
+        @test isequal(op(1:2)[:][1], red(A[1, 1], A[1, 2]))
+    end
+    # A full-axis reduction did not throw before, and still does not.
+    full = @arrayop (i,) A[i, j] reduce = max
+    for thunk in thunks(full)
+        @test Base.invokelatest(eval(thunk), Av) == [0.0, 0.0, 0.0]
+    end
+    for thunk in thunks(maximum(A; dims = 1)[1, :])
+        @test Base.invokelatest(eval(thunk), -Av) == [5.0, 6.0]
+    end
+end
+
+@testset "slicing keeps an explicit reduction range" begin
+    @syms B[1:3, 1:4]
+    Bv = [10.0i + j for i in 1:3, j in 1:4]
+    want = vec(sum(Bv[:, 2:3]; dims = 2))
+    r = @arrayop (i,) B[i, j] j in 2:3
+    for slice in (r[:], r[:][:])
+        @test isequal([slice[k] for k in 1:3], [B[k, 2] + B[k, 3] for k in 1:3])
+        thunk = Func([B], [], slice)
+        @test Base.invokelatest(eval(toexpr(thunk)), Bv) == want
+        @test Base.invokelatest(eval(Code.fast_toexpr(thunk, Code.IRStructure{SymReal}(), Dict{Any, Any}())), Bv) == want
+    end
+    @test_throws ArgumentError r[:][2:3]
+    @test_throws ArgumentError r[:][3:-1:1]
+    g = @arrayop (i, k) (B[i, j] + B[k, j]) j in 2:3
+    @test isequal(g[2, :][1], g[2, 1])
+    @test_throws ArgumentError g[2, :][2:3]
+end
+
 @testset "slicing renames an output index without capturing a reduced one" begin
     for n in (3, 4)
         @syms A[1:3, 1:n]

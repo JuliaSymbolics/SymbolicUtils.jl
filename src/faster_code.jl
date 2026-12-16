@@ -402,6 +402,7 @@ function hoist_invariant_arrays!(cs::CodegenState{T}, ex::BasicSymbolic{T}) wher
 end
 
 function codegen_function!(::Type{ArrayOp{T}}, cs::CodegenState{T}, expr::BasicSymbolic{T}, expr_idx::Integer) where {T}
+    check_arrayop_reducer(expr.output_idx, expr.ranges, expr.reduce, shape(expr))
     _allocator = get_allocator!(cs, zeros)
     output_buffer = codegen_allocator_call!(cs, _allocator, expr, expr_idx)
 

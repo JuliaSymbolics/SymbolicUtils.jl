@@ -346,6 +346,24 @@ function __stable_getindex(arr::BasicSymbolic{T}, sidxs::StableIndex{I}) where {
     end
 end
 
+# `:` used to drop an output range, so generated code looped over the whole axis and threw
+# if the output did not cover it. When the range values are all valid positions codegen
+# cannot tell, so do not turn that error into a zero-initialised result here.
+function keeps_range_on_colon(expr::BasicSymbolic{T}, idx, r, reduce) where {T}
+    Code.zero_is_identity(reduce) && return true
+    (isempty(r) || minimum(r) != 1 || maximum(r) != length(r)) && return true
+    # Dropping a `1:n` range changes no element.
+    step(r) == 1 && return false
+    axes_ranges = RangesT{T}()
+    Code.unidealize_indices(expr, RangesT{T}(), axes_ranges)
+    length(get(axes_ranges, idx, r)) == length(r) && return true
+    throw(ArgumentError("""
+    Cannot slice an `ArrayOp` which reduces with `$reduce` with `:` along the output range \
+    `$r`, since it is shorter than the axis and generated code would give wrong values. \
+    See https://github.com/JuliaSymbolics/SymbolicUtils.jl/issues/1159.
+    """))
+end
+
 function _getindex(::Type{T}, arr::BasicSymbolic{T}, idxs::Union{BasicSymbolic{T}, Int, AbstractRange{Int}, Colon}...) where {T}
     @match arr begin
         BSImpl.Const(; val) && if all(x -> !(x isa BasicSymbolic{T}) || isconst(x), idxs) end => return Const{T}(val[unwrap_const.(idxs)...])
@@ -453,7 +471,7 @@ function _getindex(::Type{T}, arr::BasicSymbolic{T}, idxs::Union{BasicSymbolic{T
                         end
                         push!(new_output_idx, new_out_idx)
                         idxsym_idx += 1
-                        if haskey(ranges, outidx)
+                        if haskey(ranges, outidx) && keeps_range_on_colon(expr, outidx, ranges[outidx], reduce)
                             new_ranges[new_out_idx] = ranges[outidx]
                         end
                     elseif newidx isa AbstractRange{Int}
@@ -516,6 +534,11 @@ function _getindex(::Type{T}, arr::BasicSymbolic{T}, idxs::Union{BasicSymbolic{T
                         with the ranges it needs.
                         """))
                     end
+                end
+                # With no ranged output index left to restrict, the slice can carry the
+                # reduction ranges instead of widening them to the full axes.
+                if isempty(new_ranges)
+                    merge!(new_ranges, filter(((k, _),) -> is_reduced(k), ranges))
                 end
                 if term !== nothing
                     term = getindex(term, idxs...)

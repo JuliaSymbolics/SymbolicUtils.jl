@@ -538,6 +538,26 @@ function range_position(i::Int, start::Int, stride::Int)
     return div(offset, abs(stride) % UInt) % Int + 1
 end
 
+# Generated code reduces into a zeroed buffer, which only a sum may start from (#1159).
+zero_is_identity(reducer) = reducer === (+) || reducer === Base.add_sum
+
+# A range whose values are not positions in the output used to throw when written, so keep
+# that an error for the reductions that would otherwise silently start from zero.
+function check_arrayop_reducer(output_idx, ranges, reducer, sh)
+    zero_is_identity(reducer) && return
+    (any(isempty, sh) || any(isempty, values(ranges))) && return
+    for idx in output_idx
+        r = get(ranges, idx, nothing)
+        (r === nothing || (minimum(r) >= 1 && maximum(r) <= length(r))) && continue
+        throw(ArgumentError("""
+        Cannot generate code for an `ArrayOp` which reduces with `$reducer` into the output \
+        range `$r`: the output buffer starts at zero, which gives wrong values for reductions \
+        other than a sum. See https://github.com/JuliaSymbolics/SymbolicUtils.jl/issues/1159.
+        """))
+    end
+    return
+end
+
 function inplace_expr(x::BasicSymbolic{T}, outsym) where {T}
     # TODO:
     # if x.term !== nothing
@@ -551,6 +571,7 @@ function inplace_expr(x::BasicSymbolic{T}, outsym) where {T}
     end
     sh = shape(x)
     ranges = x.ranges
+    check_arrayop_reducer(x.output_idx, ranges, x.reduce, sh)
     new_ranges = RangesT{T}()
     new_expr = unidealize_indices(x.expr, ranges, new_ranges)
     loopvar_order = unique!(filter(x -> x isa BasicSymbolic{T}, vcat(reverse(x.output_idx), collect(keys(ranges)), collect(keys(new_ranges)))))

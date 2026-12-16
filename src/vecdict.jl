@@ -479,6 +479,7 @@ combined value `_iszero` are dropped when `dropzeros`.
 """
 function VecDict_combine(ks::Vector{K}, vs::Vector{V}, keyhashes_buf::Vector{UInt}, perm_buf::Vector{Int}; combine = +, dropzeros = false) where {K, V}
     n = length(ks)
+    length(vs) == n || throw(ArgumentError("Keys and values must have the same length."))
     if n == 0
         return VecDict{K, V}(UInt[], K[], V[])
     end

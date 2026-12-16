@@ -382,8 +382,10 @@ this limit only an exponentially-spread sample of the remaining entries is
 hashed (like `hash_argsvec` for long argument vectors), so the cost of hashing
 very large `AddMul` dicts stays sublinear in their size.
 
-Since `ACDict` entries are stored sorted by key hash, iteration order is canonical:
-two `isequal` dicts iterate in the same order and hash identical sampled subsets.
+Since `ACDict` entries are stored sorted by key hash, iteration order is canonical
+up to insertion order within hash-tie runs. In the unlikely event that a tie run
+straddles the dense/sample boundary, two `isequal` dicts can hash different sampled
+subsets — affecting only dedup probability, not correctness.
 """
 const ADDMULDICT_HASH_LIMIT = 512
 

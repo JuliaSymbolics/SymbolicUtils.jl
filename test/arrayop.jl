@@ -509,3 +509,16 @@ end
     @test symtype(x[2]) === Number
     @test isequal(x[1:2][2], x[2])
 end
+
+@testset "ArrayOp with a literal output index can be rebuilt" begin
+    using SymbolicUtils: idxs_for_arrayop, ArrayOp, scalarize
+
+    @syms A[1:3] B[1:3]
+    i = idxs_for_arrayop(SymReal)[1]
+
+    single = ArrayOp{SymReal}([1], A[2]^2, +, nothing, Dict())
+    @test isequal(scalarize(substitute(single, Dict(A => B))), [B[2]^2])
+
+    mixed = ArrayOp{SymReal}([i, 1], A[i]^2, +, nothing, Dict(i => 1:3))
+    @test isequal(scalarize(substitute(mixed, Dict(A => B))), reshape([B[k]^2 for k in 1:3], 3, 1))
+end

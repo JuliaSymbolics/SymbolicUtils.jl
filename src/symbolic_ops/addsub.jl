@@ -112,46 +112,6 @@ function _added_shape(terms)
     return sh
 end
 
-"""
-    $(TYPEDSIGNATURES)
-
-Preprocess one summand of `add_worker` into the `(key, value)` pair it contributes
-to the result dict, or `nothing` if it folds into the constant coefficient (in
-which case `coeffref` is updated). Follows the same canonicalization as the main
-loop: ADD children flatten, MUL children become single `Mul`-typed keys.
-"""
-function _add_summand(::Type{T}, term, coeffref) where {T}
-    if term isa BasicSymbolic{T}
-        @match term begin
-            BSImpl.Const(; val) => begin
-                coeffref[] = coeffref[] .+ val
-                return nothing
-            end
-            BSImpl.AddMul(; coeff, dict, variant, shape, type, metadata) => begin
-                if variant === AddMulVariant.MUL
-                    return (Mul{T}(1, dict; shape, type, metadata), coeff)
-                end
-                _unreachable()
-            end
-            _ => begin
-                if is_array_shape(SymbolicUtils.shape(term))
-                    coeff, arrterm = _split_arrterm_scalar_coeff(T, term)
-                    if isconst(coeff)
-                        return (arrterm, unwrap_const(coeff))
-                    end
-                end
-                return (term, 1)
-            end
-        end
-    elseif term isa AbstractIrrational
-        term = BSImpl.Term{T}(identity, ArgsT{T}((Const{T}(term),)); type = Real, shape = ShapeVecT())
-        return (term, 1)
-    else
-        coeffref[] = coeffref[] .+ term
-        return nothing
-    end
-end
-
 function (awb::AddWorkerBuffer{T})(terms) where {T}
     if !all(_numeric_or_arrnumeric_symtype, terms)
         throw(MethodError(+, Tuple(terms)))

@@ -564,19 +564,6 @@ end
 """
     $(TYPEDSIGNATURES)
 
-Bulk-copy the entries of `src` into `dst`, which must be empty.
-"""
-function _vecdict_copy_into!(dst::VecDict{K}, src::VecDict{K}) where {K}
-    isempty(dst) || throw(ArgumentError("Destination must be empty."))
-    append!(dst.keyhashes, src.keyhashes)
-    append!(dst.keys, src.keys)
-    append!(dst.vals, src.vals)
-    return dst
-end
-
-"""
-    $(TYPEDSIGNATURES)
-
 Add `val` to the value at `key`, inserting if absent. `zref` counts entries whose
 value is or becomes zero. Insertion is `O(n)` — appropriate only for small dicts.
 """
@@ -594,4 +581,10 @@ function _accumulate!(h::VecDict{K}, key::K, val, zref::Base.RefValue{Int}) wher
         insert!(h.vals, idx, val)
     end
     return h
+end
+
+# Zero-valued results are left in place — callers that need them gone filter
+# afterwards.
+function _accumulate!(h::VecDict{K}, key::K, val) where {K}
+    return _accumulate!(h, key, val, Ref(0))
 end

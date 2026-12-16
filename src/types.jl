@@ -343,58 +343,10 @@ The type of the dictionary stored in [`BSImpl.AddMul`](@ref). Passing this to th
 allocating a new dictionary.
 
 This is a [`VecDict`](@ref): a flat sorted-vector associative structure with
-binary-search lookup. Note that unlike the former `Dict` storage, per-key mutation
-is `O(n)` — build instances bulk-sorted or via the merge helpers in
-`src/vecdict.jl` rather than entry-by-entry insertion.
+binary-search lookup. Per-key mutation is `O(n)` — build instances bulk-sorted
+or via the merge helpers in `src/vecdict.jl` rather than entry-by-entry insertion.
 """
 const ACDict{T} = VecDict{BasicSymbolic{T}, Number}
-
-# Add `val` to the value stored at `key` in `h`, inserting `val` if `key` is absent.
-function _accumulate!(h::AbstractDict, key, val)
-    h[key] = get(h, key, 0) + val
-    return h
-end
-# Specialized to only do one lookup.
-function _accumulate!(h::OrderedDict{K, V}, key::K, val) where {K, V}
-    index = OrderedCollections.ht_keyindex2(h, key)
-    if index > 0
-        @inbounds h.vals[index] = h.vals[index] + val
-    else
-        v = val isa V ? val : convert(V, val)::V
-        OrderedCollections._setindex!(h, v, key, -index)
-    end
-    return h
-end
-function _accumulate!(h::Dict{K, V}, key::K, val) where {K, V}
-    index, sh = Base.ht_keyindex2_shorthash!(h, key)
-    if index > 0
-        @inbounds h.vals[index] = h.vals[index] + val
-    else
-        v = val isa V ? val : convert(V, val)::V
-        @inbounds Base._setindex!(h, v, key, -index, sh)
-    end
-    return h
-end
-# Copy `src` into `dst` without rehashing: since both are sorted by key hash this is
-# a contiguous copy of the three parallel arrays. `dst` must be empty.
-function _dict_copy_into!(dst::ACDict{T}, src::ACDict{T}) where {T}
-    return _vecdict_copy_into!(dst, src)
-end
-# `zref` counts entries whose value became zero — either produced by a
-# cancelling `+` on a hit, or copied in verbatim from a non-canonical dict.
-function _accumulate!(h::Dict{K, V}, key::K, val, zref::Base.RefValue{Int}) where {K, V}
-    index, sh = Base.ht_keyindex2_shorthash!(h, key)
-    if index > 0
-        v2 = @inbounds h.vals[index] + val
-        @inbounds h.vals[index] = v2
-        iszero(v2) && (zref[] += 1)
-    else
-        v = val isa V ? val : convert(V, val)::V
-        iszero(v) && (zref[] += 1)
-        @inbounds Base._setindex!(h, v, key, -index, sh)
-    end
-    return h
-end
 
 
 """

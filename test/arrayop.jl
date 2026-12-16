@@ -525,6 +525,7 @@ end
     @test isequal(M[1:2:5, :][:, :][2, 1], M[3, 1])
 
     @test isequal(scalarize(u[2:6][:]), [u[i] for i in 2:6])
+    @test isequal(scalarize((@arrayop (i,) u[i] i in 6:-2:2)[:]), [u[6], u[4], u[2]])
     @test isequal(u[6:-1:2][:][1], u[6])
     @test isequal(u[2:6][:][:][1], u[2])
     @test isequal(u[2:6][:][2:3][1], u[3])
@@ -602,6 +603,7 @@ end
     )
     for (expr, expected) in cases
         @test [evaluate(expr[k]) for k in eachindex(expected)] == expected
+        @test evaluate.(scalarize(expr)) == expected
         thunk = Func([A, b], [], expr)
         @test Base.invokelatest(eval(toexpr(thunk)), Av, bv) == expected
         @test Base.invokelatest(eval(Code.fast_toexpr(thunk, Code.IRStructure{SymReal}(), Dict{Any, Any}())), Av, bv) == expected

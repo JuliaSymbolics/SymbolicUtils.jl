@@ -539,8 +539,6 @@ function _reduce_eliminated_idxs(expr::BasicSymbolic{T}, output_idx::OutIdxT{T},
         for i in collapsed
             push!(collapsed_ranges, new_ranges[i])
         end
-        # Slicing a sum keeps its reduction ranges, which may be empty.
-        any(isempty, collapsed_ranges) && Code.zero_is_identity(reduce) && return Const{T}(0)
         return mapreduce(reduce, Iterators.product(collapsed_ranges...)) do iidxs
             for (idx, ii) in zip(iidxs, collapsed)
                 subrules[ii] = idx
@@ -759,11 +757,13 @@ function _scalarize_arrayop(_, x::BasicSymbolic{T}, ::Val{toplevel}) where {T, t
             subrules = OrderedDict()
             new_expr = reduce_eliminated_idxs(expr, output_idx, ranges, reduce)
             empty!(subrules)
+            # Output ranges are honoured as slicing keeps them (see `Code.honours_ranges`).
+            honours = any(i -> haskey(ranges, i), output_idx) && Code.honours_ranges(expr, reduce)
 
             res = map(Iterators.product(sh...)) do idxs
                 for (i, ii) in enumerate(output_idx)
                     ii isa Int && continue
-                    subrules[ii] = idxs[i]
+                    subrules[ii] = honours && haskey(ranges, ii) ? ranges[ii][idxs[i] - first(sh[i]) + 1] : idxs[i]
                 end
 
                 if toplevel

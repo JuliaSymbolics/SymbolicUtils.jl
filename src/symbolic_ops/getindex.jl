@@ -497,10 +497,11 @@ function _getindex(::Type{T}, arr::BasicSymbolic{T}, idxs::Union{BasicSymbolic{T
             else
                 new_expr = substitute(expr, subrules; filterer = !isarrayop)
                 # Fixing an output index can cancel a reduction index or the accesses that give
-                # it its range, so make every reduction range explicit.
+                # it its range, so make every reduction range explicit. An empty one cannot be
+                # reduced over, so it stays as before.
                 if keep_ranges
                     for (k, r) in merge(default_ranges, ranges)
-                        any(isequal(k), output_idx) || (new_ranges[k] = r)
+                        isempty(r) || any(isequal(k), output_idx) || (new_ranges[k] = r)
                     end
                 end
                 if term !== nothing

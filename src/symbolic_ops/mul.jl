@@ -540,13 +540,17 @@ function (mwb::MulWorkerBuffer{T})(terms) where {T}
         num = Const{T}(num_coeff[])
     else
         num = Mul{T}(num_coeff[], num_dict; type = safe_eltype(type)::TypeT)::BasicSymbolic{T}
-        if !flat_dicts
-            @match num begin
-                BSImpl.AddMul(; dict) && if dict === num_dict end => begin
+        @match num begin
+            BSImpl.AddMul(; dict) && if dict === num_dict end => begin
+                if flat_dicts
+                    mwb.nflatkeys = BasicSymbolic{T}[]
+                    mwb.nflatvals = Number[]
+                    mwb.nkeyhashes = UInt[]
+                else
                     mwb.num_dict = ACDict{T}()
                 end
-                _ => nothing
             end
+            _ => nothing
         end
     end
     if dtrivialcoeff && dtrivialdict
@@ -555,13 +559,17 @@ function (mwb::MulWorkerBuffer{T})(terms) where {T}
         den = Const{T}(den_coeff[])
     else
         den = Mul{T}(den_coeff[], den_dict; type = safe_eltype(type)::TypeT)::BasicSymbolic{T}
-        if !flat_dicts
-            @match den begin
-                BSImpl.AddMul(; dict) && if dict === den_dict end => begin
+        @match den begin
+            BSImpl.AddMul(; dict) && if dict === den_dict end => begin
+                if flat_dicts
+                    mwb.dflatkeys = BasicSymbolic{T}[]
+                    mwb.dflatvals = Number[]
+                    mwb.dkeyhashes = UInt[]
+                else
                     mwb.den_dict = ACDict{T}()
                 end
-                _ => nothing
             end
+            _ => nothing
         end
     end
 

@@ -342,12 +342,27 @@ function _add_large(::Type{T}, awb::AddWorkerBuffer{T}, terms, shape) where {T}
             end
         end
     end
-    if isempty(flatkeys)
-        result = ACDict{T}()
-    else
+    captured = !isempty(flatkeys)
+    if captured
         result = VecDict_combine(flatkeys, flatvals, awb.keyhashes, awb.perm; dropzeros = true)::ACDict{T}
+    else
+        result = ACDict{T}()
     end
-    return _finish_add(T, result, newcoeff[], type, shape, witness)
+    var = _finish_add(T, result, newcoeff[], type, shape, witness)
+    if captured
+        # the buffer arrays are captured only if the interned result embeds this
+        # exact dict object; a deduplicated construction discards it harmlessly
+        @match var begin
+            BSImpl.AddMul(; dict) && if dict === result end => begin
+                awb.flatkeys = BasicSymbolic{T}[]
+                awb.flatvals = Number[]
+                awb.keyhashes = UInt[]
+                awb.perm = Int[]
+            end
+            _ => nothing
+        end
+    end
+    return var
 end
 
 # Find an array-shaped key in `result` to witness the shape in the all-cancelled

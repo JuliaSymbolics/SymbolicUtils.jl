@@ -124,7 +124,7 @@ preferred over the `BSImpl.AddMul{T}` constructor.
             @match k begin
                 BSImpl.AddMul(; coeff = c2, dict = d2, variant) && if variant === AddMulVariant.ADD end => begin
                     dict = copy(d2)
-                    map!(-, dict.vals)
+                    map!(-, dict.vals, dict.vals)
                     return BSImpl.AddMul{T}(-c2, dict, variant; kw...)
                 end
                 _ => nothing

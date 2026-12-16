@@ -1,6 +1,6 @@
 using SymbolicUtils, Test
 using SymbolicUtils: VecDict, ACDict, SymReal, merge_vecdicts, VecDict_combine,
-                     _vecdict_pairs_isequal, _mul_cancel_scan, add_worker, mul_worker, Sym
+                     _vecdict_pairs_isequal, _mul_cancel_scan, add_worker, mul_worker, Sym, BSImpl
 
 @testset "VecDict unit tests" begin
     @testset "basic AbstractDict behavior" begin
@@ -35,10 +35,21 @@ using SymbolicUtils: VecDict, ACDict, SymReal, merge_vecdicts, VecDict_combine,
     @testset "constructor deduplication" begin
         d = VecDict{Symbol, Int}([:a, :a, :b], [1, 2, 3])
         @test length(d) == 2
+        @test d[:a] == 2  # last value wins, `Dict` semantics
+        @test d[:b] == 3
         d2 = VecDict{Symbol, Int}([:a => 1, :a => 2, :b => 3])
         @test length(d2) == 2
+        @test d2[:a] == 2
         d3 = VecDict{Symbol, Int}([:a => 1])
         @test length(d3) == 1
+        # larger inputs where sorting actually engages: every key's last
+        # occurrence must win regardless of how the sort permutes ties
+        ks = repeat([:a, :b, :c, :d, :e], 8)
+        vs = collect(1:40)
+        d4 = VecDict{Symbol, Int}(ks, vs)
+        for (i, k) in enumerate([:a, :b, :c, :d, :e])
+            @test d4[k] == maximum(vs[j] for j in eachindex(ks) if ks[j] == k)
+        end
     end
 
     @testset "numeric cross-type key equality" begin
@@ -199,4 +210,55 @@ end
     @test isequal((x^2 * y) / (x * y^2), x / y)
     @test isequal((x * y * z) / (x * y * z), SymbolicUtils.Const{SymReal}(1))
     @test isequal((x^2 * y^3 * z) / (x * y^2), x * y * z)
+
+    # direct scan over dicts with multi-element tie runs: two keys of d1 and two
+    # keys of d2 share one hash, in crossed orders — the multiset matching must
+    # still cancel the pairs that are actually equal
+    struct ScanKey
+        h::UInt
+        id::Int
+    end
+    Base.hash(k::ScanKey, h::UInt) = xor(k.h, h)
+    Base.isequal(a::ScanKey, b::ScanKey) = a.id == b.id && a.h == b.h
+    kA = ScanKey(UInt(7), 1)
+    kB = ScanKey(UInt(7), 2)
+    T = SymReal
+    d1 = ACDict{T}()
+    d1[SymbolicUtils.Term{T}(identity, [kA]; type = Real)] = 2
+    d1[SymbolicUtils.Term{T}(identity, [kB]; type = Real)] = 3
+    d2 = ACDict{T}()
+    d2[SymbolicUtils.Term{T}(identity, [kB]; type = Real)] = 1
+    d2[SymbolicUtils.Term{T}(identity, [kA]; type = Real)] = 2
+    out = _mul_cancel_scan(d1, d2)
+    @test out !== nothing
+    r1, r2 = out
+    # kA cancels exactly (2 vs 2); kB survives in d1 with exponent 2
+    @test length(r1) == 1
+    @test length(r2) == 0 || !any(!iszero, values(r2))
+end
+
+@testset "zero-exponent cancellation without denominators" begin
+    @syms x y z
+    using SymbolicUtils: term
+    # a true negative-exponent ^ term (x^-2 as surface syntax is 1/x^2, a Div —
+    # these construct the raw Term form instead)
+    xn = term(^, x, -2; type = Real)
+    xp = term(^, x, 2; type = Real)
+    function nozeros(r)
+        m = SymbolicUtils.@match r begin
+            BSImpl.AddMul(; dict) => dict
+            _ => nothing
+        end
+        return m === nothing || !any(iszero, values(m))
+    end
+    # small path (≤ 3 terms): exponent accumulates to zero within num_dict
+    r = mul_worker(SymReal, (xp, xn, y))
+    @test isequal(r, y)
+    @test nozeros(r)
+    # flat path (4+ terms)
+    r2 = mul_worker(SymReal, (xp, xn, y, z))
+    @test isequal(r2, y * z)
+    @test nozeros(r2)
+    # exact cancellation to empty
+    @test mul_worker(SymReal, (xp, xn)) === SymbolicUtils.Const{SymReal}(1)
 end

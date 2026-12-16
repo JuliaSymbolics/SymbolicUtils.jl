@@ -69,9 +69,11 @@ function (::Type{VecDict{K, V}})(keys::Vector{K}, vals::Vector{V}) where {K, V}
     if n == 1
         return VecDict{K, V}(UInt[hash(keys[1])], copy(keys), copy(vals))
     end
-    # duplicate keys combine last-wins, matching `Dict` semantics; inputs are
-    # copied before combining since `VecDict_combine` permutes them in place
-    return VecDict_combine(copy(keys), copy(vals), Vector{UInt}(undef, n), Vector{Int}(undef, n); combine = (a, b) -> b)
+    # duplicate keys combine last-wins, matching `Dict` semantics — the stable
+    # sort keeps ties in input order so the last occurrence folds in last; inputs
+    # are copied before combining since `VecDict_combine` permutes them in place
+    return VecDict_combine(copy(keys), copy(vals), Vector{UInt}(undef, n), Vector{Int}(undef, n);
+                           combine = (a, b) -> b, alg = Base.DEFAULT_STABLE)
 end
 VecDict{K}(keys::Vector{K}, vals::Vector{Number}) where {K} = VecDict{K, Number}(keys, vals)
 
@@ -482,9 +484,12 @@ hash each key once into `keyhashes_buf`, sort, apply the permutation in place, a
 combine duplicates in one linear pass. The input vectors are permuted in place and
 captured by the result — callers reusing them as accumulation buffers must replace
 them when the result survives (see the worker ownership protocol). Entries whose
-combined value `_iszero` are dropped when `dropzeros`.
+combined value `_iszero` are dropped when `dropzeros`. The sort is unstable by
+default; pass a stable `alg` when duplicate ordering matters to `combine` (ties
+otherwise permute arbitrarily).
 """
-function VecDict_combine(ks::Vector{K}, vs::Vector{V}, keyhashes_buf::Vector{UInt}, perm_buf::Vector{Int}; combine = +, dropzeros = false) where {K, V}
+function VecDict_combine(ks::Vector{K}, vs::Vector{V}, keyhashes_buf::Vector{UInt}, perm_buf::Vector{Int};
+                         combine = +, dropzeros = false, alg = Base.DEFAULT_UNSTABLE) where {K, V}
     n = length(ks)
     length(vs) == n || throw(ArgumentError("Keys and values must have the same length."))
     if n == 0
@@ -497,7 +502,7 @@ function VecDict_combine(ks::Vector{K}, vs::Vector{V}, keyhashes_buf::Vector{UIn
     @inbounds for i in 1:n
         keyhashes[i] = hash(ks[i])::UInt
     end
-    sortperm!(perm, keyhashes; alg = Base.DEFAULT_UNSTABLE, initialized = false)
+    sortperm!(perm, keyhashes; alg, initialized = false)
     # single cycle-following pass permutes all three arrays in place
     @inbounds for i in 1:n
         perm[i] == 0 && continue

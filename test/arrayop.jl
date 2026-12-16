@@ -585,9 +585,12 @@ end
     @syms b[1:3]
     c = @arrayop (i, l) (A[i, j] - A[1, j] + b[l]) l in 2:3 j in 1:4
     c2 = @arrayop (i, l) (A[i, j] - A[1, j] + b[l]) l in 2:3
-    for op in (c, c2)
+    # `j` survives in these, but no access is left to give it a range.
+    c3 = @arrayop (i, l) (A[i, j] - A[1, j] + j * b[l]) l in 2:3 j in 1:4
+    c4 = @arrayop (i, l) (A[i, j] - A[1, j] + j * b[l]) l in 2:3
+    for (op, first_element) in ((c, 4b[2]), (c2, 4b[2]), (c3, 10b[2]), (c4, 10b[2]))
         @test_throws ArgumentError op[1, :]
-        @test isequal(op[1, 1], 4b[2])
+        @test isequal(op[1, 1], first_element)
         @test op[2, :] isa SymbolicUtils.BasicSymbolic
     end
     @syms O[1:3, 0:3]

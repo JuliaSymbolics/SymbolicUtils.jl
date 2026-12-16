@@ -487,10 +487,13 @@ function _getindex(::Type{T}, arr::BasicSymbolic{T}, idxs::Union{BasicSymbolic{T
                 if !is_empty_slice && !isempty(new_ranges)
                     default_ranges = RangesT{T}()
                     dropped = Code.unidealize_indices(expr, filter(((k, _),) -> !is_reduced(k), ranges), default_ranges)
-                    # Fixing an output index can cancel every term carrying a reduced one.
+                    # Fixing an output index can cancel a reduced one, or the accesses that
+                    # give it its range.
+                    sliced_ranges = RangesT{T}()
+                    Code.unidealize_indices(new_expr, RangesT{T}(), sliced_ranges)
                     lost = any(merge(default_ranges, ranges)) do (k, r)
-                        is_reduced(k) && length(r) != 1 && query(isequal(k), expr) &&
-                            !query(isequal(k), new_expr)
+                        is_reduced(k) && query(isequal(k), expr) &&
+                            (query(isequal(k), new_expr) ? get(sliced_ranges, k, nothing) != r : length(r) != 1)
                     end
                     if lost || !isequal(dropped, Code.unidealize_indices(expr, ranges, RangesT{T}())) ||
                             any(((k, r),) -> is_reduced(k) && get(default_ranges, k, nothing) != r &&

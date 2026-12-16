@@ -602,35 +602,98 @@ function _mul_cancel_scan(d1::ACDict{T}, d2::ACDict{T}) where {T}
             v2[o2] = bv[j]
             j += 1
         else
-            if ak[i] === bk[j] || _vecdict_isequal(ak[i], bk[j])
-                shared = true
-                va = av[i]
-                vb = bv[j]
-                if (va > vb)::Bool
+            # equal hashes: cancel pairwise across the two tie runs. Runs are
+            # practically always length 1; the general case matches each d1 key
+            # against the first unmatched equal d2 key in the run.
+            h = ha
+            iend = i + 1
+            while iend <= na && ah[iend] == h
+                iend += 1
+            end
+            jstart = j
+            jend = j + 1
+            while jend <= nb && bh[jend] == h
+                jend += 1
+            end
+            runlen1 = iend - i
+            runlen2 = jend - jstart
+            if runlen1 == 1 && runlen2 == 1
+                ka = ak[i]
+                kb = bk[jstart]
+                if ka === kb || _vecdict_isequal(ka, kb)
+                    shared = true
+                    va = av[i]
+                    vb = bv[jstart]
+                    if (va > vb)::Bool
+                        o1 += 1
+                        h1[o1] = h
+                        k1[o1] = ka
+                        v1[o1] = va - vb
+                    elseif (vb > va)::Bool
+                        o2 += 1
+                        h2[o2] = h
+                        k2[o2] = kb
+                        v2[o2] = vb - va
+                    end
+                else
+                    # distinct keys sharing a hash: neither cancels
                     o1 += 1
-                    h1[o1] = ha
-                    k1[o1] = ak[i]
-                    v1[o1] = va - vb
-                elseif (vb > va)::Bool
+                    h1[o1] = h
+                    k1[o1] = ka
+                    v1[o1] = av[i]
                     o2 += 1
-                    h2[o2] = hb
-                    k2[o2] = bk[j]
-                    v2[o2] = vb - va
+                    h2[o2] = h
+                    k2[o2] = kb
+                    v2[o2] = bv[jstart]
                 end
-                # equal exponents cancel entirely
                 i += 1
-                j += 1
-            else
-                # hash collision between distinct keys (practically never):
-                # neither cancels — emit both, advancing both sides so neither
-                # is lost. Note this can only produce correct results when the
-                # tie runs are length 1, which they are in practice.
-                o1 += 1
-                h1[o1] = ha
-                k1[o1] = ak[i]
-                v1[o1] = av[i]
+                j = jend
+                continue
+            end
+            # multi-element tie runs: multiset matching
+            bmatched = falses(runlen2)
+            while i < iend
+                ka = ak[i]
+                va = av[i]
+                matchj = 0
+                for jj in jstart:(jend - 1)
+                    bmatched[jj - jstart + 1] && continue
+                    kb = bk[jj]
+                    ka === kb || _vecdict_isequal(ka, kb) || continue
+                    matchj = jj
+                    break
+                end
+                if matchj != 0
+                    bmatched[matchj - jstart + 1] = true
+                    shared = true
+                    vb = bv[matchj]
+                    if (va > vb)::Bool
+                        o1 += 1
+                        h1[o1] = h
+                        k1[o1] = ka
+                        v1[o1] = va - vb
+                    elseif (vb > va)::Bool
+                        o2 += 1
+                        h2[o2] = h
+                        k2[o2] = ka
+                        v2[o2] = vb - va
+                    end
+                else
+                    o1 += 1
+                    h1[o1] = h
+                    k1[o1] = ka
+                    v1[o1] = va
+                end
                 i += 1
             end
+            for jj in jstart:(jend - 1)
+                bmatched[jj - jstart + 1] && continue
+                o2 += 1
+                h2[o2] = h
+                k2[o2] = bk[jj]
+                v2[o2] = bv[jj]
+            end
+            j = jend
         end
     end
     shared || return nothing

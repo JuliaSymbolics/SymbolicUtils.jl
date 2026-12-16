@@ -487,17 +487,16 @@ end
     $(TYPEDSIGNATURES)
 
 Bulk-construct a `VecDict` from parallel vectors which may contain duplicate keys:
-hash each key once into `keyhashes_buf`, sort, apply the permutation in place, and
-combine duplicates in one linear pass. Input vectors are permuted in place and
-captured, not copied — passing task-local buffers means their capacity is genuinely
-reused. Entries whose combined value `_iszero` are dropped when `dropzeros`.
+hash each key once into `keyhashes_buf`, sort, gather into freshly allocated
+output arrays, and combine duplicates in one linear pass. The input and scratch
+buffers are only read, never captured or permuted — their capacity is reused
+across calls. Entries whose combined value `_iszero` are dropped when `dropzeros`.
 """
 function VecDict_combine(ks::Vector{K}, vs::Vector{V}, keyhashes_buf::Vector{UInt}, perm_buf::Vector{Int}; combine = +, dropzeros = false) where {K, V}
     n = length(ks)
     if n == 0
         return VecDict{K, V}(UInt[], K[], V[])
     end
-    # hash once, sort the permutation, apply it to all three arrays in place
     resize!(keyhashes_buf, n)
     resize!(perm_buf, n)
     keyhashes = keyhashes_buf
@@ -506,73 +505,61 @@ function VecDict_combine(ks::Vector{K}, vs::Vector{V}, keyhashes_buf::Vector{UIn
         keyhashes[i] = hash(ks[i])::UInt
     end
     sortperm!(perm, keyhashes; alg = Base.DEFAULT_UNSTABLE, initialized = false)
-    # single cycle-following pass over all three arrays; zeroed entries are done
+    # gather sorted entries into the result arrays
+    oh = Vector{UInt}(undef, n)
+    ok = Vector{K}(undef, n)
+    ov = Vector{V}(undef, n)
     @inbounds for i in 1:n
-        perm[i] == 0 && continue
-        h0 = keyhashes[i]
-        k0 = ks[i]
-        v0 = vs[i]
-        j = i
-        while true
-            src = perm[j]
-            perm[j] = 0
-            if src == i
-                keyhashes[j] = h0
-                ks[j] = k0
-                vs[j] = v0
-                break
-            end
-            keyhashes[j] = keyhashes[src]
-            ks[j] = ks[src]
-            vs[j] = vs[src]
-            j = src
-        end
+        src = perm[i]
+        oh[i] = keyhashes[src]
+        ok[i] = ks[src]
+        ov[i] = vs[src]
     end
     # combine duplicates: walk tie runs, dedupe pairwise within each run,
     # compacting output in place. Runs are practically always length 1.
     out = 0
     i = 1
     @inbounds while i <= n
-        h = keyhashes[i]
+        h = oh[i]
         jend = i + 1
-        while jend <= n && keyhashes[jend] == h
+        while jend <= n && oh[jend] == h
             jend += 1
         end
         if jend - i == 1
-            v = vs[i]
+            v = ov[i]
             if !dropzeros || !_iszero(v)
                 out += 1
-                keyhashes[out] = h
-                ks[out] = ks[i]
-                vs[out] = v
+                oh[out] = h
+                ok[out] = ok[i]
+                ov[out] = v
             end
         else
             consumed = falses(jend - i)
             for ii in i:(jend - 1)
                 consumed[ii - i + 1] && continue
-                k = ks[ii]
-                v = vs[ii]
+                k = ok[ii]
+                v = ov[ii]
                 for jj in (ii + 1):(jend - 1)
                     consumed[jj - i + 1] && continue
-                    kj = ks[jj]
+                    kj = ok[jj]
                     (kj === k || _vecdict_isequal(kj, k)) || continue
-                    v = combine(v, vs[jj])
+                    v = combine(v, ov[jj])
                     consumed[jj - i + 1] = true
                 end
                 if !dropzeros || !_iszero(v)
                     out += 1
-                    keyhashes[out] = h
-                    ks[out] = k
-                    vs[out] = v
+                    oh[out] = h
+                    ok[out] = k
+                    ov[out] = v
                 end
             end
         end
         i = jend
     end
-    resize!(keyhashes, out)
-    resize!(ks, out)
-    resize!(vs, out)
-    return VecDict{K, V}(keyhashes, ks, vs)
+    resize!(oh, out)
+    resize!(ok, out)
+    resize!(ov, out)
+    return VecDict{K, V}(oh, ok, ov)
 end
 
 

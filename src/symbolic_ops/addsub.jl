@@ -346,12 +346,6 @@ function _add_large(::Type{T}, awb::AddWorkerBuffer{T}, terms, shape) where {T}
         result = ACDict{T}()
     else
         result = VecDict_combine(flatkeys, flatvals, awb.keyhashes, awb.perm; dropzeros = true)::ACDict{T}
-        # the result captured the buffer vectors (and the hash scratch): replace
-        # them so later calls start fresh
-        awb.flatkeys = BasicSymbolic{T}[]
-        awb.flatvals = Number[]
-        awb.keyhashes = UInt[]
-        awb.perm = Int[]
     end
     return _finish_add(T, result, newcoeff[], type, shape, witness)
 end

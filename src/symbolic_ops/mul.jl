@@ -359,18 +359,6 @@ function _mul_flat_terms(::Type{T}, mwb::MulWorkerBuffer{T}, terms, type::TypeT)
     end
     num_dict = isempty(nfk) ? ACDict{T}() : VecDict_combine(nfk, nfv, mwb.nkeyhashes, mwb.nperm)::ACDict{T}
     den_dict = isempty(dfk) ? ACDict{T}() : VecDict_combine(dfk, dfv, mwb.dkeyhashes, mwb.dperm)::ACDict{T}
-    if !isempty(nfk)
-        mwb.nflatkeys = BasicSymbolic{T}[]
-        mwb.nflatvals = Number[]
-        mwb.nkeyhashes = UInt[]
-        mwb.nperm = Int[]
-    end
-    if !isempty(dfk)
-        mwb.dflatkeys = BasicSymbolic{T}[]
-        mwb.dflatvals = Number[]
-        mwb.dkeyhashes = UInt[]
-        mwb.dperm = Int[]
-    end
     return num_dict, den_dict, type, arrterms
 end
 

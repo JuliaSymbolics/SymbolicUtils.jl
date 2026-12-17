@@ -153,7 +153,6 @@ uses `Number` so integer, rational, and floating-point coefficients can share th
 same conversion routines.
 """
 const PolyCoeffT = Number
-const _PolynomialT{T} = DP.Polynomial{PolyVarOrder, MonomialOrder, T}
 # we can't actually print a zero polynomial of this type, since it attempts to call
 # `zero(Any)` but that doesn't matter because we shouldn't ever store a zero polynomial
 """
@@ -163,7 +162,7 @@ The concrete sparse polynomial type returned by [`to_poly!`](@ref). Its variable
 use [`PolyVarOrder`](@ref), its monomials use [`MonomialOrder`](@ref), and its
 coefficients are [`PolyCoeffT`](@ref).
 """
-const PolynomialT = _PolynomialT{PolyCoeffT}
+const PolynomialT = MP.polynomial_type(PolyVarT, PolyCoeffT)
 """
     $TYPEDEF
 
@@ -175,8 +174,8 @@ const TypeT = DataType
 
 The concrete monomial type used inside [`PolynomialT`](@ref) values.
 """
-const MonomialT = DP.Monomial{PolyVarOrder, MonomialOrder}
-const MonomialVecT = DP.MonomialVector{PolyVarOrder, MonomialOrder}
+const MonomialT = MP.monomial_type(PolyVarT)
+const MonomialVecT = typeof(MP.monomials(zero(PolynomialT)))
 
 """
     $TYPEDSIGNATURES
@@ -187,8 +186,7 @@ Create a zero polynomial with empty monomial vector.
 - A `PolynomialT` representing the zero polynomial
 """
 function zeropoly()
-    mv = DP.MonomialVector{PolyVarOrder, MonomialOrder}()
-    PolynomialT(PolyCoeffT[], mv)
+    zero(PolynomialT)
 end
 
 """
@@ -200,9 +198,7 @@ Create a polynomial representing the constant 1.
 - A `PolynomialT` representing the constant polynomial 1 with an empty monomial vector
 """
 function onepoly()
-    V = DP.Commutative{DP.CreationOrder}
-    mv = DP.MonomialVector{V, MonomialOrder}(DP.Variable{V, MonomialOrder}[], [Int[]])
-    PolynomialT(PolyCoeffT[1], mv)
+    MP.polynomial(PolyCoeffT[1], [MP.constant_monomial(MonomialT)])
 end
 
 """

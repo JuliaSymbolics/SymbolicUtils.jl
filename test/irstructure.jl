@@ -849,6 +849,35 @@ end
     @test out == Set([rx, ry])
 end
 
+@testset "Removing inputs preserves independent cached searches" begin
+    @syms a b
+    ir = IRStructure{SymReal}()
+    for i in 1:8_000
+        populate_ir!(ir, cos(cos(a) + i))
+    end
+    root = sin(a)
+    independent = sum(sin(b + i) for i in 1:128)
+    buffer = SU.IRStructureSearchBuffer(ir, Set{typeof(a)}())
+    predicate_calls = Ref(0)
+    is_atomic = ex -> begin
+        predicate_calls[] += 1
+        return SU.default_is_atomic(ex)
+    end
+    SU.search_variables!(buffer, root; is_atomic)
+    SU.search_variables!(buffer, independent; is_atomic)
+    @test Set(buffer) == Set([a, b])
+
+    for remove! in (s -> delete!(s, a), s -> setdiff!(s, [a]), s -> filter!(!isequal(a), s))
+        remove!(buffer)
+        @test Set(buffer) == Set([b])
+        SU.search_variables!(buffer, root; is_atomic)
+        @test Set(buffer) == Set([a, b])
+        predicate_calls[] = 0
+        SU.search_variables!(buffer, independent; is_atomic)
+        @test predicate_calls[] == 1
+    end
+end
+
 @testset "Removing inputs from a small cache in a large IR" begin
     @syms sx sy
     # Time delete-and-search cycles where only `sin(sx)` and an independent

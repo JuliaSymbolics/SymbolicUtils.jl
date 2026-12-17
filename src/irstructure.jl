@@ -489,14 +489,20 @@ function subset_ir(
     return new_ir
 end
 
-struct IRStructureSearchBuffer{T, S <: AbstractSet{BasicSymbolic{T}}} <: AbstractSet{BasicSymbolic{T}}
-    ir::IRStructure{T}
-    buffer::S
-    searched::BitSet
+mutable struct IRStructureSearchBuffer{T, S <: AbstractSet{BasicSymbolic{T}}} <: AbstractSet{BasicSymbolic{T}}
+    const ir::IRStructure{T}
+    const buffer::S
+    const searched::BitSet
+    const search_parents::Dict{Int32, Union{Tuple{Int32}, Set{Int32}}}
+    const search_children::Dict{Int32, AdjView{Int32}}
+    edge_version::UInt
 end
 
 function IRStructureSearchBuffer(ir::IRStructure{T}, buffer::S) where {T, S <: AbstractSet{BasicSymbolic{T}}}
-    return IRStructureSearchBuffer{T, S}(ir, buffer, BitSet())
+    return IRStructureSearchBuffer{T, S}(
+        ir, buffer, BitSet(), Dict{Int32, Union{Tuple{Int32}, Set{Int32}}}(),
+        Dict{Int32, AdjView{Int32}}(), ir.dependency_graph.outedge_version
+    )
 end
 
 Base.length(s::IRStructureSearchBuffer) = length(s.buffer)
@@ -504,12 +510,19 @@ Base.iterate(s::IRStructureSearchBuffer, state...) = iterate(s.buffer, state...)
 Base.in(x::BasicSymbolic{T}, s::IRStructureSearchBuffer{T}) where {T} = in(x, s.buffer)
 
 function Base.empty(s::IRStructureSearchBuffer{T, S}) where {T, S}
-    return IRStructureSearchBuffer{T, S}(s.ir, empty(s.buffer), empty(s.searched))
+    return IRStructureSearchBuffer(s.ir, convert(S, empty(s.buffer)))
 end
 
 function Base.empty!(s::IRStructureSearchBuffer)
     empty!(s.buffer)
+    return _clear_search!(s)
+end
+
+function _clear_search!(s::IRStructureSearchBuffer)
     empty!(s.searched)
+    empty!(s.search_parents)
+    empty!(s.search_children)
+    s.edge_version = s.ir.dependency_graph.outedge_version
     return s
 end
 
@@ -532,40 +545,42 @@ end
 
 function _invalidate_search!(s::IRStructureSearchBuffer, idxs)
     (isempty(idxs) || isempty(s.searched)) && return s
-    # Search can bypass intermediate nodes, so walk reverse edges through
-    # unsearched parents. Use a local iterative worklist: an enclosing search
-    # on the same IR may hold `cached_mask` or `cached_idxs`, and recursion
-    # over unsearched dependents is unbounded in depth and work. The budget
-    # scales with the search cache; past it, clearing the cache is cheaper
-    # than finishing the walk and is always correct.
+    # Rewiring can connect cached nodes through unsearched intermediates.
     g = s.ir.dependency_graph
+    rewired = s.edge_version != g.outedge_version
     budget = max(1024, 16 * length(s.searched))
-    queued = 0
-    visited = BitSet()
+    visited = Set{Int32}()
     stack = Int32[]
     for idx in idxs
-        idx32 = Int32(idx)
-        idx32 in visited && continue
-        push!(visited, idx32)
-        push!(stack, idx32)
-        queued += 1
-        if queued > budget
-            empty!(s.searched)
-            return s
-        end
+        idx in visited && continue
+        !rewired && !(idx in s.searched) && !haskey(s.search_parents, idx) && continue
+        push!(visited, idx)
+        push!(stack, idx)
+        rewired && length(visited) > budget && return _clear_search!(s)
     end
     while !isempty(stack)
         cur = pop!(stack)
         delete!(s.searched, cur)
-        isempty(s.searched) && return s
-        for parent in Graphs.inneighbors(g, cur)
+        isempty(s.searched) && return _clear_search!(s)
+        parents = pop!(s.search_parents, cur, ())
+        if rewired
+            parents = Graphs.inneighbors(g, cur)
+        end
+        for parent in parents
             parent in visited && continue
             push!(visited, parent)
             push!(stack, parent)
-            queued += 1
-            if queued > budget
-                empty!(s.searched)
-                return s
+            rewired && length(visited) > budget && return _clear_search!(s)
+        end
+        children = pop!(s.search_children, cur, nothing)
+        children === nothing && continue
+        for child in children
+            users = get(s.search_parents, child, nothing)
+            if users isa Set{Int32}
+                delete!(users, cur)
+                isempty(users) && delete!(s.search_parents, child)
+            elseif users === (cur,)
+                delete!(s.search_parents, child)
             end
         end
     end
@@ -616,6 +631,25 @@ function _unsearched_reachability!(
     return reachability
 end
 
+function _follow_search_edges!(s::IRStructureSearchBuffer, mask::BitVector, src::Int32)
+    children = Graphs.outneighbors(s.ir.dependency_graph, src)
+    isempty(children) && return
+    # Rewiring replaces the adjacency entry, so this view retains the searched edges.
+    s.search_children[src] = children
+    for child in children
+        mask[child] = true
+        parents = get(s.search_parents, child, nothing)
+        if parents === nothing
+            s.search_parents[child] = (src,)
+        elseif parents isa Set{Int32}
+            push!(parents, src)
+        elseif parents !== (src,)
+            s.search_parents[child] = Set{Int32}((only(parents), src))
+        end
+    end
+    return nothing
+end
+
 function search_variables!(
         buffer::IRStructureSearchBuffer{T, S}, expr::BasicSymbolic{T};
         is_atomic::F = default_is_atomic, recurse::G = iscall
@@ -630,6 +664,7 @@ function search_variables!(
     ir = buffer.ir
     idx = populate_ir!(ir, expr)
     idx in buffer.searched && return
+    isempty(buffer.searched) && (buffer.edge_version = ir.dependency_graph.outedge_version)
 
     reachability = get_cached_idxs!(ir)
     empty!(reachability)
@@ -640,9 +675,7 @@ function search_variables!(
     pop!(reachability)
 
     mask = get_cached_mask!(ir, length(ir))
-    for arg_i in Graphs.outneighbors(ir.dependency_graph, idx)
-        mask[arg_i] = true
-    end
+    _follow_search_edges!(buffer, mask, idx)
 
     for cur_i in Iterators.reverse(reachability)
         mask[cur_i] || continue
@@ -654,9 +687,7 @@ function search_variables!(
             continue
         end
         recurse(cur) || continue
-        for arg_i in Graphs.outneighbors(ir.dependency_graph, cur_i)
-            mask[arg_i] = true
-        end
+        _follow_search_edges!(buffer, mask, cur_i)
     end
 
     push!(buffer.searched, idx)

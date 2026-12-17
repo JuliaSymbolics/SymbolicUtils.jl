@@ -250,6 +250,16 @@ end
     end
 end
 
+@testset "Tiny nonzero coefficients do not create common factors" begin
+    @syms x y z
+    for p in (1.0e-14 * y, (1.0e-17 + 2.0e-17im) * y, 1.0e-14 * y + 1.0e-14 * z)
+        @test isequal(simplify_fractions(x / p), x / p)
+        @test isequal(simplify_fractions(p / x), p / x)
+    end
+    @test isequal(simplify_fractions((1.0e-14 * y + 1.0e-14 * y * z) / y), 1.0e-14 + 1.0e-14 * z)
+    @test unwrap_const(simplify_fractions((1.0e-14 * y + 1.0e-14 * z) / (y + z))) == 1.0e-14
+end
+
 @testset "simplify_div with Rational{BigInt} coefficients (#1082)" begin
     # `to_poly!` keeps whatever concrete coefficient types the expression
     # carries; `safe_gcd` widens the gcd computation to `Rational{Int64}` via

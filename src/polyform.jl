@@ -393,6 +393,12 @@ end
 
 function _checked_cancel(p1, p2, g)
     g = _strip_zero_exp_vars(g)
+    # MP.gcd can treat a tiny polynomial as zero and return a non-divisor.
+    if MP.nterms(g) == 1
+        m = MP.leading_monomial(g)
+        all(t -> MP.divides(m, t), MP.monomials(p1)) || return nothing
+        all(t -> MP.divides(m, t), MP.monomials(p2)) || return nothing
+    end
     q1 = iszero(p1) ? zero(p1) : MP.div_multiple(p1, g)
     q2 = iszero(p2) ? zero(p2) : MP.div_multiple(p2, g)
     return _is_multiple(p1, g, q1) && _is_multiple(p2, g, q2) ? (q1, q2) : nothing

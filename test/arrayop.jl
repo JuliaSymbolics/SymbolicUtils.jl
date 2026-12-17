@@ -509,3 +509,11 @@ end
     @test symtype(x[2]) === Number
     @test isequal(x[1:2][2], x[2])
 end
+
+@testset "Symbolic selectors" begin
+    @syms A[1:3, 1:4] i::Int
+    @test isequal(scalarize(A[i, :]), [A[i, c] for c in 1:4])
+    @test isequal(scalarize(A[3:-2:1, i]), [A[r, i] for r in 3:-2:1])
+    @test isequal(scalarize(A[i, 2]), A[i, 2])
+    @test isequal(scalarize(substitute(A[i, 2], Dict(i => 2))), A[2, 2])
+end

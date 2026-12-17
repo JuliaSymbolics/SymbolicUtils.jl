@@ -86,8 +86,8 @@ _narrow_coeff(x::Complex{<:Union{Integer, Rational}}, ::Bool) = complex(_narrow(
 _narrow_coeff(x::BigFloat, keep_big::Bool) = keep_big ? x : Float64(x)
 _narrow_coeff(x::Complex{BigFloat}, keep_big::Bool) = keep_big ? x : ComplexF64(x)
 _narrow_coeff(x, ::Bool) = x
-function _narrow_coeffs(p::DP.Polynomial, keep_big::Bool)
-    return PolynomialT(PolyCoeffT[_narrow_coeff(c, keep_big) for c in MP.coefficients(p)], MP.monomials(p))
+function _narrow_coeffs(p::MP.AbstractPolynomial, keep_big::Bool)
+    return MP.polynomial(PolyCoeffT[_narrow_coeff(c, keep_big) for c in MP.coefficients(p)], MP.monomials(p))
 end
 _narrow_coeffs(p, ::Bool) = p
 
@@ -142,7 +142,7 @@ function _to_poly!(poly_to_bs::AbstractDict, bs_to_poly::AbstractDict, expr::Bas
                         else
                             tpoly = _to_poly!(poly_to_bs, bs_to_poly, k ^ v, recurse, widen)
                         end
-                        MA.operate!(*, poly, tpoly)
+                        MA.operate!(*, poly, tpoly isa PolynomialT ? tpoly : MP.polynomial(tpoly))
                     end
                     return poly
                 end
@@ -154,8 +154,7 @@ function _to_poly!(poly_to_bs::AbstractDict, bs_to_poly::AbstractDict, expr::Bas
                 poly = _to_poly!(poly_to_bs, bs_to_poly, base, true, widen)
                 if poly isa PolyVarT
                     _isone(exp) && return poly
-                    mv = DP.MonomialVector{PolyVarOrder, MonomialOrder}([poly], [Int[exp]])
-                    return PolynomialT(PolyCoeffT[1], mv)
+                    return MP.polynomial(PolyCoeffT[1], [MP.monomial([poly], [Int(exp)])])
                 end
                 _isone(exp) || (poly = poly ^ Int(exp))
                 new_expr = from_poly(poly_to_bs, poly)
@@ -172,7 +171,11 @@ function _to_poly!(poly_to_bs::AbstractDict, bs_to_poly::AbstractDict, expr::Bas
                     poly = _poly
                 end
                 for arg in restargs
-                    MA.operate!(f, poly, _to_poly!(poly_to_bs, bs_to_poly, arg, true, widen))
+                    argpoly = _to_poly!(poly_to_bs, bs_to_poly, arg, true, widen)
+                    if f === (*) && !(argpoly isa PolynomialT)
+                        argpoly = MP.polynomial(argpoly)
+                    end
+                    MA.operate!(f, poly, argpoly)
                 end
                 return poly
             else
@@ -189,19 +192,14 @@ function _to_poly!(poly_to_bs::AbstractDict, bs_to_poly::AbstractDict, expr::Bas
                 npoly = _to_poly!(poly_to_bs, bs_to_poly, num, recurse, widen)
                 den = _maybe_widen(unwrap_const(den), widen)
                 if npoly isa PolyVarT
-                    mv = DP.MonomialVector{PolyVarOrder, MonomialOrder}([npoly], [Int[1]])
                     coeff = den isa Union{Integer, Rational} ? (1 // den) : (1 / den)
-                    return PolynomialT(PolyCoeffT[coeff], mv)
+                    return MP.polynomial(PolyCoeffT[coeff], [MP.monomial(npoly)])
                 elseif den isa Union{Integer, Rational}
-                    coeffs = MP.coefficients(npoly)
-                    for (i, c) in enumerate(coeffs)
-                        coeffs[i] = c isa Union{Integer, Rational} ? (c // den) : (c / den)
-                    end
-                    return npoly
+                    coeffs = PolyCoeffT[c isa Union{Integer, Rational} ? (c // den) : (c / den) for c in MP.coefficients(npoly)]
+                    return MP.polynomial(coeffs, MP.monomials(npoly))
                 else
-                    coeffs = MP.coefficients(npoly)
-                    map!(Base.Fix2(/, den), coeffs, coeffs)
-                    return npoly
+                    coeffs = PolyCoeffT[c / den for c in MP.coefficients(npoly)]
+                    return MP.polynomial(coeffs, MP.monomials(npoly))
                 end
             end
             if recurse
@@ -285,6 +283,19 @@ function canonicalize_coeffs!(coeffs::Vector{PolyCoeffT})
 end
 canonicalize_coeffs!(x) = nothing
 
+function _canonicalize_poly(p::MP.AbstractPolynomial)
+    coeffs = MP.coefficients(p)
+    eltype(coeffs) === PolyCoeffT || return p
+    if coeffs isa Vector{PolyCoeffT}
+        canonicalize_coeffs!(coeffs)
+        return p
+    end
+    any(c -> safe_isinteger(c) && !(c isa Int64), coeffs) || return p
+    new_coeffs = PolyCoeffT[safe_isinteger(c) ? Int64(c) : c for c in coeffs]
+    return MP.polynomial(new_coeffs, MP.monomials(p))
+end
+_canonicalize_poly(x) = x
+
 function poly_to_gcd_form(p::PolynomialT)
     all_safe_int = true
     all_integer = true
@@ -331,7 +342,7 @@ function poly_to_gcd_form(p::PolynomialT)
             mapreduce(typeof, promote_type, cs)
         cs = Vector{T}(cs)
     end
-    return DP.Polynomial(cs, MP.monomials(p))
+    return MP.polynomial(cs, MP.monomials(p))
 end
 
 function safe_gcd(p1::Union{PolyVarT, PolynomialT}, p2::Union{PolyVarT, PolynomialT})
@@ -350,7 +361,7 @@ const _ExactCoeff = Union{Integer, Rational, Complex{<:Union{Integer, Rational}}
 
 function _big_exact_poly(p)
     p = MP.polynomial(p)
-    return DP.Polynomial(_widen_coeff.(MP.coefficients(p)), MP.monomials(p))
+    return MP.polynomial(_widen_coeff.(MP.coefficients(p)), MP.monomials(p))
 end
 
 """
@@ -366,9 +377,24 @@ function _is_multiple(p, g, q)
     return iszero(_big_exact_poly(p) - _big_exact_poly(q) * _big_exact_poly(g))
 end
 
+# MultivariatePolynomials 0.6's single-term `div_multiple(f, g)` rejects
+# zero-exponent variables in `g` that are absent from `variables(f)`.
+function _strip_zero_exp_vars(g)
+    g isa MP.AbstractPolynomial && MP.nterms(g) == 1 || return g
+    lt = MP.leading_term(g)
+    m = MP.monomial(lt)
+    exps = MP.exponents(m)
+    all(!iszero, exps) && return g
+    vars = MP.variables(m)
+    nz = findall(!iszero, exps)
+    m_clean = isempty(nz) ? MP.constant_monomial(MonomialT) : MP.monomial(vars[nz], exps[nz])
+    return MP.polynomial([MP.coefficient(lt)], [m_clean])
+end
+
 function _checked_cancel(p1, p2, g)
-    q1 = MP.div_multiple(p1, g)
-    q2 = MP.div_multiple(p2, g)
+    g = _strip_zero_exp_vars(g)
+    q1 = iszero(p1) ? zero(p1) : MP.div_multiple(p1, g)
+    q2 = iszero(p2) ? zero(p2) : MP.div_multiple(p2, g)
     return _is_multiple(p1, g, q1) && _is_multiple(p2, g, q2) ? (q1, q2) : nothing
 end
 
@@ -419,8 +445,8 @@ function _simplify_div(num::BasicSymbolic{T}, den::BasicSymbolic{T}, widen::Bool
     end
     qs === nothing && return num, den
     partial_poly1, partial_poly2 = qs
-    canonicalize_coeffs!(MP.coefficients(partial_poly1))
-    canonicalize_coeffs!(MP.coefficients(partial_poly2))
+    partial_poly1 = _canonicalize_poly(partial_poly1)
+    partial_poly2 = _canonicalize_poly(partial_poly2)
     if widen
         keep_big = _has_bigfloat(num) || _has_bigfloat(den)
         partial_poly1 = _narrow_coeffs(partial_poly1, keep_big)

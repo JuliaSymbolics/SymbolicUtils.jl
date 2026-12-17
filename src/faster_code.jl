@@ -1706,7 +1706,7 @@ function static_operand_expr(cs::CodegenState{T}, idx::Integer) where {T}
     end
     parts = element_parts(cs, idx)
     if length(sz) == 1 && parts !== nothing
-        return Expr(:call, broadcast_sarray, element_broadcast_expr(cs, idx, parts), Val(sz[1])), sz, false
+        return Expr(:call, broadcast_sarray, element_broadcast_expr(cs, idx, parts), Val(sz[1]), Val(true)), sz, false
     end
     if iscall(sym) && is_elementwise_call(operation(sym)) && parts === nothing
         return cs(sym), sz, true
@@ -1740,6 +1740,34 @@ end
 @inline broadcast_sarray(a, ::Val) = a
 
 @inline broadcast_sarray(a::AbstractArray, ::Val{N}) where {N} = static_array_operand(Val((N,)), a)
+
+# Keep the eager broadcast result as well as its stack representation. Its result
+# may be an SVector (or a user array), so converting every synthetic operand to
+# Array on fallback changes dispatch.
+struct StaticBroadcastOperand{T, N, A <: AbstractArray{T, N}, B} <: AbstractArray{T, N}
+    value::A
+    eager::B
+end
+Base.size(a::StaticBroadcastOperand) = size(a.value)
+Base.axes(a::StaticBroadcastOperand) = axes(a.value)
+Base.getindex(a::StaticBroadcastOperand, I...) = getindex(a.value, I...)
+@inline static_operand_value(a) = a
+@inline static_operand_value(a::StaticBroadcastOperand) = a.value
+@inline preserved_static_operand(value, eager) = value
+@inline preserved_static_operand(value::AbstractArray, eager) = StaticBroadcastOperand(value, eager)
+@inline function preserved_broadcast_operand(bc, n)
+    eager = Base.materialize(bc)
+    return preserved_static_operand(broadcast_sarray(eager, n), eager)
+end
+@inline broadcast_sarray(bc, n, ::Val{true}) = preserved_broadcast_operand(bc, n)
+# Default broadcast storage is already known to be Array. Keeping its lazy tree
+# alive across the nonfinite fallback would force it to escape to the heap.
+@inline function broadcast_sarray(bc::Base.Broadcast.Broadcasted{<:Base.Broadcast.DefaultArrayStyle}, n, ::Val{true})
+    all(dense_broadcast_arg, bc.args) || return preserved_broadcast_operand(bc, n)
+    return broadcast_sarray(bc, n)
+end
+@inline synthetic_static_storage(a) = a isa SArray
+@inline synthetic_static_storage(a::StaticBroadcastOperand) = synthetic_static_storage(a.value)
 
 # Graph-based fast paths cannot inspect replacement symbolic trees. Let ordinary
 # codegen follow those rewrites, including replacements of nested operands.
@@ -1787,9 +1815,9 @@ end
 # Synthetic operands represent eager arrays. Restore those types before dispatch
 # whenever either runtime operand is outside the known dense reduction family.
 @inline function static_dot(x, y, ::Val{RT}) where {RT}
-    compatible(a, runtime) = (a isa AbstractVector && base_strided_storage(a)) || (!runtime && a isa SArray)
+    compatible(a, runtime) = (a isa AbstractVector && base_strided_storage(a)) || (!runtime && synthetic_static_storage(a))
     if compatible(x, RT[1]) && compatible(y, RT[2])
-        result = @inline LinearAlgebra.dot(x, y)
+        result = @inline LinearAlgebra.dot(static_operand_value(x), static_operand_value(y))
         # BLAS dot has different nonfinite propagation from scalar
         # reduction, including finite operands whose products overflow.
         if !((result isa AbstractFloat || (result isa Complex && real(result) isa AbstractFloat)) && !isfinite(result))
@@ -1811,8 +1839,8 @@ end
 @inline floating_matvec_type(::Type{T}) where {T} = T <: AbstractFloat || (T <: Complex && real(T) <: AbstractFloat)
 
 @inline function static_matvec(::Val{AS}, ::Val{XS}, A::AbstractMatrix{TA}, x::AbstractVector{Tx}, ::Val{RT}) where {AS, XS, TA, Tx, RT}
-    dense = (base_strided_storage(A) || (!RT[1] && A isa SArray)) &&
-        (base_strided_storage(x) || (!RT[2] && x isa SArray))
+    dense = (base_strided_storage(A) || (!RT[1] && synthetic_static_storage(A))) &&
+        (base_strided_storage(x) || (!RT[2] && synthetic_static_storage(x)))
     # Integer matrices with floating vectors also promote safely; preserve their
     # allocation-free path while mixed signed/unsigned complex arithmetic stays eager.
     ok = TA !== Bool && Tx !== Bool &&
@@ -1873,6 +1901,7 @@ end
 # Eager codegen materializes literals as `Array`s; match its dispatch with structured operands.
 @inline eager_matvec_operand(a, ::Val) = a
 @inline eager_matvec_operand(a::SArray, ::Val{false}) = Array(a)
+@inline eager_matvec_operand(a::StaticBroadcastOperand, ::Val) = Base.materialize(a.eager)
 
 function static_matvec_expr(cs::CodegenState{T}, idx::Integer) where {T}
     accepts_static_matvec(cs, idx) || return nothing

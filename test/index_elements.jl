@@ -1,4 +1,35 @@
 using SymbolicUtils, SymbolicUtils.Code, LinearAlgebra, Test
+using StaticArrays
+
+struct DispatchVector <: AbstractVector{Float64}
+    data::Vector{Float64}
+end
+Base.size(v::DispatchVector) = size(v.data)
+Base.getindex(v::DispatchVector, i::Int) = v.data[i]
+LinearAlgebra.dot(x::SVector, y::DispatchVector) = 3sum(x .* y.data)
+LinearAlgebra.dot(x::Vector, y::DispatchVector) = 2sum(x .* y.data)
+LinearAlgebra.dot(y::DispatchVector, x::SVector) = 3sum(y.data .* x)
+Base.:+(x::SVector, y::DispatchVector) = 3 .* (x + y.data)
+
+struct DispatchMatrix <: AbstractMatrix{Float64}
+    data::Matrix{Float64}
+end
+Base.size(A::DispatchMatrix) = size(A.data)
+Base.getindex(A::DispatchMatrix, i::Int, j::Int) = A.data[i, j]
+Base.:*(A::DispatchMatrix, x::SVector) = 3 .* (A.data * x)
+
+@testset "synthetic broadcasts preserve eager operand dispatch" begin
+    @syms x[1:3] y[1:3] A[1:3, 1:3] a
+    xv = SVector(1.0, 1.0, 1.0)
+    yv = DispatchVector(fill(2.0, 3))
+    Av = DispatchMatrix(ones(3, 3))
+    for expr in (dot(a * x, y), dot(y, a * x), (A * (a .* x))[1], ((a * x) + y)[1])
+        fast = eval(:((x, y, A, a) -> $(Code.fast_toexpr(expr, Dict{Any, Any}()))))
+        eager = eval(:((x, y, A, a) -> $(Code.fast_toexpr(expr, Dict{Any, Any}(Code.INDEX_ELEMENTS_KEY => false)))))
+        @test Base.invokelatest(fast, xv, yv, Av, 2.0) === Base.invokelatest(eager, xv, yv, Av, 2.0)
+    end
+    @test dot(2.0 * xv, yv) == 36.0
+end
 
 # Specialize on generated functions and discard their results inside the measured
 # region so older Julia versions do not count a boxed scalar return value.
@@ -6,6 +37,19 @@ function allocated(f::F, args::Vararg{Any, N}) where {F, N}
     return @allocated begin
         f(args...)
         nothing
+    end
+end
+
+@testset "static broadcast reductions stay allocation-free" begin
+    @syms x[1:3] y[1:3] A[1:3, 1:3] a
+    for expr in (dot(a * x, y), (A * (a .* x))[1])
+        f = eval(:((x, y, A, a) -> $(Code.fast_toexpr(expr, Dict{Any, Any}()))))
+        for xv in (ones(3), SVector(1.0, 1.0, 1.0))
+            args = (xv, ones(3), ones(3, 3), 2.0)
+            @test Base.invokelatest(f, args...) == 6.0
+            Base.invokelatest(allocated, f, args...)
+            @test Base.invokelatest(allocated, f, args...) == 0
+        end
     end
 end
 

@@ -640,7 +640,14 @@ end
 # `*` adds the terms of each entry one at a time, which is quadratic in the inner dimension.
 function _scalarized_matmul(::Type{T}, a, b) where {T}
     a isa Matrix && b isa VecOrMat && !isempty(a) && !isempty(b) && size(a, 2) == size(b, 1) || return a * b
-    res = [add_worker(T, [a[i, k] * b[k, j] for k in axes(a, 2)]) for i in axes(a, 1), j in axes(b, 2)]
+    res = Matrix{BasicSymbolic{T}}(undef, size(a, 1), size(b, 2))
+    terms = Vector{BasicSymbolic{T}}(undef, size(a, 2))
+    for j in axes(b, 2), i in axes(a, 1)
+        for k in axes(a, 2)
+            terms[k] = a[i, k] * b[k, j]
+        end
+        res[i, j] = add_worker(T, terms)
+    end
     return b isa Vector ? vec(res) : res
 end
 

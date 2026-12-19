@@ -924,6 +924,18 @@ end
             # Doubling the depth must grow with the distinct nodes, not the expanded tree.
             @test 0 < counts[1] < counts[2] <= 2 * counts[1]
         end
+        eval_counts = Int[]
+        for depth in (4, 8)
+            ex = a
+            for _ in 1:depth
+                ex = Term{T}(sin, [ex]) * Term{T}(cos, [ex]) + c
+            end
+            visits = Ref(0)
+            eval_filter = ex -> (visits[] += 1; SymbolicUtils.default_substitute_filter(ex))
+            @test isequal(SymbolicUtils.evaluate(ex; filterer = eval_filter), ex)
+            push!(eval_counts, visits[])
+        end
+        @test 0 < eval_counts[1] < eval_counts[2] <= 2 * eval_counts[1] + 1
     end
 end
 

@@ -1642,4 +1642,11 @@ end
     for expr in (toexpr(f), Code.fast_toexpr(f, IRStructure{SymReal}(), Dict{Any, Any}()))
         @test Base.invokelatest(eval(expr), input, [7.0;;]) === (1.0, 7.0, 2.0)
     end
+
+    @syms x var"##cse_binding#1"
+    arg = var"##cse_binding#1"
+    f = Func([x, arg], [], cse(MakeTuple((sin(x), arg))))
+    for expr in (toexpr(f), Code.fast_toexpr(f, IRStructure{SymReal}(), Dict{Any, Any}()))
+        @test Base.invokelatest(eval(expr), 0.5, 7.0) === (sin(0.5), 7.0)
+    end
 end

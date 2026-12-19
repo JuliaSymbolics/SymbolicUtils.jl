@@ -158,13 +158,14 @@ function __get_degrees(expr::BasicSymbolic{T})::RODegreesT where {T}
         end
         BSImpl.AddMul(; variant, dict) => begin
             if variant === AddMulVariant.ADD
-                cur_degsum = 0
+                cur_degsum = 0.0
                 # Technically we want to call `_get_degrees` on `arguments(..)` but since
-                # constants don't contribute to the result, it is equivalent to calling
-                # `_get_degrees` on `keys(dict)`.
+                # constants (and degree-0 held numeric terms) don't contribute to the result,
+                # skip terms with empty degrees.
                 for k in keys(dict)
                     kdegs = parent(get_degrees(k))
-                    kdegsum = sum(last, kdegs)
+                    isempty(kdegs) && continue
+                    kdegsum = @union_split_smallvec kdegs sum(last, kdegs; init = 0.0)
                     if isempty(degrees) || kdegsum > cur_degsum ||
                         kdegsum == cur_degsum && lexlt(kdegs, degrees)
                         degrees = kdegs

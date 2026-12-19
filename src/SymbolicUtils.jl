@@ -138,6 +138,7 @@ export istree, operation, arguments, sorted_arguments, iscall, unwrap_const
 # Sym, Term,
 # Add, Mul and Pow
 PrecompileTools.@recompile_invalidations begin
+    include("vecdict.jl")
     include("types.jl")
     include("terminterface.jl")
     include("hashconsing.jl")
@@ -239,6 +240,7 @@ end
 @public get_substitution_dict, hashcons, is_array_shape, is_called_function_symbolic
 @public is_function_symbolic, isarrayop, isbinop, numerators, one_of_vartype
 @public operator_to_term, parse_variable, promote_symtype, query, scalarize
+@public scalarization_function
 @public search_variables, show_call, stable_eachindex, sym_from_parse_result, to_poly!
 @public toggle_caching!, zero_of_vartype, zeropoly
 
@@ -273,7 +275,6 @@ PrecompileTools.@setup_workload begin
         Const{SymReal}(x; unsafe=true)
         show(devnull, x ^ 2 + y * x + y / 3x)
         expand((x + y) ^ 2)
-        simplify(x ^ (1//2) + (sin(x) ^ 2 + cos(x) ^ 2) + 2(x + y) - x - y)
         ex = x + 2y + sin(x)
         rules1 = Dict(x => y)
         rules2 = Dict(x => 1)

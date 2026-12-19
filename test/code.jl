@@ -568,3 +568,13 @@ end
     @test ex2 == ex1
     @test all(ex1 .=== ex2)
 end
+
+@testset "generated scaled square roots of large integers" begin
+    for variant in (SymReal, SafeReal)
+        x = SymbolicUtils.Sym{variant}(:x; type = Real)
+        root = eval(toexpr(Func([x], [], (4x^2)^(1 // 2))))
+        for n in (Int32(50_000), Int32(100_000)), value in (n, -n)
+            @test Base.invokelatest(root, value) == 2abs(big(value))
+        end
+    end
+end

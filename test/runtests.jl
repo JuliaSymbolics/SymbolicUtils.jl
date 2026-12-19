@@ -40,6 +40,9 @@ if GROUP == "Core"
             @safetestset "Trig Reduce" begin include("trig_reduce.jl") end
             @safetestset "Inference" begin include("inference.jl") end
             @safetestset "Code" begin include("code.jl") end
+            @safetestset "Chunked array codegen" begin
+                include("chunked_array.jl")
+            end
             @safetestset "New codegen" begin include("new_code.jl") end
             @safetestset "Scalar write tables" begin
                 include("scalar_write_tables.jl")

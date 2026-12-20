@@ -1775,8 +1775,8 @@ end
 
 @inline broadcast_sarray(a::AbstractArray, ::Val{N}) where {N} = static_array_operand(Val((N,)), a)
 
-# Paired IR owns operand provenance. Helpers in the stack branch operate on
-# values directly; the original eager block handles extension dispatch.
+# Runtime/synthetic storage flags restore eager operand types when nonfinite
+# arithmetic requires a fallback within the stack branch.
 @inline synthetic_static_storage(a) = a isa SArray
 
 # Graph-based fast paths cannot inspect replacement symbolic trees. Let ordinary
@@ -1987,6 +1987,7 @@ end
     # allocation-free path while mixed signed/unsigned complex arithmetic stays eager.
     ok = TA !== Bool && Tx !== Bool &&
         TA <: Number && Tx <: Number && isconcretetype(TA) && isconcretetype(Tx) &&
+        isconcretetype(promote_type(TA, Tx)) &&
         (
         TA === Tx || (floating_matvec_type(TA) && floating_matvec_type(Tx)) ||
             (TA <: Integer && floating_matvec_type(Tx))
@@ -2090,7 +2091,8 @@ evaluation order. Use `:index_elements => false` for strict eager behaviour. A s
 `array_literal` or matrix-vector product can use an `SArray`. Reduction order differs
 from eager (possibly BLAS) array arithmetic for any float type; results agree to rounding
 on the scale of the summands, and cancellation can make the relative difference of the
-result large. Array-level `*` overloads on custom scalar types are not consulted
+result large. ForwardDiff derivatives through small matvecs can also differ from
+eager derivatives at rounding level. Array-level `*` overloads on custom scalar types are not consulted
 by stack element arithmetic, as before this optimization; use strict eager codegen
 to retain those overloads. Disabled by setting [`INDEX_ELEMENTS_KEY`](@ref) to `false`.
 """

@@ -19,6 +19,17 @@ Base.size(A::DispatchMatrix) = size(A.data)
 Base.getindex(A::DispatchMatrix, i::Int, j::Int) = A.data[i, j]
 Base.:*(A::DispatchMatrix, x::SVector) = 3 .* (A.data * x)
 
+# Scalar arithmetic works without a common concrete promotion with Float64.
+struct NonPromotingReal <: Real
+    value::Float64
+end
+Base.:*(a::Float64, q::NonPromotingReal) = NonPromotingReal(a*q.value + 1000)
+Base.:*(q::NonPromotingReal, a::Float64) = NonPromotingReal(q.value*a + 1000)
+Base.:*(p::NonPromotingReal, q::NonPromotingReal) = NonPromotingReal(p.value*q.value)
+Base.:+(p::NonPromotingReal, q::NonPromotingReal) = NonPromotingReal(p.value+q.value)
+Base.zero(::Type{NonPromotingReal}) = NonPromotingReal(0.0)
+Base.isfinite(q::NonPromotingReal) = isfinite(q.value)
+
 # Specialize on both the function and argument tuple for allocation measurements.
 function allocated(f::F, args::Vararg{Any, N}) where {F, N}
     return @allocated begin
@@ -101,6 +112,32 @@ const COEFFICIENT_CALLS = Ref(0)
 counted_coefficient(a) = (COEFFICIENT_CALLS[] += 1; a + COEFFICIENT_CALLS[])
 const ALLOCATION_CALLS = Ref(0)
 counted_allocator(sz...) = (ALLOCATION_CALLS[] += 1; zeros(Float32, sz...))
+@testset "mixed matvec requires concrete promotion" begin
+    @syms A[1:3,1:3] x[1:3] z[1:3] y[1:3]
+    @test !isconcretetype(promote_type(Float64,NonPromotingReal))
+    args = (ones(3,3),NonPromotingReal.([1.,2.,4.]),NonPromotingReal.([.5,1.,1.5]),NonPromotingReal.(ones(3)))
+    for expr in ((A*x)[2],(A*(x+z))[2],dot(A*x,y))
+        gen(enabled) = eval(:((A,x,z,y)->$(Code.fast_toexpr(expr,Dict{Any,Any}(Code.INDEX_ELEMENTS_KEY=>enabled)))))
+        actual = Base.invokelatest(gen(true),args...)
+        expected = Base.invokelatest(gen(false),args...)
+        @test actual isa NonPromotingReal
+        @test actual.value == expected.value
+    end
+end
+@testset "untaken branch does not evaluate scalar coefficient" begin
+    @syms x[1:3] z[1:3] y[1:3] a
+    @syms b::Bool
+    c = SymbolicUtils.Term{SymReal}(counted_coefficient,[a];type=Real)
+    expr = SymbolicUtils.ifelse_branching(b,dot(c*x+z,y),0.0)
+    for enabled in (true,false)
+        f = eval(:((x,z,y,a,b)->$(Code.fast_toexpr(expr,Dict{Any,Any}(Code.INDEX_ELEMENTS_KEY=>enabled)))))
+        COEFFICIENT_CALLS[] = 0
+        @test Base.invokelatest(f,ones(3),ones(3),ones(3),2.,false) == 0.0
+        @test COEFFICIENT_CALLS[] == 0
+        @test Base.invokelatest(f,ones(3),ones(3),ones(3),2.,true) == 12.0
+        @test COEFFICIENT_CALLS[] == 1
+    end
+end
 @testset "shared scalar coefficients and explicit allocators" begin
     @syms x[1:3] z[1:3] y[1:3] p[1:2] a
     c = SymbolicUtils.Term{SymReal}(counted_coefficient,[a];type=Real)

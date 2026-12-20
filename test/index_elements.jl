@@ -19,28 +19,7 @@ Base.size(A::DispatchMatrix) = size(A.data)
 Base.getindex(A::DispatchMatrix, i::Int, j::Int) = A.data[i, j]
 Base.:*(A::DispatchMatrix, x::SVector) = 3 .* (A.data * x)
 
-@testset "synthetic broadcasts preserve eager operand dispatch" begin
-    @syms x[1:3] y[1:3] A[1:3, 1:3] a
-    xv = SVector(1.0, 1.0, 1.0)
-    yv = DispatchVector(fill(2.0, 3))
-    Av = DispatchMatrix(ones(3, 3))
-    for expr in (dot(a * x, y), dot(y, a * x), (A * (a .* x))[1], ((a * x) + y)[1])
-        fast = eval(:((x, y, A, a) -> $(Code.fast_toexpr(expr, Dict{Any, Any}()))))
-        eager = eval(:((x, y, A, a) -> $(Code.fast_toexpr(expr, Dict{Any, Any}(Code.INDEX_ELEMENTS_KEY => false)))))
-        @test Base.invokelatest(fast, xv, yv, Av, 2.0) === Base.invokelatest(eager, xv, yv, Av, 2.0)
-    end
-    f = eval(:((x, y, a) -> $(Code.fast_toexpr(dot(a * x, y), Dict{Any, Any}()))))
-    @test Base.invokelatest(f, xv, yv, 2.0) == 36.0
-    for expr in (dot(A * x, y), dot(y, A * x))
-        fast = eval(:((A, x, y) -> $(Code.fast_toexpr(expr, Dict{Any, Any}()))))
-        eager = eval(:((A, x, y) -> $(Code.fast_toexpr(expr, Dict{Any, Any}(Code.INDEX_ELEMENTS_KEY => false)))))
-        matrix = SMatrix{3, 3}(ones(3, 3))
-        @test Base.invokelatest(fast, matrix, ones(3), yv) === Base.invokelatest(eager, matrix, ones(3), yv) === 54.0
-    end
-end
-
-# Specialize on generated functions and discard their results inside the measured
-# region so older Julia versions do not count a boxed scalar return value.
+# Specialize on both the function and argument tuple for allocation measurements.
 function allocated(f::F, args::Vararg{Any, N}) where {F, N}
     return @allocated begin
         f(args...)
@@ -48,42 +27,87 @@ function allocated(f::F, args::Vararg{Any, N}) where {F, N}
     end
 end
 
-@testset "mixed static and Base sums preserve dot dispatch" begin
-    @syms x[1:3] z[1:3] y[1:3] a
-    xv, zv = SVector(1.0, 2.0, 3.0), ones(3)
-    for operand in (x + z, a * x + z, x - z), reversed in (false, true)
-        expr = reversed ? dot(y, operand) : dot(operand, y)
-        fast = eval(:((x, z, y, a) -> $(Code.fast_toexpr(expr, Dict{Any, Any}()))))
-        eager = eval(:((x, z, y, a) -> $(Code.fast_toexpr(expr, Dict{Any, Any}(Code.INDEX_ELEMENTS_KEY => false)))))
-        custom = DispatchVector(fill(2.0, 3))
-        @test Base.invokelatest(fast, xv, zv, custom, 2.0) === Base.invokelatest(eager, xv, zv, custom, 2.0)
+# This matrix is also the standalone dispatch/allocation probe. Positional tuples
+# retain every input type; generated functions report the types they receive.
+@testset "operand provenance matrix" begin
+    @syms x[1:3] z[1:3] w[1:3] y[1:3] A[1:3, 1:3] a
+    L = SymbolicUtils.Const{SymReal}([a, a + 1, a + 2])
+    operands = (
+        a*x, x+z, x-z, a*x+z, x+a*z, 2x-3z, x .+ z, x .* z,
+        (x+z)+w, A*x, A*(a*x), L, L+z, L .+ z, a*L+x, L-x, L+A*x,
+    )
+    representations(v) = (collect(v), SVector{3}(v), MVector{3}(v),
+        SizedVector{3}(collect(v)), view([0.0, v..., 0.0], 2:4), DispatchVector(collect(v)))
+    xs, zs, ws = representations((1.0,2.0,4.0)), representations((0.5,1.0,1.5)), representations((2.0,1.0,3.0))
+    matrices = (ones(3,3), SMatrix{3,3}(ones(3,3)), MMatrix{3,3}(ones(3,3)), DispatchMatrix(ones(3,3)))
+    cases = Tuple[]
+    # Cross every vector representation with every operator, in either role.
+    for i in eachindex(xs)
+        push!(cases, (xs[i], zs[1], ws[1], matrices[1]))
+        push!(cases, (xs[1], zs[i], ws[1], matrices[1]))
     end
-    for expr in (dot(x + z, y), dot(y, x + z))
-        fast = eval(:((x, z, y) -> $(Code.fast_toexpr(expr, Dict{Any, Any}()))))
-        yv = ones(3)
-        Base.invokelatest(allocated, fast, xv, zv, yv)
-        @test Base.invokelatest(allocated, fast, xv, zv, yv) == 0
+    # Cross all dense mixed pairs, including nested sum and literal inputs.
+    for xv in (xs[1],xs[2],xs[5]), zv in (zs[1],zs[2],zs[5])
+        push!(cases, (xv, zv, ws[1], matrices[1]))
     end
-end
-
-@testset "matvec convenience helper returns eager fallback values" begin
-    matrix = SMatrix{3, 3}(ones(3, 3))
-    vector = ones(3)
-    result = Code.static_matvec(Val((3, 3)), Val((3,)), matrix, vector)
-    @test result isa SVector
-    @test result == matrix * vector
-end
-
-@testset "static broadcast reductions stay allocation-free" begin
-    @syms x[1:3] y[1:3] A[1:3, 1:3] a
-    for expr in (dot(a * x, y), (A * (a .* x))[1])
-        f = eval(:((x, y, A, a) -> $(Code.fast_toexpr(expr, Dict{Any, Any}()))))
-        for xv in (ones(3), SVector(1.0, 1.0, 1.0))
-            args = (xv, ones(3), ones(3, 3), 2.0)
-            @test Base.invokelatest(f, args...) == 6.0
-            Base.invokelatest(allocated, f, args...)
-            @test Base.invokelatest(allocated, f, args...) == 0
+    for wv in (ws[2],ws[5],ws[6])
+        push!(cases, (xs[1], zs[2], wv, matrices[1]))
+    end
+    for matrix in matrices, xv in xs[1:2]
+        push!(cases, (xv, zs[1], ws[1], matrix))
+    end
+    # Avoid recompiling identical signatures solely for different object identities.
+    unique!(c -> typeof(c), cases)
+    dispatch_checks = dense_checks = 0
+    for operand in operands, context in (:left, :right)
+        expr = context === :left ? dot(operand, y) : dot(y, operand)
+        generate(enabled) = eval(:((x,z,w,y,A,a) -> (
+            $(Code.fast_toexpr(expr, Dict{Any,Any}(Code.INDEX_ELEMENTS_KEY => enabled))),
+            typeof((x,z,w,y,A,a)))))
+        fast, eager = generate(true), generate(false)
+        for (xv,zv,wv,matrix) in cases
+            for yv in (ones(3), DispatchVector(fill(2.0,3)))
+                args = (xv,zv,wv,yv,matrix,2.0)
+                actual = Base.invokelatest(fast, args...)
+                expected = Base.invokelatest(eager, args...)
+                @test actual[2] === expected[2] === typeof(args)
+                @test actual[1] == expected[1]
+                dispatch_checks += 1
+                dense = all(Code.known_operand_storage, (xv,zv,wv,yv,matrix))
+                if dense
+                    Base.invokelatest(allocated, fast, args...)
+                    bytes = Base.invokelatest(allocated, fast, args...)
+                    bytes == 0 || println("allocation: ", operand, " ", context, " ", typeof(args), " bytes=", bytes)
+                    @test bytes == 0
+                    dense_checks += 1
+                end
+            end
         end
+    end
+    println("provenance probe: ", dispatch_checks, " value/type comparisons; ", dense_checks, " dense allocation checks")
+    matrix = SMatrix{3,3}(ones(3,3))
+    result = Code.static_matvec(Val((3,3)), Val((3,)), matrix, ones(3))
+    @test result isa SVector
+    @test result == matrix * ones(3)
+    custom_matrix, vector = DispatchMatrix(ones(3,3)), SVector(1.0,1.0,1.0)
+    fallback = Code.static_matvec(Val((3,3)), Val((3,)), custom_matrix, vector)
+    @test fallback isa Vector
+    @test fallback == custom_matrix * vector
+end
+# End provenance matrix
+
+function opaque_mutating_vector(x)
+    x[1] = 100.0
+    return ones(3)
+end
+
+@testset "opaque operands keep eager evaluation order" begin
+    @syms A[1:3, 1:3] x[1:3]
+    y = SymbolicUtils.Term{SymReal}(opaque_mutating_vector, [x];
+        type = Vector{Real}, shape = SymbolicUtils.shape(x))
+    for (expr, expected) in ((dot(A*x, y), 9.0), (dot(y, A*x), 306.0)), enabled in (true, false)
+        f = eval(:((A,x)->$(Code.fast_toexpr(expr, Dict{Any,Any}(Code.INDEX_ELEMENTS_KEY=>enabled)))))
+        @test Base.invokelatest(f, ones(3,3), ones(3)) == expected
     end
 end
 

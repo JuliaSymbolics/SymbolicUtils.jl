@@ -1563,6 +1563,10 @@ function element_arg_expr(cs::CodegenState{T}, idx::Integer, uses, cache) where 
     end
     lit = static_literal_expr(cs, idx)
     lit === nothing || return lit
+    if get(uses, idx, 0) <= 1
+        product = static_matvec_expr(cs, idx, cache)
+        product === nothing || return Expr(:call, static_operand_value, product)
+    end
     return cs(sym)
 end
 
@@ -1622,11 +1626,6 @@ end
     throw(DimensionMismatch("unreachable"))
 end
 
-@inline element_add_static_arg(a) = a isa SArray
-@inline element_add_static_arg(bc::Base.Broadcast.Broadcasted) = any(element_add_static_arg, bc.args)
-@inline element_add_base_arg(a) = base_strided_storage(a)
-@inline element_add_base_arg(bc::Base.Broadcast.Broadcasted) = any(element_add_base_arg, bc.args)
-
 @inline function element_add(args...)
     if all(dense_broadcast_arg, args) && all(element_add_supported_axes, args)
         axs = map(a -> a isa Base.Broadcast.Broadcasted ? axes(Base.Broadcast.instantiate(a)) : axes(a), args)
@@ -1635,11 +1634,6 @@ end
                 all(ax -> element_add_axes_match(first(axs), ax), axs)
         )
         compatible || element_add_mismatch(args...)
-        # Mixed static/Base addition returns an SArray eagerly, whereas its
-        # broadcast can produce a SizedArray and change downstream dispatch.
-        if any(element_add_static_arg, args) && any(element_add_base_arg, args)
-            return +(map(Base.materialize, args)...)
-        end
         return Base.Broadcast.broadcasted(+, args...)
     end
     return +(map(Base.materialize, args)...)
@@ -1698,21 +1692,33 @@ function accepts_static_operand(cs, idx, cache = element_parts_cache())
     return accepts_static_matvec(cs, idx, cache)
 end
 
-function accepts_static_matvec(cs, idx, cache = element_parts_cache())
+function matvec_factors(cs, idx)
     sym = cs.ir[idx]
-    has_symbolic_rewrite(cs, sym) && return false
+    has_symbolic_rewrite(cs, sym) && return nothing
     @match sym begin
         BSImpl.Term(; f) && if f === (*) end => nothing
-        _ => return false
+        _ => return nothing
     end
     args = addmul_arg_idxs(cs, sym, idx)
-    length(args) == 2 || return false
-    Ash, xsh = shape(cs.ir[args[1]]), shape(cs.ir[args[2]])
+    matrices = Int32[i for i in args if shape(cs.ir[i]) isa ShapeVecT && length(shape(cs.ir[i])) == 2]
+    vectors = Int32[i for i in args if shape(cs.ir[i]) isa ShapeVecT && length(shape(cs.ir[i])) == 1]
+    (length(matrices) == 1 && length(vectors) == 1) || return nothing
+    matrix, vector = only(matrices), only(vectors)
+    scalars = Int32[i for i in args if i != matrix && i != vector]
+    all(i -> symtype(cs.ir[i]) <: Number, scalars) || return nothing
+    Ash, xsh = shape(cs.ir[matrix]), shape(cs.ir[vector])
     (
         Ash isa ShapeVecT && xsh isa ShapeVecT && length(Ash) == 2 &&
             length(xsh) == 1 && length(Ash[2]) == length(xsh[1])
-    ) || return false
-    return all(i -> accepts_static_operand(cs, i, cache), args)
+    ) || return nothing
+    return matrix, vector, scalars
+end
+
+function accepts_static_matvec(cs, idx, cache = element_parts_cache())
+    factors = matvec_factors(cs, idx)
+    factors === nothing && return false
+    any(i -> has_symbolic_rewrite(cs, cs.ir[i]), factors[3]) && return false
+    return accepts_static_operand(cs, factors[1], cache) && accepts_static_operand(cs, factors[2], cache)
 end
 
 function static_operand_expr(cs::CodegenState{T}, idx::Integer, cache = element_parts_cache()) where {T}
@@ -1743,10 +1749,16 @@ end
 @inline base_strided_storage(a::Array) = true
 @inline base_strided_storage(a::SubArray{T, N, P}) where {T, N, P <: Array} = a isa StridedArray
 
+@inline known_static_storage(a) = a isa Union{SArray, MArray}
+@inline known_static_storage(a::StaticArraysCore.SizedArray) = known_operand_storage(parent(a))
+@inline known_operand_storage(a) = base_strided_storage(a) || known_static_storage(a)
+
 @inline static_array_operand(::Val{SZ}, a) where {SZ} = a
 @inline static_array_operand(::Val{SZ}, a::StridedArray) where {SZ} = base_strided_storage(a) && size(a) == SZ ? SArray{Tuple{SZ...}}(a) : a
+@inline static_array_operand(::Val{SZ}, a::MArray) where {SZ} = size(a) == SZ ? SArray{Tuple{SZ...}}(a) : a
+@inline static_array_operand(::Val{SZ}, a::StaticArraysCore.SizedArray) where {SZ} = known_operand_storage(a) && size(a) == SZ ? SArray{Tuple{SZ...}}(a) : a
 
-@inline dense_broadcast_arg(a) = (a isa Number || a isa Base.RefValue || a isa SArray || base_strided_storage(a))
+@inline dense_broadcast_arg(a) = (a isa Number || a isa Base.RefValue || known_operand_storage(a))
 @inline dense_broadcast_arg(bc::Base.Broadcast.Broadcasted) = all(dense_broadcast_arg, bc.args)
 
 @inline function broadcast_sarray(bc::Base.Broadcast.Broadcasted, ::Val{N}) where {N}
@@ -1763,9 +1775,9 @@ end
 
 @inline broadcast_sarray(a::AbstractArray, ::Val{N}) where {N} = static_array_operand(Val((N,)), a)
 
-# Keep eager broadcast and fallback matvec results alongside their stack
-# representation: converting these SVector or user array results to Array
-# changes dispatch. Only the static matvec path's own result is synthetic.
+# Direct helper fallbacks retain their actual eager result. Generated reductions
+# instead pair stack and eager IR blocks: synthetic storage never determines the
+# eager type, and the eager block is evaluated only outside the dense fast path.
 struct StaticEagerOperand{T, N, A <: AbstractArray{T, N}, B} <: AbstractArray{T, N}
     value::A
     eager::B
@@ -1778,18 +1790,9 @@ Base.getindex(a::StaticEagerOperand, I...) = getindex(a.value, I...)
 @inline preserved_static_operand(value, eager) = value
 @inline preserved_static_operand(value::AbstractArray, eager) = StaticEagerOperand(value, eager)
 @inline function preserved_broadcast_operand(bc, n)
-    eager = Base.materialize(bc)
-    return preserved_static_operand(broadcast_sarray(eager, n), eager)
-end
-@inline broadcast_sarray(bc, n, ::Val{true}) = preserved_broadcast_operand(bc, n)
-# Base storage and scalar inputs produce ordinary dense broadcasts. Retaining
-# their lazy tree across the nonfinite fallback would force it onto the heap.
-@inline plain_broadcast_arg(a) = a isa Number || a isa Base.RefValue || base_strided_storage(a)
-@inline plain_broadcast_arg(bc::Base.Broadcast.Broadcasted) = all(plain_broadcast_arg, bc.args)
-@inline function broadcast_sarray(bc::Base.Broadcast.Broadcasted, n, ::Val{true})
-    all(plain_broadcast_arg, bc.args) || return preserved_broadcast_operand(bc, n)
     return broadcast_sarray(bc, n)
 end
+@inline broadcast_sarray(bc, n, ::Val{true}) = preserved_broadcast_operand(bc, n)
 @inline synthetic_static_storage(a) = a isa SArray
 @inline synthetic_static_storage(a::StaticEagerOperand) = synthetic_static_storage(a.value)
 
@@ -1799,6 +1802,138 @@ has_symbolic_rewrite(cs::CodegenState{T}, sym) where {T} =
     get(cs.rewrites, sym, nothing) isa BasicSymbolic{T}
 
 fast_elements_enabled(cs) = get(cs.rewrites, INDEX_ELEMENTS_KEY, true)::Bool
+
+# Classify original leaves only. A codegen literal's temporary SArray is never
+# an input to this predicate. Extensions get the original IR's eager semantics.
+function base_scalar_type(T)
+    T isa DataType && T <: Number && isconcretetype(T) && isbitstype(T) || return false
+    parentmodule(T) in (Base, Core) || return false
+    return all(p -> !(p isa Type) || base_scalar_type(p), T.parameters)
+end
+function base_metadata_type(T)
+    T isa DataType && isconcretetype(T) && parentmodule(T) in (Base, Core) || return false
+    return all(p -> !(p isa Type) || base_metadata_type(p), T.parameters)
+end
+function dense_codegen_type(T)
+    T isa Type || return false
+    T <: Number && return base_scalar_type(T)
+    storage = T <: Array || T <: Union{SArray, MArray} ||
+        (T <: SubArray && T.parameters[3] <: Array && T <: StridedArray && base_metadata_type(T.parameters[4]))
+    if T <: StaticArraysCore.SizedArray
+        storage = dense_codegen_type(T.parameters[5])
+    end
+    return storage && base_scalar_type(eltype(T))
+end
+# Resolve the branch during specialization, before inference visits either IR
+# block. Neither reflection nor an eager array construction runs on the fast path.
+function dense_codegen_inputs_type(T, scalars)
+    isconcretetype(T) && length(T.parameters) == length(scalars) || return false
+    return all(eachindex(scalars)) do i
+        t = T.parameters[i]
+        scalars[i] ? base_scalar_type(t) : t <: AbstractArray && dense_codegen_type(t)
+    end
+end
+@generated dense_codegen_inputs(::T, ::Val{SCALARS}) where {T <: Tuple, SCALARS} = dense_codegen_inputs_type(T, SCALARS)
+
+function scalar_operand_call(cs, sym, idx)
+    symtype(sym) <: Number || return false
+    f = operation(sym)
+    f isa Function && fieldcount(typeof(f)) == 0 || return false
+    mod = parentmodule(typeof(f))
+    while mod !== Base && mod !== Core && parentmodule(mod) !== mod
+        mod = parentmodule(mod)
+    end
+    mod in (Base, Core) || return false
+    return all(i -> symtype(cs.ir[i]) <: Number, Graphs.outneighbors(cs.ir.dependency_graph, idx))
+end
+
+function operand_inputs!(inputs, seen, cs, idx, cache)
+    idx in seen && return true
+    push!(seen, idx)
+    sym = cs.ir[idx]
+    if SymbolicUtils.isconst(sym)
+        value = unwrap_const(sym)
+        (value isa Expr || value isa CodegenPrimitive) && return false
+    end
+    if !(get(cs.cache, idx, nothing) isa Symbol)
+        rewrite = get(cs.rewrites, sym, nothing)
+        (rewrite isa Expr || has_symbolic_rewrite(cs, sym)) && return false
+    end
+    if !has_symbolic_rewrite(cs, sym) && iscall(sym) && !is_materialized(cs, sym, idx)
+        parts = cached_element_parts(cs, idx, cache)
+        if parts !== nothing
+            for a in parts.args
+                operand_inputs!(inputs, seen, cs, a, cache) || return false
+            end
+            return true
+        elseif operation(sym) === SymbolicUtils.array_literal
+            for a in Iterators.drop(Graphs.outneighbors(cs.ir.dependency_graph, idx), 1)
+                operand_inputs!(inputs, seen, cs, a, cache) || return false
+            end
+            return true
+        elseif matvec_factors(cs, idx) !== nothing
+            for a in addmul_arg_idxs(cs, sym, idx)
+                operand_inputs!(inputs, seen, cs, a, cache) || return false
+            end
+            return true
+        elseif scalar_operand_call(cs, sym, idx)
+            for a in Graphs.outneighbors(cs.ir.dependency_graph, idx)
+                operand_inputs!(inputs, seen, cs, a, cache) || return false
+            end
+            return true
+        end
+        # Do not evaluate an opaque producer merely to inspect its result type:
+        # that could move its side effects ahead of another operand's evaluation.
+        return false
+    end
+    # Only atomic inputs and values already materialized by enclosing code are
+    # shared. No arithmetic or array construction runs before branch selection.
+    push!(inputs, (cs(sym), symtype(sym) <: Number))
+    return true
+end
+
+function operand_branch_state(cs, enabled)
+    block = Expr(:block)
+    rewrites = copy(cs.rewrites)
+    rewrites[INDEX_ELEMENTS_KEY] = enabled
+    state = CodegenState(block, block, cs.ir, rewrites)
+    state.misc_idx = cs.misc_idx
+    for idx in cs.cache.keys
+        insert!(state.cache, idx, cs.cache.dict[idx])
+    end
+    return state
+end
+
+function paired_operand_expr(emit, cs, idx, roots)
+    fast_elements_enabled(cs) || return nothing
+    inputs = Any[]
+    seen = Set{Int32}()
+    cache = element_parts_cache()
+    for root in roots
+        operand_inputs!(inputs, seen, cs, root, cache) || return nothing
+    end
+    fast = operand_branch_state(cs, true)
+    result = emit(fast, cache)
+    result === nothing && return nothing
+    # Eager provenance comes from the same IR, with optimization disabled. This
+    # single rule applies to runtime leaves, literals, sums, broadcasts and products.
+    eager = operand_branch_state(cs, false)
+    push!(eager.block.args, eager(cs.ir[idx]))
+    push!(fast.block.args, result)
+    cs.misc_idx = max(cs.misc_idx, fast.misc_idx, eager.misc_idx)
+    guard = Expr(:&&,
+        Expr(:call, dense_codegen_inputs, Expr(:tuple, (p[1] for p in inputs)...), Val(Tuple(p[2] for p in inputs))),
+        Expr(:call, all, element_add_supported_axes, Expr(:tuple, (p[1] for p in inputs)...)))
+    return Expr(:if, guard, Expr(:let, Expr(:block), fast.block), Expr(:let, Expr(:block), eager.block))
+end
+
+function static_dot_expr(cs::CodegenState, idx::Integer)
+    return paired_operand_expr((s, cache) -> stack_dot_expr(s, idx, cache), cs, idx, Graphs.outneighbors(cs.ir.dependency_graph, idx))
+end
+
+function indexed_element_expr(cs::CodegenState, args_idxs, idx::Integer)
+    return paired_operand_expr((s, cache) -> stack_indexed_element_expr(s, args_idxs, cache), cs, idx, (first(args_idxs),))
+end
 
 function dot_operand_expr(cs::CodegenState{T}, i::Integer, cache) where {T}
     sym = cs.ir[i]
@@ -1810,9 +1945,8 @@ function dot_operand_expr(cs::CodegenState{T}, i::Integer, cache) where {T}
     return ex, true, runtime
 end
 
-function static_dot_expr(cs::CodegenState{T}, idx::Integer) where {T}
+function stack_dot_expr(cs::CodegenState{T}, idx::Integer, cache = element_parts_cache()) where {T}
     fast_elements_enabled(cs) || return nothing
-    cache = element_parts_cache()
     nbors = Graphs.outneighbors(cs.ir.dependency_graph, idx)
     length(nbors) == 2 || return nothing
     # `dot` of arrays that already exist does not allocate; keep its eager result.
@@ -1840,7 +1974,7 @@ end
 # Synthetic operands represent eager arrays. Restore those types before dispatch
 # whenever either runtime operand is outside the known dense reduction family.
 @inline function static_dot(x, y, ::Val{RT}) where {RT}
-    compatible(a, runtime) = (a isa AbstractVector && base_strided_storage(a)) || (!runtime && synthetic_static_storage(a))
+    compatible(a, runtime) = (a isa AbstractVector && known_operand_storage(a)) || (!runtime && synthetic_static_storage(a))
     if compatible(x, RT[1]) && compatible(y, RT[2])
         result = @inline LinearAlgebra.dot(static_operand_value(x), static_operand_value(y))
         # BLAS dot has different nonfinite propagation from scalar
@@ -1871,8 +2005,10 @@ end
 @inline floating_matvec_type(::Type{T}) where {T} = T <: AbstractFloat || (T <: Complex && real(T) <: AbstractFloat)
 
 @inline function static_matvec(::Val{AS}, ::Val{XS}, A::AbstractMatrix{TA}, x::AbstractVector{Tx}, ::Val{RT}) where {AS, XS, TA, Tx, RT}
-    dense = (base_strided_storage(A) || (!RT[1] && synthetic_static_storage(A))) &&
-        (base_strided_storage(x) || (!RT[2] && synthetic_static_storage(x)))
+    static_matrix = RT[1] && known_static_storage(A)
+    static_vector = RT[2] && known_static_storage(x)
+    dense = (known_operand_storage(A) || (!RT[1] && synthetic_static_storage(A))) &&
+        (known_operand_storage(x) || (!RT[2] && synthetic_static_storage(x)))
     # Integer matrices with floating vectors also promote safely; preserve their
     # allocation-free path while mixed signed/unsigned complex arithmetic stays eager.
     ok = TA !== Bool && Tx !== Bool &&
@@ -1896,7 +2032,7 @@ end
     # complex matrix. Non-BLAS complex matrices use generic multiplication and
     # retain the real vector. Dense operands here are strided or represent arrays
     # that eager codegen would materialize; other wrappers already took fallback.
-    complex_x = Tx <: Complex || (TA <: Union{ComplexF32, ComplexF64} && Tx <: Real)
+    complex_x = Tx <: Complex || (!(static_matrix || static_vector) && TA <: Union{ComplexF32, ComplexF64} && Tx <: Real)
     Sx = SArray{Tuple{XS...}, complex_x ? Complex{R} : R}(x)
     y = SA * Sx
     if TA <: Real && Tx <: Complex && !all(isfinite, y)
@@ -1927,7 +2063,14 @@ end
     if (TA <: Complex || (TA <: Real && Tx <: Real)) && !all(isfinite, y)
         return eager_matvec(A, x, Val(RT))
     end
-    return map(v -> v + zero(v), y)
+    return static_matrix ? y : map(v -> v + zero(v), y)
+end
+
+@inline function scaled_static_matvec(as, xs, A, x, ::Val{RT}, scalars) where {RT}
+    scaled = *(scalars..., static_array_operand(as, static_operand_value(A)))
+    # Preserve the original matrix's arithmetic family before making its stack
+    # copy. A synthetic literal has RT[1] == false even though its value is static.
+    return static_matvec(as, xs, scaled, x, Val((RT[1] && known_static_storage(A), RT[2])))
 end
 
 # Eager codegen materializes literals as `Array`s; match its dispatch with structured operands.
@@ -1942,20 +2085,23 @@ end
 
 # The root has already validated this entire operand tree.
 function _static_matvec_expr(cs::CodegenState{T}, idx::Integer, cache) where {T}
-    sym = cs.ir[idx]
-    @match sym begin
-        BSImpl.Term(; f) && if f === (*) end => nothing
-        _ => return nothing
-    end
-    args = addmul_arg_idxs(cs, sym, idx)
-    length(args) == 2 || return nothing
-    A = static_operand_expr(cs, args[1], cache)
+    factors = matvec_factors(cs, idx)
+    factors === nothing && return nothing
+    matrix, vector, scalars = factors
+    A = static_operand_expr(cs, matrix, cache)
     A === nothing && return nothing
-    x = static_operand_expr(cs, args[2], cache)
+    x = static_operand_expr(cs, vector, cache)
     x === nothing && return nothing
     Asz = A[2]::Union{Tuple{Int}, NTuple{2, Int}}
     xsz = x[2]::Union{Tuple{Int}, NTuple{2, Int}}
     (length(Asz) == 2 && length(xsz) == 1 && Asz[2] == xsz[1]) || return nothing
+    if !isempty(scalars)
+        # Canonical multiplication can move vector scaling onto the matrix.
+        # Keep that intermediate on the stack; the paired eager IR retains the
+        # original operation order and dispatch for all extension operands.
+        coefficients = Expr(:tuple, (cs(cs.ir[i]) for i in scalars)...)
+        return Expr(:call, scaled_static_matvec, Val(Asz), Val(xsz), A[1], x[1], Val((A[3], x[3])), coefficients)
+    end
     return Expr(:call, static_matvec, Val(Asz), Val(xsz), A[1], x[1], Val((A[3], x[3])))
 end
 
@@ -1973,7 +2119,7 @@ from eager (possibly BLAS) array arithmetic for any float type; results agree to
 on the scale of the summands, and cancellation can make the relative difference of the
 result large. Disabled by setting [`INDEX_ELEMENTS_KEY`](@ref) to `false`.
 """
-function indexed_element_expr(cs::CodegenState{T}, args_idxs) where {T}
+function stack_indexed_element_expr(cs::CodegenState{T}, args_idxs, cache = element_parts_cache()) where {T}
     fast_elements_enabled(cs) || return nothing
     length(args_idxs) >= 2 || return nothing
     arr_idx = first(args_idxs)
@@ -1986,7 +2132,6 @@ function indexed_element_expr(cs::CodegenState{T}, args_idxs) where {T}
     for i in 2:length(args_idxs)
         symtype(cs.ir[args_idxs[i]]) <: Integer || return nothing
     end
-    cache = element_parts_cache()
     parts = cached_element_parts(cs, arr_idx, cache)
     if parts !== nothing
         bc = element_broadcast_expr(cs, arr_idx, parts, nothing, cache)
@@ -2008,7 +2153,7 @@ function codegen_function!(::typeof(getindex), cs::CodegenState{T}, expr::BasicS
         offset = unwrap_const(cs.ir[args_idxs[2]])::Int
         return codegen_arrayop_indexer(offset)
     end
-    element = indexed_element_expr(cs, args_idxs)
+    element = indexed_element_expr(cs, args_idxs, expr_idx)
     element === nothing || return codegen!(cs, expr_idx, element)
     result = Expr(:ref)
     for idx in args_idxs

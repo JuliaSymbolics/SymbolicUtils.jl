@@ -301,6 +301,12 @@ function evaluate(expr; filterer = default_substitute_filter)
     return substitute(expr, EMPTY_DICT; fold = Val{true}(), filterer)
 end
 
+"""
+    $(TYPEDSIGNATURES)
+
+Cache used by [`query`](@ref). Reusing one cache across multiple `query` call may skip
+subtrees. `empty!` the cache between unrelated expressions.
+"""
 const QueryCacheT{T} = Base.IdSet{BasicSymbolic{T}}
 
 """

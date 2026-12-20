@@ -207,6 +207,22 @@ end
     @test result == false
 end
 
+@testset "query with reusable cache" begin
+    @syms x y z
+    expr = x + y + z
+    cache = SymbolicUtils.QueryCacheT{SymReal}()
+
+    # A failed query caches every node it explored.
+    @test !query(isequal(z^2), expr; cache)
+    @test expr in cache
+
+    # Nodes already in the cache are treated as visited, so their subtrees
+    # are skipped on subsequent queries.
+    @test !query(isequal(x), expr; cache)
+    empty!(cache)
+    @test query(isequal(x), expr; cache)
+end
+
 @testset "query with ArrayOp and term field" begin
     @syms x[1:3]
     expr = 2 .* x

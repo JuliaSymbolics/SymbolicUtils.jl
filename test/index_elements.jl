@@ -59,8 +59,8 @@ end
     # Avoid recompiling identical signatures solely for different object identities.
     unique!(c -> typeof(c), cases)
     dispatch_checks = dense_checks = 0
-    for operand in operands, context in (:left, :right)
-        expr = context === :left ? dot(operand, y) : dot(y, operand)
+    for operand in operands, context in (:left, :right, :index)
+        expr = context === :left ? dot(operand, y) : context === :right ? dot(y, operand) : operand[2]
         generate(enabled) = eval(:((x,z,w,y,A,a) -> (
             $(Code.fast_toexpr(expr, Dict{Any,Any}(Code.INDEX_ELEMENTS_KEY => enabled))),
             typeof((x,z,w,y,A,a)))))
@@ -95,6 +95,39 @@ end
     @test fallback == custom_matrix * vector
 end
 # End provenance matrix
+
+using ForwardDiff
+@testset "scalar coefficient and Dual provenance matrix" begin
+    @syms x[1:3] z[1:3] w[1:3] y[1:3] p[1:2] a
+    D(v) = ForwardDiff.Dual{Nothing}(v, 1.0)
+    operands = (p[1]*x+z, dot(x,w)*z+w, a*x+z, x .+ z, x .* z)
+    checks = 0
+    for operand in operands, context in (:left, :right, :index)
+        expr = context === :left ? dot(operand,y) : context === :right ? dot(y,operand) : operand[2]
+        generate(enabled) = eval(:((x,z,w,y,p,a) -> $(Code.fast_toexpr(expr, Dict{Any,Any}(Code.INDEX_ELEMENTS_KEY=>enabled)))))
+        fast, eager = generate(true), generate(false)
+        for convert in (identity, D), scalar in (2.0, D(2.0)), storage in (collect, SVector{3})
+            args = (storage(convert.([1.,2.,4.])), storage(convert.([.5,1.,1.5])),
+                storage(convert.([2.,1.,3.])), storage(convert.(ones(3))), convert.([3.,5.]), scalar)
+            @test Base.invokelatest(fast,args...) == Base.invokelatest(eager,args...)
+            Base.invokelatest(allocated,fast,args...)
+            @test Base.invokelatest(allocated,fast,args...) == 0
+            checks += 1
+        end
+    end
+    println("scalar/Dual probe: ",checks," comparisons and zero-byte checks")
+    for expr in (dot(a*x,y), dot(y,a*x))
+        f = eval(:((x,y,a)->$(Code.fast_toexpr(expr,Dict{Any,Any}()))))
+        @test Base.invokelatest(f,SVector(1.,1.,1.),DispatchVector(fill(2.,3)),2.) == 36.0
+    end
+    @syms A[1:3,1:3]
+    for expr in ((A*(a .* x))[1], ((a*x)+y)[1])
+        generate(enabled) = eval(:((A,x,y,a)->$(Code.fast_toexpr(expr,Dict{Any,Any}(Code.INDEX_ELEMENTS_KEY=>enabled)))))
+        f,e = generate(true),generate(false)
+        args = (DispatchMatrix(ones(3,3)),SVector(1.,1.,1.),DispatchVector(ones(3)),2.)
+        @test Base.invokelatest(f,args...) == Base.invokelatest(e,args...)
+    end
+end
 
 function opaque_mutating_vector(x)
     x[1] = 100.0

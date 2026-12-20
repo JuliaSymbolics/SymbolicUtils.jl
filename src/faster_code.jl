@@ -1734,7 +1734,7 @@ function static_operand_expr(cs::CodegenState{T}, idx::Integer, cache = element_
     end
     parts = cached_element_parts(cs, idx, cache)
     if length(sz) == 1 && parts !== nothing
-        return Expr(:call, broadcast_sarray, element_broadcast_expr(cs, idx, parts, nothing, cache), Val(sz[1]), Val(true)), sz, false
+        return Expr(:call, broadcast_sarray, element_broadcast_expr(cs, idx, parts, nothing, cache), Val(sz[1])), sz, false
     end
     if iscall(sym) && is_elementwise_call(operation(sym)) && parts === nothing
         return cs(sym), sz, true
@@ -1775,26 +1775,10 @@ end
 
 @inline broadcast_sarray(a::AbstractArray, ::Val{N}) where {N} = static_array_operand(Val((N,)), a)
 
-# Direct helper fallbacks retain their actual eager result. Generated reductions
-# instead pair stack and eager IR blocks: synthetic storage never determines the
-# eager type, and the eager block is evaluated only outside the dense fast path.
-struct StaticEagerOperand{T, N, A <: AbstractArray{T, N}, B} <: AbstractArray{T, N}
-    value::A
-    eager::B
-end
-Base.size(a::StaticEagerOperand) = size(a.value)
-Base.axes(a::StaticEagerOperand) = axes(a.value)
-Base.getindex(a::StaticEagerOperand, I...) = getindex(a.value, I...)
+# Paired IR owns operand provenance. Helpers in the stack branch operate on
+# values directly; the original eager block handles extension dispatch.
 @inline static_operand_value(a) = a
-@inline static_operand_value(a::StaticEagerOperand) = a.value
-@inline preserved_static_operand(value, eager) = value
-@inline preserved_static_operand(value::AbstractArray, eager) = StaticEagerOperand(value, eager)
-@inline function preserved_broadcast_operand(bc, n)
-    return broadcast_sarray(bc, n)
-end
-@inline broadcast_sarray(bc, n, ::Val{true}) = preserved_broadcast_operand(bc, n)
 @inline synthetic_static_storage(a) = a isa SArray
-@inline synthetic_static_storage(a::StaticEagerOperand) = synthetic_static_storage(a.value)
 
 # Graph-based fast paths cannot inspect replacement symbolic trees. Let ordinary
 # codegen follow those rewrites, including replacements of nested operands.
@@ -1806,9 +1790,7 @@ fast_elements_enabled(cs) = get(cs.rewrites, INDEX_ELEMENTS_KEY, true)::Bool
 # Classify original leaves only. A codegen literal's temporary SArray is never
 # an input to this predicate. Extensions get the original IR's eager semantics.
 function base_scalar_type(T)
-    T isa DataType && T <: Number && isconcretetype(T) && isbitstype(T) || return false
-    parentmodule(T) in (Base, Core) || return false
-    return all(p -> !(p isa Type) || base_scalar_type(p), T.parameters)
+    return T isa DataType && T <: Number && isconcretetype(T) && isbitstype(T)
 end
 function base_metadata_type(T)
     T isa DataType && isconcretetype(T) && parentmodule(T) in (Base, Core) || return false
@@ -1836,15 +1818,9 @@ end
 @generated dense_codegen_inputs(::T, ::Val{SCALARS}) where {T <: Tuple, SCALARS} = dense_codegen_inputs_type(T, SCALARS)
 
 function scalar_operand_call(cs, sym, idx)
-    symtype(sym) <: Number || return false
-    f = operation(sym)
-    f isa Function && fieldcount(typeof(f)) == 0 || return false
-    mod = parentmodule(typeof(f))
-    while mod !== Base && mod !== Core && parentmodule(mod) !== mod
-        mod = parentmodule(mod)
-    end
-    mod in (Base, Core) || return false
-    return all(i -> symtype(cs.ir[i]) <: Number, Graphs.outneighbors(cs.ir.dependency_graph, idx))
+    # Discover inputs without evaluating the coefficient. Its scalar operation
+    # stays in each branch, including indexing and nested reductions.
+    return symtype(sym) <: Number
 end
 
 function operand_inputs!(inputs, seen, cs, idx, cache)
@@ -1892,18 +1868,6 @@ function operand_inputs!(inputs, seen, cs, idx, cache)
     return true
 end
 
-function operand_branch_state(cs, enabled)
-    block = Expr(:block)
-    rewrites = copy(cs.rewrites)
-    rewrites[INDEX_ELEMENTS_KEY] = enabled
-    state = CodegenState(block, block, cs.ir, rewrites)
-    state.misc_idx = cs.misc_idx
-    for idx in cs.cache.keys
-        insert!(state.cache, idx, cs.cache.dict[idx])
-    end
-    return state
-end
-
 function paired_operand_expr(emit, cs, idx, roots)
     fast_elements_enabled(cs) || return nothing
     inputs = Any[]
@@ -1912,13 +1876,24 @@ function paired_operand_expr(emit, cs, idx, roots)
     for root in roots
         operand_inputs!(inputs, seen, cs, root, cache) || return nothing
     end
-    fast = operand_branch_state(cs, true)
-    result = emit(fast, cache)
+    fast, bm = enter_scope(cs)
+    result = try
+        emit(fast, cache)
+    finally
+        exit_scope!(fast, bm)
+    end
     result === nothing && return nothing
     # Eager provenance comes from the same IR, with optimization disabled. This
     # single rule applies to runtime leaves, literals, sums, broadcasts and products.
-    eager = operand_branch_state(cs, false)
-    push!(eager.block.args, eager(cs.ir[idx]))
+    eager, bm = enter_scope(cs)
+    previous = get(cs.rewrites, INDEX_ELEMENTS_KEY, nothing)
+    cs.rewrites[INDEX_ELEMENTS_KEY] = false
+    try
+        push!(eager.block.args, eager(cs.ir[idx]))
+    finally
+        previous === nothing ? delete!(cs.rewrites, INDEX_ELEMENTS_KEY) : (cs.rewrites[INDEX_ELEMENTS_KEY] = previous)
+        exit_scope!(eager, bm)
+    end
     push!(fast.block.args, result)
     cs.misc_idx = max(cs.misc_idx, fast.misc_idx, eager.misc_idx)
     guard = Expr(:&&,
@@ -1990,14 +1965,14 @@ end
     return LinearAlgebra.dot(eager_matvec_operand(x, Val(RT[1])), eager_matvec_operand(y, Val(RT[2])))
 end
 
-# The four-argument convenience helper returns the product itself. Codegen uses
-# the five-argument form to retain provenance for subsequent reductions.
+# Codegen's fifth argument distinguishes runtime storage from stack temporaries
+# when a nonfinite arithmetic fallback must restore a synthetic Array.
 @inline static_matvec(as::Val, xs::Val, A, x) = static_operand_value(static_matvec(as, xs, A, x, Val((true, true))))
 @inline static_matvec(::Val, ::Val, A, x, rt::Val) = eager_matvec(A, x, rt)
 
 @inline function eager_matvec(A, x, ::Val{RT}) where {RT}
     y = eager_matvec_operand(A, Val(RT[1])) * eager_matvec_operand(x, Val(RT[2]))
-    return preserved_static_operand(y, y)
+    return y
 end
 
 # Specialize on the type itself, and avoid constructing a UnionAll at runtime
@@ -2076,7 +2051,6 @@ end
 # Eager codegen materializes literals as `Array`s; match its dispatch with structured operands.
 @inline eager_matvec_operand(a, ::Val) = a
 @inline eager_matvec_operand(a::SArray, ::Val{false}) = Array(a)
-@inline eager_matvec_operand(a::StaticEagerOperand, ::Val) = Base.materialize(a.eager)
 
 function static_matvec_expr(cs::CodegenState{T}, idx::Integer, cache = element_parts_cache()) where {T}
     accepts_static_matvec(cs, idx, cache) || return nothing

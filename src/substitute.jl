@@ -630,10 +630,25 @@ function _scalarize_mul(f, x::BasicSymbolic{T}, ::Val{toplevel}) where {T, tople
     args = arguments(x)
     scal_args = map(Base.Fix2(scalarize, Val{toplevel}()), args)
     is_array_shape(shape(x)) || return mul_worker(T, scal_args)
-    is_array_shape(shape(args[1])) && return mapreduce(unwrap_const, *, scal_args)
+    matmul = (a, b) -> _scalarized_matmul(T, a, b)
+    is_array_shape(shape(args[1])) && return mapreduce(unwrap_const, matmul, scal_args)
     coeff = scal_args[1]
-    res = mapreduce(unwrap_const, *, @view(scal_args[2:end]))
+    res = mapreduce(unwrap_const, matmul, @view(scal_args[2:end]))
     return map(Base.Fix2(*, coeff), res)
+end
+
+# `*` adds the terms of each entry one at a time, which is quadratic in the inner dimension.
+function _scalarized_matmul(::Type{T}, a, b) where {T}
+    a isa Matrix && b isa VecOrMat && !isempty(a) && !isempty(b) && size(a, 2) == size(b, 1) || return a * b
+    res = Matrix{BasicSymbolic{T}}(undef, size(a, 1), size(b, 2))
+    terms = Vector{BasicSymbolic{T}}(undef, size(a, 2))
+    for j in axes(b, 2), i in axes(a, 1)
+        for k in axes(a, 2)
+            terms[k] = a[i, k] * b[k, j]
+        end
+        res[i, j] = add_worker(T, terms)
+    end
+    return b isa Vector ? vec(res) : res
 end
 
 scalarization_function(::typeof(broadcast)) = _scalarize_broadcast

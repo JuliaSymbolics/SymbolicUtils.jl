@@ -60,6 +60,7 @@ DocStringExtensions = "0.8, 0.9, 0.10"
 DynamicPolynomials = "0.6.4, 0.7"
 EnumX = "1.0.5"
 ExproniconLite = "0.10.14"
+ForwardDiff = "0.10, 1"
 Graphs = "1.13.4"
 LabelledArrays = "1.5"
 LinearAlgebra = "1"
@@ -97,6 +98,7 @@ julia = "1.10"
 BenchmarkTools = "6e4b80f9-dd63-53aa-95a3-0cdb28fa8baf"
 ChainRulesCore = "d360d2e6-b24c-11e9-a2a3-2a2ae2dbcce4"
 Documenter = "e30172f5-a6a5-5a46-863b-614d45cd2de4"
+ForwardDiff = "f6369f11-7733-5829-9624-2563aa707210"
 LabelledArrays = "2ee39098-c373-598a-b85f-a56591580800"
 OhMyThreads = "67456a42-1dca-4109-a031-0a68de7e3ad5"
 Pkg = "44cfe95a-1eb2-52ea-b672-e2afdf69b78f"
@@ -111,4 +113,4 @@ Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 Zygote = "e88e6eb3-aa80-5325-afca-941959d7151f"
 
 [targets]
-test = ["BenchmarkTools", "ChainRulesCore", "Documenter", "LabelledArrays", "Pkg", "PkgBenchmark", "Random", "ReferenceTests", "ReverseDiff", "SafeTestsets", "Test", "Zygote", "OhMyThreads", "RuntimeGeneratedFunctions", "StaticArrays"]
+test = ["BenchmarkTools", "ChainRulesCore", "Documenter", "ForwardDiff", "LabelledArrays", "Pkg", "PkgBenchmark", "Random", "ReferenceTests", "ReverseDiff", "SafeTestsets", "Test", "Zygote", "OhMyThreads", "RuntimeGeneratedFunctions", "StaticArrays"]

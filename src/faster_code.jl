@@ -1622,6 +1622,11 @@ end
     throw(DimensionMismatch("unreachable"))
 end
 
+@inline element_add_static_arg(a) = a isa SArray
+@inline element_add_static_arg(bc::Base.Broadcast.Broadcasted) = any(element_add_static_arg, bc.args)
+@inline element_add_base_arg(a) = base_strided_storage(a)
+@inline element_add_base_arg(bc::Base.Broadcast.Broadcasted) = any(element_add_base_arg, bc.args)
+
 @inline function element_add(args...)
     if all(dense_broadcast_arg, args) && all(element_add_supported_axes, args)
         axs = map(a -> a isa Base.Broadcast.Broadcasted ? axes(Base.Broadcast.instantiate(a)) : axes(a), args)
@@ -1630,6 +1635,11 @@ end
                 all(ax -> element_add_axes_match(first(axs), ax), axs)
         )
         compatible || element_add_mismatch(args...)
+        # Mixed static/Base addition returns an SArray eagerly, whereas its
+        # broadcast can produce a SizedArray and change downstream dispatch.
+        if any(element_add_static_arg, args) && any(element_add_base_arg, args)
+            return +(map(Base.materialize, args)...)
+        end
         return Base.Broadcast.broadcasted(+, args...)
     end
     return +(map(Base.materialize, args)...)
@@ -1756,17 +1766,17 @@ end
 # Keep eager broadcast and fallback matvec results alongside their stack
 # representation: converting these SVector or user array results to Array
 # changes dispatch. Only the static matvec path's own result is synthetic.
-struct StaticBroadcastOperand{T, N, A <: AbstractArray{T, N}, B} <: AbstractArray{T, N}
+struct StaticEagerOperand{T, N, A <: AbstractArray{T, N}, B} <: AbstractArray{T, N}
     value::A
     eager::B
 end
-Base.size(a::StaticBroadcastOperand) = size(a.value)
-Base.axes(a::StaticBroadcastOperand) = axes(a.value)
-Base.getindex(a::StaticBroadcastOperand, I...) = getindex(a.value, I...)
+Base.size(a::StaticEagerOperand) = size(a.value)
+Base.axes(a::StaticEagerOperand) = axes(a.value)
+Base.getindex(a::StaticEagerOperand, I...) = getindex(a.value, I...)
 @inline static_operand_value(a) = a
-@inline static_operand_value(a::StaticBroadcastOperand) = a.value
+@inline static_operand_value(a::StaticEagerOperand) = a.value
 @inline preserved_static_operand(value, eager) = value
-@inline preserved_static_operand(value::AbstractArray, eager) = StaticBroadcastOperand(value, eager)
+@inline preserved_static_operand(value::AbstractArray, eager) = StaticEagerOperand(value, eager)
 @inline function preserved_broadcast_operand(bc, n)
     eager = Base.materialize(bc)
     return preserved_static_operand(broadcast_sarray(eager, n), eager)
@@ -1781,7 +1791,7 @@ end
     return broadcast_sarray(bc, n)
 end
 @inline synthetic_static_storage(a) = a isa SArray
-@inline synthetic_static_storage(a::StaticBroadcastOperand) = synthetic_static_storage(a.value)
+@inline synthetic_static_storage(a::StaticEagerOperand) = synthetic_static_storage(a.value)
 
 # Graph-based fast paths cannot inspect replacement symbolic trees. Let ordinary
 # codegen follow those rewrites, including replacements of nested operands.
@@ -1846,7 +1856,9 @@ end
     return LinearAlgebra.dot(eager_matvec_operand(x, Val(RT[1])), eager_matvec_operand(y, Val(RT[2])))
 end
 
-@inline static_matvec(as::Val, xs::Val, A, x) = static_matvec(as, xs, A, x, Val((true, true)))
+# The four-argument convenience helper returns the product itself. Codegen uses
+# the five-argument form to retain provenance for subsequent reductions.
+@inline static_matvec(as::Val, xs::Val, A, x) = static_operand_value(static_matvec(as, xs, A, x, Val((true, true))))
 @inline static_matvec(::Val, ::Val, A, x, rt::Val) = eager_matvec(A, x, rt)
 
 @inline function eager_matvec(A, x, ::Val{RT}) where {RT}
@@ -1921,7 +1933,7 @@ end
 # Eager codegen materializes literals as `Array`s; match its dispatch with structured operands.
 @inline eager_matvec_operand(a, ::Val) = a
 @inline eager_matvec_operand(a::SArray, ::Val{false}) = Array(a)
-@inline eager_matvec_operand(a::StaticBroadcastOperand, ::Val) = Base.materialize(a.eager)
+@inline eager_matvec_operand(a::StaticEagerOperand, ::Val) = Base.materialize(a.eager)
 
 function static_matvec_expr(cs::CodegenState{T}, idx::Integer, cache = element_parts_cache()) where {T}
     accepts_static_matvec(cs, idx, cache) || return nothing

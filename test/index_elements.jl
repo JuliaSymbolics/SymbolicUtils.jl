@@ -48,6 +48,32 @@ function allocated(f::F, args::Vararg{Any, N}) where {F, N}
     end
 end
 
+@testset "mixed static and Base sums preserve dot dispatch" begin
+    @syms x[1:3] z[1:3] y[1:3] a
+    xv, zv = SVector(1.0, 2.0, 3.0), ones(3)
+    for operand in (x + z, a * x + z, x - z), reversed in (false, true)
+        expr = reversed ? dot(y, operand) : dot(operand, y)
+        fast = eval(:((x, z, y, a) -> $(Code.fast_toexpr(expr, Dict{Any, Any}()))))
+        eager = eval(:((x, z, y, a) -> $(Code.fast_toexpr(expr, Dict{Any, Any}(Code.INDEX_ELEMENTS_KEY => false)))))
+        custom = DispatchVector(fill(2.0, 3))
+        @test Base.invokelatest(fast, xv, zv, custom, 2.0) === Base.invokelatest(eager, xv, zv, custom, 2.0)
+    end
+    for expr in (dot(x + z, y), dot(y, x + z))
+        fast = eval(:((x, z, y) -> $(Code.fast_toexpr(expr, Dict{Any, Any}()))))
+        yv = ones(3)
+        Base.invokelatest(allocated, fast, xv, zv, yv)
+        @test Base.invokelatest(allocated, fast, xv, zv, yv) == 0
+    end
+end
+
+@testset "matvec convenience helper returns eager fallback values" begin
+    matrix = SMatrix{3, 3}(ones(3, 3))
+    vector = ones(3)
+    result = Code.static_matvec(Val((3, 3)), Val((3,)), matrix, vector)
+    @test result isa SVector
+    @test result == matrix * vector
+end
+
 @testset "static broadcast reductions stay allocation-free" begin
     @syms x[1:3] y[1:3] A[1:3, 1:3] a
     for expr in (dot(a * x, y), (A * (a .* x))[1])

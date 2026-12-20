@@ -95,7 +95,7 @@ let v = only(DP.@polyvar __PolyToGcdFormTest__ monomial_order = MonomialOrder)
     # (collapsing Int8+Int64 down to Int64 before reaching `Vector{Number}`),
     # so the heterogeneity is gone and the bug doesn't reproduce.
     function poly_with_coeffs(coeffs::Vector{Number}, monos_template)
-        DP.Polynomial(coeffs, MP.monomials(monos_template))
+        MP.polynomial(coeffs, MP.monomials(monos_template))
     end
 
     @testset "poly_to_gcd_form gives concrete coefficient eltype" begin
@@ -155,7 +155,7 @@ let v = only(DP.@polyvar __PolyToGcdFormTest__ monomial_order = MonomialOrder)
                                    (1 + v^2))             # 1 + v^2 (template; coeffs replaced)
             g1 = poly_to_gcd_form(p1)
             g2 = poly_to_gcd_form(p2)
-            @test gcd(g1, g2) isa DP.Polynomial
+            @test gcd(g1, g2) isa MP.AbstractPolynomial
         end
 
         @testset "homogeneous Int32 widens to Int64 (32-bit gcd safety)" begin
@@ -166,7 +166,7 @@ let v = only(DP.@polyvar __PolyToGcdFormTest__ monomial_order = MonomialOrder)
                                   (1 - v) * (1 - v))
             g = poly_to_gcd_form(p)
             @test eltype(MP.coefficients(g)) === Int64
-            @test gcd(g, g) isa DP.Polynomial
+            @test gcd(g, g) isa MP.AbstractPolynomial
         end
 
         @testset "BigInt coefficients beyond typemax(Int) stay exact (#1111)" begin
@@ -248,6 +248,16 @@ end
         end
         iszero(val(b, q(k))) || @test val(s, q(k)) == val(a, q(k)) / val(b, q(k))
     end
+end
+
+@testset "Tiny nonzero coefficients do not create common factors" begin
+    @syms x y z
+    for p in (1.0e-14 * y, (1.0e-17 + 2.0e-17im) * y, 1.0e-14 * y + 1.0e-14 * z)
+        @test isequal(simplify_fractions(x / p), x / p)
+        @test isequal(simplify_fractions(p / x), p / x)
+    end
+    @test isequal(simplify_fractions((1.0e-14 * y + 1.0e-14 * y * z) / y), 1.0e-14 + 1.0e-14 * z)
+    @test unwrap_const(simplify_fractions((1.0e-14 * y + 1.0e-14 * z) / (y + z))) == 1.0e-14
 end
 
 @testset "simplify_div with Rational{BigInt} coefficients (#1082)" begin

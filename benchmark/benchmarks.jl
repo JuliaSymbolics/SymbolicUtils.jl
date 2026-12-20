@@ -248,6 +248,10 @@ let
     # repeated rotation + translation of a position vector with fresh symbolic
     # angles/translations each step; component ends a ~2^k-term expanded sum
     arith["affine_chain_k10"] = @benchmarkable bench_affine_chain(10)
+
+    # scalarize caches its result, so each sample starts from an empty cache
+    @syms _mv_L[1:512, 1:512]::Real _mv_u[1:512]::Real
+    arith["scalarize_matvec_n512"] = @benchmarkable SymbolicUtils.scalarize($(_mv_L * _mv_u)) setup=(SymbolicUtils.clear_cache!(SymbolicUtils.scalarize_cached)) evals=1
 end
 
 @static if length(methods(SymbolicUtils.clear_cache!)) < 4
@@ -394,27 +398,4 @@ let
         codegen["arrayop_nested"]["toexpr"]      = @benchmarkable SymbolicUtils.Code.toexpr($cse_expr)
         codegen["arrayop_nested"]["fast_toexpr"] = @benchmarkable SymbolicUtils.Code.fast_toexpr($expr, $ir, Dict{Any,Any}())
     end
-end
-
-# Compare medians for 8000 / 2000 to track binding lookup scaling without a
-# wall-clock threshold in the correctness suite.
-function binding_codegen_case(n)
-    vars = [SymbolicUtils.Sym{SymbolicUtils.SymReal}(Symbol(:binding_, k); type = Real) for k in 1:n]
-    @syms y[1:n]
-    return SymbolicUtils.Code.Func(
-        [SymbolicUtils.Code.DestructuredArgs(vars, :state, create_bindings = false), y], [],
-        SymbolicUtils.Code.MakeArray([sin(v) * y[k] for (k, v) in enumerate(vars)], Array))
-end
-SUITE["binding codegen"] = BenchmarkGroup()
-for n in (2000, 8000)
-    binding = binding_codegen_case(n)
-    SUITE["binding codegen"][n] = @benchmarkable SymbolicUtils.Code.fast_toexpr(
-        $binding, IRStructure{SymbolicUtils.SymReal}(), Dict{Any, Any}())
-end
-
-function report_binding_codegen_scaling(; seconds = 1)
-    trials = run(SUITE["binding codegen"]; seconds)
-    ratio = median(trials[8000]).time / median(trials[2000]).time
-    @info "binding codegen timing ratio" N8000_over_N2000 = ratio
-    return ratio
 end

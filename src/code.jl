@@ -1693,7 +1693,10 @@ include("faster_code.jl")
 
 ### Common subexprssion evaluation
 
+# A CSE-generated Let can itself be lowered by fast_toexpr. Its bindings must
+# remain distinct from the fast emitter's numbered locals.
 const CSE_PREFIX = Vector{UInt8}("##cse#")
+const CSE_BINDING_PREFIX = Vector{UInt8}("##cse_binding#")
 const IDXS_SYM_PREFIX = Vector{UInt8}("_")
 
 function get_numbered_symbol_with_prefix(prefix::Vector{UInt8}, idx)
@@ -1728,9 +1731,14 @@ Generates new symbol of type `T` with unique name in `state`.
     @nospecialize symtype sh
 
     idx = state.varid[]
-    state.varid[] += 1
-    name = get_cse_name(idx)
-    Sym{T}(name; type = symtype, shape = sh)
+    name = get_numbered_symbol_with_prefix(CSE_BINDING_PREFIX, idx)
+    while name in state.reserved
+        idx += 1
+        name = get_numbered_symbol_with_prefix(CSE_BINDING_PREFIX, idx)
+    end
+    state.varid[] = idx + 1
+    push!(state.reserved, name)
+    return Sym{T}(name; type = symtype, shape = sh)
 end
 
 """
@@ -1786,12 +1794,20 @@ struct CSEState
     Integer counter, used to generate unique names for intermediate variables.
     """
     varid::Ref{Int}
+    """
+    Julia identifiers already used by the input, or by a binding generated in
+    this state. `newsym!` never generates a name in this set, so a CSE binding
+    cannot overwrite a caller argument or an explicit binding that lowers to
+    the same identifier. Shared across nested scopes.
+    """
+    reserved::Set{Symbol}
 end
 
-CSEState() = CSEState(Union{Assignment, DestructuredArgs}[], IdDict(), Ref(1))
+CSEState() = CSEState(Union{Assignment, DestructuredArgs}[], IdDict(), Ref(1), Set{Symbol}())
+CSEState(sorted_exprs, visited, varid) = CSEState(sorted_exprs, visited, varid, Set{Symbol}())
 
-# the copy still references the same `varid` Ref to work in nested scopes
-Base.copy(x::CSEState) = CSEState(copy(x.sorted_exprs), copy(x.visited), x.varid)
+# the copy still references the same `varid` Ref and `reserved` set to work in nested scopes
+Base.copy(x::CSEState) = CSEState(copy(x.sorted_exprs), copy(x.visited), x.varid, x.reserved)
 
 """
     $(TYPEDSIGNATURES)
@@ -1805,6 +1821,155 @@ function new_scope(state::CSEState)
     state = copy(state)
     empty!(state.sorted_exprs)
     return state
+end
+
+function reserve_names!(state::CSEState, expr)
+    _collect_reserved_names!(state.reserved, expr, Set{UInt}())
+    return nothing
+end
+
+function _collect_reserved_names!(reserved::Set{Symbol}, @nospecialize(x), seen::Set{UInt})
+    ux = unwrap(x)
+    ux === x || return _collect_reserved_names!(reserved, ux, seen)
+    return nothing
+end
+_collect_reserved_names!(reserved::Set{Symbol}, x::Symbol, ::Set{UInt}) = (push!(reserved, x); nothing)
+function _collect_reserved_names!(reserved::Set{Symbol}, x::Union{Tuple, NamedTuple}, seen::Set{UInt})
+    for el in x
+        _collect_reserved_names!(reserved, el, seen)
+    end
+    return nothing
+end
+function _collect_reserved_names!(reserved::Set{Symbol}, x::AbstractArray, seen::Set{UInt})
+    ux = unwrap(x)
+    ux === x || return _collect_reserved_names!(reserved, ux, seen)
+    for el in x
+        _collect_reserved_names!(reserved, el, seen)
+    end
+    return nothing
+end
+function _collect_reserved_names!(reserved::Set{Symbol}, x::AbstractSparseArray, seen::Set{UInt})
+    for el in SparseArrays.nonzeros(x)
+        _collect_reserved_names!(reserved, el, seen)
+    end
+    return nothing
+end
+function _collect_reserved_names!(reserved::Set{Symbol}, x::Pair, seen::Set{UInt})
+    _collect_reserved_names!(reserved, x.first, seen)
+    _collect_reserved_names!(reserved, x.second, seen)
+    return nothing
+end
+function _collect_reserved_names!(reserved::Set{Symbol}, x::AbstractDict, seen::Set{UInt})
+    for (k, v) in x
+        _collect_reserved_names!(reserved, k, seen)
+        _collect_reserved_names!(reserved, v, seen)
+    end
+    return nothing
+end
+function _collect_reserved_names!(reserved::Set{Symbol}, x::Expr, seen::Set{UInt})
+    for el in x.args
+        _collect_reserved_names!(reserved, el, seen)
+    end
+    return nothing
+end
+function _collect_reserved_names!(reserved::Set{Symbol}, expr::BasicSymbolic{T}, seen::Set{UInt}) where {T}
+    id = objectid(expr)
+    id in seen && return nothing
+    push!(seen, id)
+    @match expr begin
+        BSImpl.Sym(; name) => push!(reserved, name)
+        BSImpl.Const(; val) => _collect_reserved_names!(reserved, val, seen)
+        BSImpl.Term(; f, args) => begin
+            if f isa BasicSymbolic{T}
+                _collect_reserved_names!(reserved, f, seen)
+            end
+            for arg in args
+                _collect_reserved_names!(reserved, arg, seen)
+            end
+        end
+        BSImpl.AddMul(; coeff, dict) => begin
+            _collect_reserved_names!(reserved, coeff, seen)
+            for k in keys(dict)
+                _collect_reserved_names!(reserved, k, seen)
+            end
+        end
+        BSImpl.Div(; num, den) => begin
+            _collect_reserved_names!(reserved, num, seen)
+            _collect_reserved_names!(reserved, den, seen)
+        end
+        BSImpl.ArrayOp(; output_idx, expr = inner, term) => begin
+            for idx in output_idx
+                _collect_reserved_names!(reserved, idx, seen)
+            end
+            _collect_reserved_names!(reserved, @something(term, inner), seen)
+        end
+        BSImpl.ArrayMaker(; values) => begin
+            for val in values
+                _collect_reserved_names!(reserved, val, seen)
+            end
+        end
+    end
+    return nothing
+end
+function _collect_reserved_names!(reserved::Set{Symbol}, x::Assignment, seen::Set{UInt})
+    _collect_reserved_names!(reserved, x.lhs, seen)
+    _collect_reserved_names!(reserved, x.rhs, seen)
+    return nothing
+end
+function _collect_reserved_names!(reserved::Set{Symbol}, x::DestructuredArgs, seen::Set{UInt})
+    _collect_reserved_names!(reserved, x.elems, seen)
+    _collect_reserved_names!(reserved, x.name, seen)
+    return nothing
+end
+function _collect_reserved_names!(reserved::Set{Symbol}, x::Let, seen::Set{UInt})
+    _collect_reserved_names!(reserved, x.pairs, seen)
+    _collect_reserved_names!(reserved, x.body, seen)
+    return nothing
+end
+function _collect_reserved_names!(reserved::Set{Symbol}, x::Func, seen::Set{UInt})
+    _collect_reserved_names!(reserved, x.args, seen)
+    _collect_reserved_names!(reserved, x.kwargs, seen)
+    _collect_reserved_names!(reserved, x.body, seen)
+    _collect_reserved_names!(reserved, x.pre, seen)
+    return nothing
+end
+function _collect_reserved_names!(reserved::Set{Symbol}, x::SetArray, seen::Set{UInt})
+    _collect_reserved_names!(reserved, x.arr, seen)
+    _collect_reserved_names!(reserved, x.elems, seen)
+    return nothing
+end
+function _collect_reserved_names!(reserved::Set{Symbol}, x::AtIndex, seen::Set{UInt})
+    _collect_reserved_names!(reserved, x.i, seen)
+    _collect_reserved_names!(reserved, x.elem, seen)
+    return nothing
+end
+function _collect_reserved_names!(reserved::Set{Symbol}, x::MakeArray, seen::Set{UInt})
+    _collect_reserved_names!(reserved, x.elems, seen)
+    _collect_reserved_names!(reserved, x.similarto, seen)
+    return nothing
+end
+function _collect_reserved_names!(reserved::Set{Symbol}, x::MakeSparseArray, seen::Set{UInt})
+    _collect_reserved_names!(reserved, x.array, seen)
+    return nothing
+end
+function _collect_reserved_names!(reserved::Set{Symbol}, x::MakeTuple, seen::Set{UInt})
+    _collect_reserved_names!(reserved, x.elems, seen)
+    return nothing
+end
+function _collect_reserved_names!(reserved::Set{Symbol}, x::SpawnFetch, seen::Set{UInt})
+    _collect_reserved_names!(reserved, x.exprs, seen)
+    _collect_reserved_names!(reserved, x.args, seen)
+    return nothing
+end
+function _collect_reserved_names!(reserved::Set{Symbol}, x::LiteralExpr, seen::Set{UInt})
+    _collect_reserved_names!(reserved, x.ex, seen)
+    return nothing
+end
+function _collect_reserved_names!(reserved::Set{Symbol}, x::ForLoop, seen::Set{UInt})
+    _collect_reserved_names!(reserved, x.itervar, seen)
+    _collect_reserved_names!(reserved, x.range, seen)
+    _collect_reserved_names!(reserved, x.body, seen)
+    return nothing
 end
 
 """
@@ -1824,6 +1989,7 @@ the same object in memory. This allows for efficient equality checks using `IdDi
 """
 function topological_sort(graph)
     state = CSEState()
+    reserve_names!(state, graph)
     cse!(graph, state)
     return state.sorted_exprs
 end
@@ -1850,6 +2016,7 @@ julia> cse(expr)  # sin(x) is computed only once
 """
 function cse(expr)
     state = CSEState()
+    reserve_names!(state, expr)
     newexpr = cse!(expr, state)
     return apply_cse(newexpr, state)
 end
@@ -2081,6 +2248,7 @@ function cse!(x::DestructuredArgs, state::CSEState)
 end
 
 function cse!(x::Let, state::CSEState)
+    reserve_names!(state, x)
     state = new_scope(state)
     # `Let` introduces a new scope. For each assignment `p` in `x.pairs`, we CSE it
     # and then append it to the new assignments from CSE. This is because the assignments
@@ -2124,6 +2292,7 @@ function cse!(x::Let, state::CSEState)
 end
 
 function cse!(x::Func, state::CSEState)
+    reserve_names!(state, x)
     state = new_scope(state)
     body = x.body
     if body isa BasicSymbolic{SymReal}
@@ -2168,6 +2337,7 @@ function cse!(x::SpawnFetch{T}, state::CSEState) where {T}
 end
 
 function cse!(x::ForLoop, state::CSEState)
+    reserve_names!(state, x)
     # cse the range with current scope, CSE the body with a new scope
     new_state = new_scope(state)
     return ForLoop(x.itervar, cse!(x.range, state), apply_cse(cse!(x.body, new_state), new_state))
@@ -2343,5 +2513,6 @@ end
 # Helpers that the `codegen_function!` implementer contract documents and requires.
 @public declare!, enter_scope, exit_scope!, rollback!
 @public FUSE_BROADCASTS_KEY, FUSE_UNALIAS_KEY, FUSE_OUTPUT_ELTYPE_KEY, USE_LITERAL_POW_KEY
+@public SCALAR_WRITE_TABLES_KEY
 
 end

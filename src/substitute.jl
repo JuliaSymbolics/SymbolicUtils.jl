@@ -259,6 +259,8 @@ substitute any subexpression that matches a key in `dict` with
 the corresponding value. If `fold=Val(false)`,
 expressions which can be evaluated won't be evaluated.
 
+Folding functions and filters must be stateless.
+
 ```julia-repl
 julia> substitute(1+sqrt(y), Dict(y => 2), fold=Val(true))
 2.414213562373095
@@ -272,6 +274,10 @@ function substitute(expr, dict; fold::Val{Fold}=Val{false}(), filterer=default_s
     d = dict isa AbstractDict ? dict : OrderedDict(dict)
     isempty(d) && !Fold && return expr
     VT = infer_vartype(d)
+    # If the rules don't determine the vartype, take it from the expression.
+    if VT === Nothing && expr isa BasicSymbolic
+        VT = vartype(expr)
+    end
     if VT === Nothing
         sub = DefaultSubstituter{Fold, typeof(d), typeof(filterer), Nothing}(d, filterer, nothing)
     else
@@ -624,10 +630,25 @@ function _scalarize_mul(f, x::BasicSymbolic{T}, ::Val{toplevel}) where {T, tople
     args = arguments(x)
     scal_args = map(Base.Fix2(scalarize, Val{toplevel}()), args)
     is_array_shape(shape(x)) || return mul_worker(T, scal_args)
-    is_array_shape(shape(args[1])) && return mapreduce(unwrap_const, *, scal_args)
+    matmul = (a, b) -> _scalarized_matmul(T, a, b)
+    is_array_shape(shape(args[1])) && return mapreduce(unwrap_const, matmul, scal_args)
     coeff = scal_args[1]
-    res = mapreduce(unwrap_const, *, @view(scal_args[2:end]))
+    res = mapreduce(unwrap_const, matmul, @view(scal_args[2:end]))
     return map(Base.Fix2(*, coeff), res)
+end
+
+# `*` adds the terms of each entry one at a time, which is quadratic in the inner dimension.
+function _scalarized_matmul(::Type{T}, a, b) where {T}
+    a isa Matrix && b isa VecOrMat && !isempty(a) && !isempty(b) && size(a, 2) == size(b, 1) || return a * b
+    res = Matrix{BasicSymbolic{T}}(undef, size(a, 1), size(b, 2))
+    terms = Vector{BasicSymbolic{T}}(undef, size(a, 2))
+    for j in axes(b, 2), i in axes(a, 1)
+        for k in axes(a, 2)
+            terms[k] = a[i, k] * b[k, j]
+        end
+        res[i, j] = add_worker(T, terms)
+    end
+    return b isa Vector ? vec(res) : res
 end
 
 scalarization_function(::typeof(broadcast)) = _scalarize_broadcast
@@ -666,6 +687,10 @@ scalarization_function(::typeof(/)) = _scalarize_rdiv
 function _scalarize_rdiv(f, x::BasicSymbolic{T}, ::Val{toplevel}) where {T, toplevel}
     @nospecialize f
     args = arguments(x)
+    shden = shape(args[2])
+    if shden isa ShapeVecT && length(shden) == 2
+        return BasicSymbolic{T}[x[i] for i in eachindex(x)]
+    end
     num = scalarize(args[1], Val{toplevel}())
     den = scalarize(args[2], Val{toplevel}())
     shnum = shape(num)
@@ -926,7 +951,13 @@ function _getindex_scal(::typeof(getindex), x::BasicSymbolic{T}, ::Val{toplevel}
         nothing
     end
     if idx !== nothing
-        return getindex(scalarize(args[1]), idx)
+        scal = scalarize(args[1])
+        sharr = shape(args[1])
+        if scal isa AbstractArray && sharr isa ShapeVecT
+            # `scal` is one-based even when `args[1]` has offset axes
+            return scal[as_linear_idx(sharr, idx)]
+        end
+        return getindex(scal, idx)
     end
 
     idxs = Iterators.map((-), Iterators.map(unwrap_const, Iterators.drop(args, 1)), Iterators.map(Base.Fix2((-), 1) ∘ first, shape(args[1])))

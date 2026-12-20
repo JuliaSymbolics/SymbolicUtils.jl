@@ -97,9 +97,53 @@ end
 # End provenance matrix
 
 using ForwardDiff
+const COEFFICIENT_CALLS = Ref(0)
+counted_coefficient(a) = (COEFFICIENT_CALLS[] += 1; a + COEFFICIENT_CALLS[])
+const ALLOCATION_CALLS = Ref(0)
+counted_allocator(sz...) = (ALLOCATION_CALLS[] += 1; zeros(Float32, sz...))
+@testset "shared scalar coefficients and explicit allocators" begin
+    @syms x[1:3] z[1:3] y[1:3] p[1:2] a
+    c = SymbolicUtils.Term{SymReal}(counted_coefficient,[a];type=Real)
+    for expressions in ([dot(c*x+z,y),c], [dot(c*x+z,y),dot(c*z+x,y),c]), enabled in (true,false)
+        f = eval(:((x,z,y,a)->$(Code.fast_toexpr(expressions,Code.IRStructure{SymReal}(),Dict{Any,Any}(Code.INDEX_ELEMENTS_KEY=>enabled)))))
+        COEFFICIENT_CALLS[] = 0
+        values = Base.invokelatest(f,[1.,2.,4.],[.5,1.,1.5],ones(3),2.)
+        @test values[1] == 24.0
+        @test values[end] == 3.0
+        @test COEFFICIENT_CALLS[] == 1
+    end
+    for P in ([3.,5.],DispatchVector([3.,5.]),view([3.,5.],[1,2])), context in (:left,:right,:index)
+        operand = p[1]*x+z
+        expr = context === :left ? dot(operand,y) : context === :right ? dot(y,operand) : operand[2]
+        gen(enabled) = eval(:((x,z,y,p)->$(Code.fast_toexpr(expr,Dict{Any,Any}(Code.INDEX_ELEMENTS_KEY=>enabled)))))
+        f,e = gen(true),gen(false)
+        args = ([1.,2.,4.],[.5,1.,1.5],ones(3),P)
+        @test Base.invokelatest(f,args...) == Base.invokelatest(e,args...)
+        Base.invokelatest(allocated,f,args...)
+        @test Base.invokelatest(allocated,f,args...) == 0
+    end
+    L = SymbolicUtils.Const{SymReal}([a,a+1,a+2])
+    for expr in ((L+z)[2],dot(L+z,y)), zv in (ones(3),DispatchVector(ones(3)))
+        gen(enabled) = eval(:((z,y,a)->$(Code.fast_toexpr(expr,Dict{Any,Any}(Code.INDEX_ELEMENTS_KEY=>enabled,Code.ALLOCATOR_REWRITES_KEY=>counted_allocator)))))
+        f,e = gen(true),gen(false)
+        ALLOCATION_CALLS[] = 0
+        actual = Base.invokelatest(f,zv,ones(3),0.1)
+        calls = ALLOCATION_CALLS[]
+        ALLOCATION_CALLS[] = 0
+        @test actual === Base.invokelatest(e,zv,ones(3),0.1)
+        @test calls == ALLOCATION_CALLS[] > 0
+    end
+end
 @testset "scalar coefficient and Dual provenance matrix" begin
     @syms x[1:3] z[1:3] w[1:3] y[1:3] p[1:2] a
     D(v) = ForwardDiff.Dual{Nothing}(v, 1.0)
+    @syms A[1:3,1:3]
+    product = (A*(x+z))[2]
+    f = eval(:((A,x,z)->$(Code.fast_toexpr(product,Dict{Any,Any}()))))
+    args = (MMatrix{3,3}(ones(3,3)),MVector{3}(D.([1.,2.,4.])),MVector{3}(D.([.5,1.,1.5])))
+    @test Base.invokelatest(f,args...) == (args[1]*(args[2]+args[3]))[2]
+    Base.invokelatest(allocated,f,args...)
+    @test Base.invokelatest(allocated,f,args...) == 0
     operands = (p[1]*x+z, dot(x,w)*z+w, a*x+z, x .+ z, x .* z)
     checks = 0
     for operand in operands, context in (:left, :right, :index)

@@ -1565,7 +1565,7 @@ function element_arg_expr(cs::CodegenState{T}, idx::Integer, uses, cache) where 
     lit === nothing || return lit
     if get(uses, idx, 0) <= 1
         product = static_matvec_expr(cs, idx, cache)
-        product === nothing || return Expr(:call, static_operand_value, product)
+        product === nothing || return product
     end
     return cs(sym)
 end
@@ -1777,7 +1777,6 @@ end
 
 # Paired IR owns operand provenance. Helpers in the stack branch operate on
 # values directly; the original eager block handles extension dispatch.
-@inline static_operand_value(a) = a
 @inline synthetic_static_storage(a) = a isa SArray
 
 # Graph-based fast paths cannot inspect replacement symbolic trees. Let ordinary
@@ -1817,16 +1816,16 @@ function dense_codegen_inputs_type(T, scalars)
 end
 @generated dense_codegen_inputs(::T, ::Val{SCALARS}) where {T <: Tuple, SCALARS} = dense_codegen_inputs_type(T, SCALARS)
 
-function scalar_operand_call(cs, sym, idx)
-    # Discover inputs without evaluating the coefficient. Its scalar operation
-    # stays in each branch, including indexing and nested reductions.
-    return symtype(sym) <: Number
-end
-
 function operand_inputs!(inputs, seen, cs, idx, cache)
     idx in seen && return true
     push!(seen, idx)
     sym = cs.ir[idx]
+    # Cache scalar coefficients in the enclosing function, just like eager
+    # codegen. Their source containers do not constrain array fast-path dispatch.
+    if symtype(sym) <: Number
+        push!(inputs, (cs(sym), true))
+        return true
+    end
     if SymbolicUtils.isconst(sym)
         value = unwrap_const(sym)
         (value isa Expr || value isa CodegenPrimitive) && return false
@@ -1852,11 +1851,6 @@ function operand_inputs!(inputs, seen, cs, idx, cache)
                 operand_inputs!(inputs, seen, cs, a, cache) || return false
             end
             return true
-        elseif scalar_operand_call(cs, sym, idx)
-            for a in Graphs.outneighbors(cs.ir.dependency_graph, idx)
-                operand_inputs!(inputs, seen, cs, a, cache) || return false
-            end
-            return true
         end
         # Do not evaluate an opaque producer merely to inspect its result type:
         # that could move its side effects ahead of another operand's evaluation.
@@ -1870,6 +1864,9 @@ end
 
 function paired_operand_expr(emit, cs, idx, roots)
     fast_elements_enabled(cs) || return nothing
+    # An explicit allocator controls both storage and element conversion. Let
+    # ordinary eager codegen consume this one-shot rule exactly once.
+    haskey(cs.rewrites, ALLOCATOR_REWRITES_KEY) && return nothing
     inputs = Any[]
     seen = Set{Int32}()
     cache = element_parts_cache()
@@ -1951,7 +1948,7 @@ end
 @inline function static_dot(x, y, ::Val{RT}) where {RT}
     compatible(a, runtime) = (a isa AbstractVector && known_operand_storage(a)) || (!runtime && synthetic_static_storage(a))
     if compatible(x, RT[1]) && compatible(y, RT[2])
-        result = @inline LinearAlgebra.dot(static_operand_value(x), static_operand_value(y))
+        result = @inline LinearAlgebra.dot(x, y)
         # BLAS dot has different nonfinite propagation from scalar
         # reduction, including finite operands whose products overflow.
         if !((result isa AbstractFloat || (result isa Complex && real(result) isa AbstractFloat)) && !isfinite(result))
@@ -1967,7 +1964,7 @@ end
 
 # Codegen's fifth argument distinguishes runtime storage from stack temporaries
 # when a nonfinite arithmetic fallback must restore a synthetic Array.
-@inline static_matvec(as::Val, xs::Val, A, x) = static_operand_value(static_matvec(as, xs, A, x, Val((true, true))))
+@inline static_matvec(as::Val, xs::Val, A, x) = static_matvec(as, xs, A, x, Val((true, true)))
 @inline static_matvec(::Val, ::Val, A, x, rt::Val) = eager_matvec(A, x, rt)
 
 @inline function eager_matvec(A, x, ::Val{RT}) where {RT}
@@ -1977,7 +1974,9 @@ end
 
 # Specialize on the type itself, and avoid constructing a UnionAll at runtime
 # when coverage instrumentation prevents constant folding of a local predicate.
-@inline floating_matvec_type(::Type{T}) where {T} = T <: AbstractFloat || (T <: Complex && real(T) <: AbstractFloat)
+@inline floating_matvec_type(::Type{T}) where {T} = T <: AbstractFloat ||
+    (T <: Real && isconcretetype(T) && isbitstype(T) && !isprimitivetype(T)) ||
+    (T <: Complex && real(T) <: AbstractFloat)
 
 @inline function static_matvec(::Val{AS}, ::Val{XS}, A::AbstractMatrix{TA}, x::AbstractVector{Tx}, ::Val{RT}) where {AS, XS, TA, Tx, RT}
     static_matrix = RT[1] && known_static_storage(A)
@@ -2042,7 +2041,7 @@ end
 end
 
 @inline function scaled_static_matvec(as, xs, A, x, ::Val{RT}, scalars) where {RT}
-    scaled = *(scalars..., static_array_operand(as, static_operand_value(A)))
+    scaled = *(scalars..., static_array_operand(as, A))
     # Preserve the original matrix's arithmetic family before making its stack
     # copy. A synthetic literal has RT[1] == false even though its value is static.
     return static_matvec(as, xs, scaled, x, Val((RT[1] && known_static_storage(A), RT[2])))
@@ -2091,7 +2090,9 @@ evaluation order. Use `:index_elements => false` for strict eager behaviour. A s
 `array_literal` or matrix-vector product can use an `SArray`. Reduction order differs
 from eager (possibly BLAS) array arithmetic for any float type; results agree to rounding
 on the scale of the summands, and cancellation can make the relative difference of the
-result large. Disabled by setting [`INDEX_ELEMENTS_KEY`](@ref) to `false`.
+result large. Array-level `*` overloads on custom scalar types are not consulted
+by stack element arithmetic, as before this optimization; use strict eager codegen
+to retain those overloads. Disabled by setting [`INDEX_ELEMENTS_KEY`](@ref) to `false`.
 """
 function stack_indexed_element_expr(cs::CodegenState{T}, args_idxs, cache = element_parts_cache()) where {T}
     fast_elements_enabled(cs) || return nothing

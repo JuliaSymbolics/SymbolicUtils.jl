@@ -9,6 +9,7 @@ Base.getindex(v::DispatchVector, i::Int) = v.data[i]
 LinearAlgebra.dot(x::SVector, y::DispatchVector) = 3sum(x .* y.data)
 LinearAlgebra.dot(x::Vector, y::DispatchVector) = 2sum(x .* y.data)
 LinearAlgebra.dot(y::DispatchVector, x::SVector) = 3sum(y.data .* x)
+LinearAlgebra.dot(y::DispatchVector, x::Vector) = 2sum(y.data .* x)
 Base.:+(x::SVector, y::DispatchVector) = 3 .* (x + y.data)
 
 struct DispatchMatrix <: AbstractMatrix{Float64}
@@ -28,7 +29,14 @@ Base.:*(A::DispatchMatrix, x::SVector) = 3 .* (A.data * x)
         eager = eval(:((x, y, A, a) -> $(Code.fast_toexpr(expr, Dict{Any, Any}(Code.INDEX_ELEMENTS_KEY => false)))))
         @test Base.invokelatest(fast, xv, yv, Av, 2.0) === Base.invokelatest(eager, xv, yv, Av, 2.0)
     end
-    @test dot(2.0 * xv, yv) == 36.0
+    f = eval(:((x, y, a) -> $(Code.fast_toexpr(dot(a * x, y), Dict{Any, Any}()))))
+    @test Base.invokelatest(f, xv, yv, 2.0) == 36.0
+    for expr in (dot(A * x, y), dot(y, A * x))
+        fast = eval(:((A, x, y) -> $(Code.fast_toexpr(expr, Dict{Any, Any}()))))
+        eager = eval(:((A, x, y) -> $(Code.fast_toexpr(expr, Dict{Any, Any}(Code.INDEX_ELEMENTS_KEY => false)))))
+        matrix = SMatrix{3, 3}(ones(3, 3))
+        @test Base.invokelatest(fast, matrix, ones(3), yv) === Base.invokelatest(eager, matrix, ones(3), yv) === 54.0
+    end
 end
 
 # Specialize on generated functions and discard their results inside the measured

@@ -302,6 +302,14 @@ function evaluate(expr; filterer = default_substitute_filter)
 end
 
 """
+    $(TYPEDSIGNATURES)
+
+Cache used by [`query`](@ref). Reusing one cache across multiple `query` call may skip
+subtrees. `empty!` the cache between unrelated expressions.
+"""
+const QueryCacheT{T} = Base.IdSet{BasicSymbolic{T}}
+
+"""
     $TYPEDSIGNATURES
 
 Recursively search an expression tree to determine if any subexpression satisfies a given
@@ -310,38 +318,38 @@ returns `true` for any node in the tree.
 
 # Arguments
 - `predicate::F`: A function that takes an expression and returns a `Bool`.
-- `expr::BasicSymbolic`: The expression to search.
+- `expr::BasicSymbolic{T}`: The expression to search.
 
 # Keyword Arguments
 - `recurse::G=iscall`: A function determining whether to recurse into a subexpression.
 - `default::Bool=false`: The default value to return if the expression is not a call or
   recursion is prevented.
+- `cache::QueryCacheT{T} = QueryCacheT{T}()`.
 
 # Returns
 - `Bool`: `true` if any subexpression satisfies the predicate, `false` otherwise.
 """
-function query(predicate::F, expr::BasicSymbolic{T}; recurse::G = iscall, default::Bool = false) where {F, G, T}
-    return _query(predicate, expr, recurse, default, nothing)
+function query(
+        predicate::F, expr::BasicSymbolic{T}; recurse::G = iscall, default::Bool = false,
+        cache::QueryCacheT{T} = QueryCacheT{T}()
+    ) where {F, G, T}
+    return _query(predicate, expr, recurse, default, cache)
 end
 query(predicate::F, expr; kw...) where {F} = predicate(expr)
 
-function _query(predicate::F, expr::BasicSymbolic{T}, recurse::G, default::Bool,
-        _seen::Union{Base.IdSet{BasicSymbolic{T}}, Nothing}) where {F, G, T}
+function _query(
+        predicate::F, expr::BasicSymbolic{T}, recurse::G, default::Bool,
+        seen::QueryCacheT{T}
+    ) where {F, G, T}
     predicate(expr) && return true
     iscall(expr) || return default
     recurse(expr) || return default
 
     # A node in `seen` was already explored
     # without ending the query, so revisiting cannot change the result.
-    if _seen === nothing
-        seen = Base.IdSet{BasicSymbolic{T}}()
-    else
-        seen = _seen
-        expr in seen && return false
-    end
-    push!(seen, expr)
+    expr in seen && return false
 
-    return @match expr begin
+    result = @match expr begin
         BSImpl.Term(; f, args) => begin
             for arg in args
                 _query(predicate, arg, recurse, default, seen) && return true
@@ -365,6 +373,8 @@ function _query(predicate::F, expr::BasicSymbolic{T}, recurse::G, default::Bool,
             false
         end
     end
+    result || push!(seen, expr)
+    return result
 end
 _query(predicate::F, expr, recurse, default::Bool, _seen) where {F} = predicate(expr)
 

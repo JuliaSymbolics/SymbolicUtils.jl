@@ -255,10 +255,10 @@ multivariate polynomials implementation.
 function expand(expr::BasicSymbolic{T}, recurse = true)::BasicSymbolic{T} where {T}
     iscall(expr) || return expr
     return _retry_widened() do widen
-        poly_to_bs = Dict{PolyVarT, BasicSymbolic{T}}()
-        bs_to_poly = Dict{BasicSymbolic{T}, PolyVarT}()
-        partial_poly = _to_poly!(poly_to_bs, bs_to_poly, expr, recurse, widen)
-        from_poly(poly_to_bs, widen ? _narrow_coeffs(partial_poly, _has_bigfloat(expr)) : partial_poly)
+        tab = PackedPolyTable{T}()
+        partial_poly = _to_ppoly!(tab, expr, recurse, widen)
+        widen && _narrow_ppoly!(partial_poly, _has_bigfloat(expr))
+        _from_ppoly(tab, partial_poly)
     end
 end
 expand(x, _...) = x

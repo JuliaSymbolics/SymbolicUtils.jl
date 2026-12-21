@@ -184,14 +184,14 @@ function pmul(::Type{T}, a::PackedPoly, b::PackedPoly) where {T}
     tmpv = Int32[]
     tmpe = Int64[]
     for i in 1:na
-        alo, ahi = a.mstart[i], a.mend[i]
+        a_lo, a_hi = a.mstart[i], a.mend[i]
         ca = a.coeffs[i]
         for j in 1:nb
-            blo, bhi = b.mstart[j], b.mend[j]
+            b_lo, b_hi = b.mstart[j], b.mend[j]
             empty!(tmpv); empty!(tmpe)
             # merge-join the two sorted pair lists
-            pa = alo; pb = blo
-            while pa <= ahi && pb <= bhi
+            pa = a_lo; pb = b_lo
+            while pa <= a_hi && pb <= b_hi
                 va = a.mvars[pa]; vb = b.mvars[pb]
                 if va < vb
                     push!(tmpv, va); push!(tmpe, a.mexps[pa]); pa += 1
@@ -201,10 +201,10 @@ function pmul(::Type{T}, a::PackedPoly, b::PackedPoly) where {T}
                     push!(tmpv, va); push!(tmpe, a.mexps[pa] + b.mexps[pb]); pa += 1; pb += 1
                 end
             end
-            while pa <= ahi
+            while pa <= a_hi
                 push!(tmpv, a.mvars[pa]); push!(tmpe, a.mexps[pa]); pa += 1
             end
-            while pb <= bhi
+            while pb <= b_hi
                 push!(tmpv, b.mvars[pb]); push!(tmpe, b.mexps[pb]); pb += 1
             end
             key = _mono_hash(tmpv, tmpe, 1, length(tmpv))

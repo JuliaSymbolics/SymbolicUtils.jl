@@ -153,7 +153,6 @@ uses `Number` so integer, rational, and floating-point coefficients can share th
 same conversion routines.
 """
 const PolyCoeffT = Number
-const _PolynomialT{T} = DP.Polynomial{PolyVarOrder, MonomialOrder, T}
 # we can't actually print a zero polynomial of this type, since it attempts to call
 # `zero(Any)` but that doesn't matter because we shouldn't ever store a zero polynomial
 """
@@ -163,7 +162,7 @@ The concrete sparse polynomial type returned by [`to_poly!`](@ref). Its variable
 use [`PolyVarOrder`](@ref), its monomials use [`MonomialOrder`](@ref), and its
 coefficients are [`PolyCoeffT`](@ref).
 """
-const PolynomialT = _PolynomialT{PolyCoeffT}
+const PolynomialT = MP.polynomial_type(PolyVarT, PolyCoeffT)
 """
     $TYPEDEF
 
@@ -175,8 +174,8 @@ const TypeT = DataType
 
 The concrete monomial type used inside [`PolynomialT`](@ref) values.
 """
-const MonomialT = DP.Monomial{PolyVarOrder, MonomialOrder}
-const MonomialVecT = DP.MonomialVector{PolyVarOrder, MonomialOrder}
+const MonomialT = MP.monomial_type(PolyVarT)
+const MonomialVecT = typeof(MP.monomials(zero(PolynomialT)))
 
 """
     $TYPEDSIGNATURES
@@ -187,8 +186,7 @@ Create a zero polynomial with empty monomial vector.
 - A `PolynomialT` representing the zero polynomial
 """
 function zeropoly()
-    mv = DP.MonomialVector{PolyVarOrder, MonomialOrder}()
-    PolynomialT(PolyCoeffT[], mv)
+    zero(PolynomialT)
 end
 
 """
@@ -200,9 +198,7 @@ Create a polynomial representing the constant 1.
 - A `PolynomialT` representing the constant polynomial 1 with an empty monomial vector
 """
 function onepoly()
-    V = DP.Commutative{DP.CreationOrder}
-    mv = DP.MonomialVector{V, MonomialOrder}(DP.Variable{V, MonomialOrder}[], [Int[]])
-    PolynomialT(PolyCoeffT[1], mv)
+    MP.polynomial(PolyCoeffT[1], [MP.constant_monomial(MonomialT)])
 end
 
 """
@@ -248,7 +244,7 @@ Core ADT for symbolic expressions.
     end
     struct AddMul
         const coeff::Any
-        const dict::Dict{BasicSymbolicImpl.Type{T}, Number}
+        const dict::VecDict{BasicSymbolicImpl.Type{T}, Number}
         const variant::AddMulVariant.T
         const metadata::MetadataT
         const shape::ShapeT
@@ -341,70 +337,12 @@ const ROArgsT{T} = ReadOnlyVector{BasicSymbolic{T}, ArgsT{T}}
 The type of the dictionary stored in [`BSImpl.AddMul`](@ref). Passing this to the
 [`SymbolicUtils.Add`](@ref) or [`SymbolicUtils.Mul`](@ref) constructors will avoid
 allocating a new dictionary.
-"""
-const ACDict{T} = Dict{BasicSymbolic{T}, Number}
 
-# Add `val` to the value stored at `key` in `h`, inserting `val` if `key` is absent.
-function _accumulate!(h::AbstractDict, key, val)
-    h[key] = get(h, key, 0) + val
-    return h
-end
-# Specialized to only do one lookup.
-function _accumulate!(h::OrderedDict{K, V}, key::K, val) where {K, V}
-    index = OrderedCollections.ht_keyindex2(h, key)
-    if index > 0
-        @inbounds h.vals[index] = h.vals[index] + val
-    else
-        v = val isa V ? val : convert(V, val)::V
-        OrderedCollections._setindex!(h, v, key, -index)
-    end
-    return h
-end
-function _accumulate!(h::Dict{K, V}, key::K, val) where {K, V}
-    index, sh = Base.ht_keyindex2_shorthash!(h, key)
-    if index > 0
-        @inbounds h.vals[index] = h.vals[index] + val
-    else
-        v = val isa V ? val : convert(V, val)::V
-        @inbounds Base._setindex!(h, v, key, -index, sh)
-    end
-    return h
-end
-# Copy `src` into `dst` without rehashing: the slot/key/val arrays are memcpy'd
-# and the metadata fields replicated. Reuses `dst`'s arrays when the capacity
-# already matches (the common case for the task-local accumulation buffers).
-function _dict_copy_into!(dst::Dict{K, V}, src::Dict{K, V}) where {K, V}
-    if length(dst.keys) == length(src.keys)
-        copyto!(dst.slots, src.slots)
-        copyto!(dst.keys, src.keys)
-        copyto!(dst.vals, src.vals)
-    else
-        dst.slots = copy(src.slots)
-        dst.keys = copy(src.keys)
-        dst.vals = copy(src.vals)
-    end
-    dst.ndel = src.ndel
-    dst.count = src.count
-    dst.age = src.age
-    dst.idxfloor = src.idxfloor
-    dst.maxprobe = src.maxprobe
-    return dst
-end
-# `zref` counts entries whose value became zero — either produced by a
-# cancelling `+` on a hit, or copied in verbatim from a non-canonical dict.
-function _accumulate!(h::Dict{K, V}, key::K, val, zref::Base.RefValue{Int}) where {K, V}
-    index, sh = Base.ht_keyindex2_shorthash!(h, key)
-    if index > 0
-        v2 = @inbounds h.vals[index] + val
-        @inbounds h.vals[index] = v2
-        iszero(v2) && (zref[] += 1)
-    else
-        v = val isa V ? val : convert(V, val)::V
-        iszero(v) && (zref[] += 1)
-        @inbounds Base._setindex!(h, v, key, -index, sh)
-    end
-    return h
-end
+This is a [`VecDict`](@ref): a flat sorted-vector associative structure with
+binary-search lookup. Per-key mutation is `O(n)` — build instances bulk-sorted
+or via the merge helpers in `src/vecdict.jl` rather than entry-by-entry insertion.
+"""
+const ACDict{T} = VecDict{BasicSymbolic{T}, Number}
 
 
 """

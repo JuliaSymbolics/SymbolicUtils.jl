@@ -1,5 +1,5 @@
 using SymbolicUtils
-using SymbolicUtils: BasicSymbolic, Term, Const, ArgsT, ShapeVecT, scalarize, symtype, isarrayop, shape
+using SymbolicUtils: BasicSymbolic, Term, Const, ArgsT, ShapeVecT, scalarize, symtype, isarrayop, shape, idxs_for_arrayop, ArrayOp
 using SymbolicUtils.Code
 using LinearAlgebra
 using Test
@@ -508,4 +508,18 @@ end
     @test x[2] isa BasicSymbolic{SafeReal}
     @test symtype(x[2]) === Number
     @test isequal(x[1:2][2], x[2])
+end
+
+@testset "ArrayOp with a literal output index can be rebuilt" begin
+    @syms A[1:3] B[1:3]
+    i = idxs_for_arrayop(SymReal)[1]
+
+    single = ArrayOp{SymReal}([1], A[2]^2, +, nothing, Dict())
+    @test isequal(scalarize(substitute(single, Dict(A => B))), [B[2]^2])
+
+    mixed = ArrayOp{SymReal}([i, 1], A[i]^2, +, nothing, Dict(i => 1:3))
+    @test isequal(scalarize(substitute(mixed, Dict(A => B))), reshape([B[k]^2 for k in 1:3], 3, 1))
+
+    constant = ArrayOp{SymReal}([1], Const{SymReal}(0.0), +, nothing, Dict())
+    @test unwrap_const.(scalarize(substitute(constant, Dict(A => B); fold = Val(true)))) == [0.0]
 end

@@ -86,8 +86,8 @@ _narrow_coeff(x::Complex{<:Union{Integer, Rational}}, ::Bool) = complex(_narrow(
 _narrow_coeff(x::BigFloat, keep_big::Bool) = keep_big ? x : Float64(x)
 _narrow_coeff(x::Complex{BigFloat}, keep_big::Bool) = keep_big ? x : ComplexF64(x)
 _narrow_coeff(x, ::Bool) = x
-function _narrow_coeffs(p::DP.Polynomial, keep_big::Bool)
-    return PolynomialT(PolyCoeffT[_narrow_coeff(c, keep_big) for c in MP.coefficients(p)], MP.monomials(p))
+function _narrow_coeffs(p::MP.AbstractPolynomial, keep_big::Bool)
+    return MP.polynomial(PolyCoeffT[_narrow_coeff(c, keep_big) for c in MP.coefficients(p)], MP.monomials(p))
 end
 _narrow_coeffs(p, ::Bool) = p
 
@@ -142,7 +142,7 @@ function _to_poly!(poly_to_bs::AbstractDict, bs_to_poly::AbstractDict, expr::Bas
                         else
                             tpoly = _to_poly!(poly_to_bs, bs_to_poly, k ^ v, recurse, widen)
                         end
-                        MA.operate!(*, poly, tpoly)
+                        MA.operate!(*, poly, tpoly isa PolynomialT ? tpoly : MP.polynomial(tpoly))
                     end
                     return poly
                 end
@@ -154,8 +154,7 @@ function _to_poly!(poly_to_bs::AbstractDict, bs_to_poly::AbstractDict, expr::Bas
                 poly = _to_poly!(poly_to_bs, bs_to_poly, base, true, widen)
                 if poly isa PolyVarT
                     _isone(exp) && return poly
-                    mv = DP.MonomialVector{PolyVarOrder, MonomialOrder}([poly], [Int[exp]])
-                    return PolynomialT(PolyCoeffT[1], mv)
+                    return MP.polynomial(PolyCoeffT[1], [MP.monomial([poly], [Int(exp)])])
                 end
                 _isone(exp) || (poly = poly ^ Int(exp))
                 new_expr = from_poly(poly_to_bs, poly)
@@ -172,7 +171,11 @@ function _to_poly!(poly_to_bs::AbstractDict, bs_to_poly::AbstractDict, expr::Bas
                     poly = _poly
                 end
                 for arg in restargs
-                    MA.operate!(f, poly, _to_poly!(poly_to_bs, bs_to_poly, arg, true, widen))
+                    argpoly = _to_poly!(poly_to_bs, bs_to_poly, arg, true, widen)
+                    if f === (*) && !(argpoly isa PolynomialT)
+                        argpoly = MP.polynomial(argpoly)
+                    end
+                    MA.operate!(f, poly, argpoly)
                 end
                 return poly
             else
@@ -189,19 +192,14 @@ function _to_poly!(poly_to_bs::AbstractDict, bs_to_poly::AbstractDict, expr::Bas
                 npoly = _to_poly!(poly_to_bs, bs_to_poly, num, recurse, widen)
                 den = _maybe_widen(unwrap_const(den), widen)
                 if npoly isa PolyVarT
-                    mv = DP.MonomialVector{PolyVarOrder, MonomialOrder}([npoly], [Int[1]])
                     coeff = den isa Union{Integer, Rational} ? (1 // den) : (1 / den)
-                    return PolynomialT(PolyCoeffT[coeff], mv)
+                    return MP.polynomial(PolyCoeffT[coeff], [MP.monomial(npoly)])
                 elseif den isa Union{Integer, Rational}
-                    coeffs = MP.coefficients(npoly)
-                    for (i, c) in enumerate(coeffs)
-                        coeffs[i] = c isa Union{Integer, Rational} ? (c // den) : (c / den)
-                    end
-                    return npoly
+                    coeffs = PolyCoeffT[c isa Union{Integer, Rational} ? (c // den) : (c / den) for c in MP.coefficients(npoly)]
+                    return MP.polynomial(coeffs, MP.monomials(npoly))
                 else
-                    coeffs = MP.coefficients(npoly)
-                    map!(Base.Fix2(/, den), coeffs, coeffs)
-                    return npoly
+                    coeffs = PolyCoeffT[c / den for c in MP.coefficients(npoly)]
+                    return MP.polynomial(coeffs, MP.monomials(npoly))
                 end
             end
             if recurse
@@ -285,6 +283,19 @@ function canonicalize_coeffs!(coeffs::Vector{PolyCoeffT})
 end
 canonicalize_coeffs!(x) = nothing
 
+function _canonicalize_poly(p::MP.AbstractPolynomial)
+    coeffs = MP.coefficients(p)
+    eltype(coeffs) === PolyCoeffT || return p
+    if coeffs isa Vector{PolyCoeffT}
+        canonicalize_coeffs!(coeffs)
+        return p
+    end
+    any(c -> safe_isinteger(c) && !(c isa Int64), coeffs) || return p
+    new_coeffs = PolyCoeffT[safe_isinteger(c) ? Int64(c) : c for c in coeffs]
+    return MP.polynomial(new_coeffs, MP.monomials(p))
+end
+_canonicalize_poly(x) = x
+
 function poly_to_gcd_form(p::PolynomialT)
     all_safe_int = true
     all_integer = true
@@ -331,7 +342,7 @@ function poly_to_gcd_form(p::PolynomialT)
             mapreduce(typeof, promote_type, cs)
         cs = Vector{T}(cs)
     end
-    return DP.Polynomial(cs, MP.monomials(p))
+    return MP.polynomial(cs, MP.monomials(p))
 end
 
 function safe_gcd(p1::Union{PolyVarT, PolynomialT}, p2::Union{PolyVarT, PolynomialT})
@@ -350,7 +361,7 @@ const _ExactCoeff = Union{Integer, Rational, Complex{<:Union{Integer, Rational}}
 
 function _big_exact_poly(p)
     p = MP.polynomial(p)
-    return DP.Polynomial(_widen_coeff.(MP.coefficients(p)), MP.monomials(p))
+    return MP.polynomial(_widen_coeff.(MP.coefficients(p)), MP.monomials(p))
 end
 
 """
@@ -366,9 +377,30 @@ function _is_multiple(p, g, q)
     return iszero(_big_exact_poly(p) - _big_exact_poly(q) * _big_exact_poly(g))
 end
 
+# MultivariatePolynomials 0.6's single-term `div_multiple(f, g)` rejects
+# zero-exponent variables in `g` that are absent from `variables(f)`.
+function _strip_zero_exp_vars(g)
+    g isa MP.AbstractPolynomial && MP.nterms(g) == 1 || return g
+    lt = MP.leading_term(g)
+    m = MP.monomial(lt)
+    exps = MP.exponents(m)
+    all(!iszero, exps) && return g
+    vars = MP.variables(m)
+    nz = findall(!iszero, exps)
+    m_clean = isempty(nz) ? MP.constant_monomial(MonomialT) : MP.monomial(vars[nz], exps[nz])
+    return MP.polynomial([MP.coefficient(lt)], [m_clean])
+end
+
 function _checked_cancel(p1, p2, g)
-    q1 = MP.div_multiple(p1, g)
-    q2 = MP.div_multiple(p2, g)
+    g = _strip_zero_exp_vars(g)
+    # MP.gcd can treat a tiny polynomial as zero and return a non-divisor.
+    if MP.nterms(g) == 1
+        m = MP.leading_monomial(g)
+        all(t -> MP.divides(m, t), MP.monomials(p1)) || return nothing
+        all(t -> MP.divides(m, t), MP.monomials(p2)) || return nothing
+    end
+    q1 = iszero(p1) ? zero(p1) : MP.div_multiple(p1, g)
+    q2 = iszero(p2) ? zero(p2) : MP.div_multiple(p2, g)
     return _is_multiple(p1, g, q1) && _is_multiple(p2, g, q2) ? (q1, q2) : nothing
 end
 
@@ -419,8 +451,8 @@ function _simplify_div(num::BasicSymbolic{T}, den::BasicSymbolic{T}, widen::Bool
     end
     qs === nothing && return num, den
     partial_poly1, partial_poly2 = qs
-    canonicalize_coeffs!(MP.coefficients(partial_poly1))
-    canonicalize_coeffs!(MP.coefficients(partial_poly2))
+    partial_poly1 = _canonicalize_poly(partial_poly1)
+    partial_poly2 = _canonicalize_poly(partial_poly2)
     if widen
         keep_big = _has_bigfloat(num) || _has_bigfloat(den)
         partial_poly1 = _narrow_coeffs(partial_poly1, keep_big)
@@ -559,27 +591,173 @@ function quick_mulpow(x::S, y::S)::Tuple{S, S} where {T <: SymVariant, S <: Basi
     return result
 end
 
+# Paired linear scan over two sorted VecDicts computing the cancellation of
+# common factors: keys present in only one side pass through; for shared keys the
+# exponent difference goes to the side with the larger exponent (dropped entirely
+# when equal). Returns `nothing` when no key is shared, else the two reduced
+# dicts.
+function _mul_cancel_scan(d1::ACDict{T}, d2::ACDict{T}) where {T}
+    K = BasicSymbolic{T}
+    na = length(d1)
+    nb = length(d2)
+    ah = d1.keyhashes
+    ak = d1.keys
+    av = d1.vals
+    bh = d2.keyhashes
+    bk = d2.keys
+    bv = d2.vals
+    h1 = Vector{UInt}(undef, na)
+    k1 = Vector{K}(undef, na)
+    v1 = Vector{Number}(undef, na)
+    h2 = Vector{UInt}(undef, nb)
+    k2 = Vector{K}(undef, nb)
+    v2 = Vector{Number}(undef, nb)
+    i = 1
+    j = 1
+    o1 = 0
+    o2 = 0
+    shared = false
+    @inbounds while i <= na && j <= nb
+        ha = ah[i]
+        hb = bh[j]
+        if ha < hb
+            o1 += 1
+            h1[o1] = ha
+            k1[o1] = ak[i]
+            v1[o1] = av[i]
+            i += 1
+        elseif hb < ha
+            o2 += 1
+            h2[o2] = hb
+            k2[o2] = bk[j]
+            v2[o2] = bv[j]
+            j += 1
+        else
+            # equal hashes: cancel pairwise across the two tie runs. Runs are
+            # practically always length 1; the general case matches each d1 key
+            # against the first unmatched equal d2 key in the run.
+            h = ha
+            iend = i + 1
+            while iend <= na && ah[iend] == h
+                iend += 1
+            end
+            jstart = j
+            jend = j + 1
+            while jend <= nb && bh[jend] == h
+                jend += 1
+            end
+            runlen1 = iend - i
+            runlen2 = jend - jstart
+            if runlen1 == 1 && runlen2 == 1
+                ka = ak[i]
+                kb = bk[jstart]
+                if ka === kb || _vecdict_isequal(ka, kb)
+                    shared = true
+                    va = av[i]
+                    vb = bv[jstart]
+                    if (va > vb)::Bool
+                        o1 += 1
+                        h1[o1] = h
+                        k1[o1] = ka
+                        v1[o1] = va - vb
+                    elseif (vb > va)::Bool
+                        o2 += 1
+                        h2[o2] = h
+                        k2[o2] = kb
+                        v2[o2] = vb - va
+                    end
+                else
+                    # distinct keys sharing a hash: neither cancels
+                    o1 += 1
+                    h1[o1] = h
+                    k1[o1] = ka
+                    v1[o1] = av[i]
+                    o2 += 1
+                    h2[o2] = h
+                    k2[o2] = kb
+                    v2[o2] = bv[jstart]
+                end
+                i += 1
+                j = jend
+                continue
+            end
+            # multi-element tie runs: multiset matching
+            bmatched = falses(runlen2)
+            while i < iend
+                ka = ak[i]
+                va = av[i]
+                matchj = 0
+                for jj in jstart:(jend - 1)
+                    bmatched[jj - jstart + 1] && continue
+                    kb = bk[jj]
+                    ka === kb || _vecdict_isequal(ka, kb) || continue
+                    matchj = jj
+                    break
+                end
+                if matchj != 0
+                    bmatched[matchj - jstart + 1] = true
+                    shared = true
+                    vb = bv[matchj]
+                    if (va > vb)::Bool
+                        o1 += 1
+                        h1[o1] = h
+                        k1[o1] = ka
+                        v1[o1] = va - vb
+                    elseif (vb > va)::Bool
+                        o2 += 1
+                        h2[o2] = h
+                        k2[o2] = ka
+                        v2[o2] = vb - va
+                    end
+                else
+                    o1 += 1
+                    h1[o1] = h
+                    k1[o1] = ka
+                    v1[o1] = va
+                end
+                i += 1
+            end
+            for jj in jstart:(jend - 1)
+                bmatched[jj - jstart + 1] && continue
+                o2 += 1
+                h2[o2] = h
+                k2[o2] = bk[jj]
+                v2[o2] = bv[jj]
+            end
+            j = jend
+        end
+    end
+    shared || return nothing
+    @inbounds while i <= na
+        o1 += 1
+        h1[o1] = ah[i]
+        k1[o1] = ak[i]
+        v1[o1] = av[i]
+        i += 1
+    end
+    @inbounds while j <= nb
+        o2 += 1
+        h2[o2] = bh[j]
+        k2[o2] = bk[j]
+        v2[o2] = bv[j]
+        j += 1
+    end
+    resize!(h1, o1)
+    resize!(k1, o1)
+    resize!(v1, o1)
+    resize!(h2, o2)
+    resize!(k2, o2)
+    resize!(v2, o2)
+    return (VecDict{K, Number}(h1, k1, v1), VecDict{K, Number}(h2, k2, v2))
+end
+
 # Double mul case
 function quick_mulmul(x::S, y::S)::Tuple{S, S} where {T <: SymVariant, S <: BasicSymbolic{T}}
     @match (x, y) begin
         (BSImpl.AddMul(; coeff = c1, dict = d1, type = t1, shape = s1, variant = vr1), BSImpl.AddMul(; coeff = c2, dict = d2, type = t2, shape = s2, variant = vr2)) => begin
-            newd1 = d1
-            newd2 = d2
-            for (k1, v1) in d1
-                haskey(d2, k1) || continue
-                v2 = d2[k1]
-                if newd1 === d1
-                    newd1 = copy(d1)
-                    newd2 = copy(d2)
-                end
-                delete!((v1 >= v2) ? newd2 : newd1, k1)
-                setindex!((v1 >= v2) ? newd1 : newd2, abs(v1 - v2), k1)
-            end
-            if newd1 === d1
-                return x, y
-            end
-            filter!(!iszero ∘ last, newd1)
-            filter!(!iszero ∘ last, newd2)
+            cancelled = _mul_cancel_scan(d1, d2)
+            cancelled === nothing && return x, y
+            newd1, newd2 = cancelled
             xx = Mul{T}(c1, newd1; type = t1, shape = s1)
             yy = Mul{T}(c2, newd2; type = t2, shape = s2)
 

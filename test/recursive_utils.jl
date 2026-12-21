@@ -229,6 +229,17 @@ end
     @test isequal(truth, scal)
 end
 
+@testset "Scalarization of matmul matches `*` on the scalarized arrays" begin
+    @syms A[1:3, 1:3] B[1:3, 1:2] v[1:3]
+    K = [1.0 0.0 2.0; 0.0 0.0 0.0; 3.0 0.0 4.0]
+    w = [1.0, 0.0, 2.0]
+    @test isequal(scalarize(A * v), collect(A) * collect(v))
+    @test isequal(scalarize(A * B), collect(A) * collect(B))
+    @test isequal(scalarize(Const{SymReal}(K) * v), K * collect(v))
+    @test isequal(scalarize(A * Const{SymReal}(w)), collect(A) * w)
+    @test isequal(scalarize(Const{SymReal}(sparse(K)) * v), sparse(K) * collect(v))
+end
+
 @testset "Scalarization of array addition" begin
     @syms x[1:3] y[1:3] z[1:3]
     expr = x + y + z

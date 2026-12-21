@@ -248,6 +248,10 @@ let
     # repeated rotation + translation of a position vector with fresh symbolic
     # angles/translations each step; component ends a ~2^k-term expanded sum
     arith["affine_chain_k10"] = @benchmarkable bench_affine_chain(10)
+
+    # scalarize caches its result, so each sample starts from an empty cache
+    @syms _mv_L[1:512, 1:512]::Real _mv_u[1:512]::Real
+    arith["scalarize_matvec_n512"] = @benchmarkable SymbolicUtils.scalarize($(_mv_L * _mv_u)) setup=(SymbolicUtils.clear_cache!(SymbolicUtils.scalarize_cached)) evals=1
 end
 
 @static if length(methods(SymbolicUtils.clear_cache!)) < 4

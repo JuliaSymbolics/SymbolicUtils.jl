@@ -138,6 +138,7 @@ export istree, operation, arguments, sorted_arguments, iscall, unwrap_const
 # Sym, Term,
 # Add, Mul and Pow
 PrecompileTools.@recompile_invalidations begin
+    include("vecdict.jl")
     include("types.jl")
     include("terminterface.jl")
     include("hashconsing.jl")
@@ -274,7 +275,6 @@ PrecompileTools.@setup_workload begin
         Const{SymReal}(x; unsafe=true)
         show(devnull, x ^ 2 + y * x + y / 3x)
         expand((x + y) ^ 2)
-        simplify(x ^ (1//2) + (sin(x) ^ 2 + cos(x) ^ 2) + 2(x + y) - x - y)
         ex = x + 2y + sin(x)
         rules1 = Dict(x => y)
         rules2 = Dict(x => 1)

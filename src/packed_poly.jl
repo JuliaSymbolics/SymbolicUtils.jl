@@ -39,6 +39,11 @@ nonzero exponents are stored. `coeffs[i]` is term `i`'s coefficient and
 Invariant: every term has a distinct monomial (no duplicate pair lists),
 maintained by the hash index in `pmul`/`_padd_into!`.
 
+`padd`/`pmul`/`ppow`/`pscale` build fresh polynomials but may return an input
+unchanged (`p^1`, `p*1`), so treat returned values as borrowed: only
+`_pdrop_zeros!`/`_narrow_ppoly!` mutate a `PackedPoly`, and only on freshly
+built results before `_from_ppoly` reads them.
+
 A `keys` collision between two different pair lists appends the second as a
 separate term and can leave duplicate monomials; `_from_ppoly` runs every term
 through `add_worker`, which merges duplicates into the canonical ADD dict, so

@@ -247,10 +247,10 @@ end
 Expand expressions by distributing multiplication over addition, e.g.,
 `a*(b+c)` becomes `ab+ac`.
 
-Distribution is computed in [`PackedPoly`](@ref), a sparse multivariate
-polynomial whose variables stand in for symbols and non-algebraic
-subexpressions; the expanded polynomial is then converted back to a
-`BasicSymbolic` through `mul_worker`/`add_worker`.
+Distribution is computed over a sparse multivariate polynomial whose
+variables stand in for symbols and non-algebraic subexpressions; the
+expanded polynomial is then converted back to a `BasicSymbolic` through
+`mul_worker`/`add_worker`.
 """
 function expand(expr::BasicSymbolic{T}, recurse = true)::BasicSymbolic{T} where {T}
     iscall(expr) || return expr

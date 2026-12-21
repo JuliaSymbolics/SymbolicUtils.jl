@@ -298,8 +298,6 @@ Base.@nospecializeinfer function _coeff_add(
     return a + b
 end
 
-Base.@nospecializeinfer _coeff_neg(@nospecialize(a::Number)) = -a
-
 # --- BasicSymbolic <-> PackedPoly conversion -------------------------------
 # `_to_ppoly!` must classify subexpressions as polynomial structure or opaque
 # atoms exactly as `_to_poly!` does; the two must change together.

@@ -65,7 +65,7 @@ const _FNV_OFFSET_BASIS = UInt64(1469598103934665603)
 const _FNV_PRIME = UInt64(1099511628211)
 @inline function _mono_hash(mvars::Vector{Int32}, mexps::Vector{Int64}, lo::Integer, hi::Integer)::UInt64
     h = _FNV_OFFSET_BASIS
-    @inbounds for j in lo:hi
+    for j in lo:hi
         h = (h ⊻ UInt64(mvars[j])) * _FNV_PRIME
         h = (h ⊻ UInt64(mexps[j])) * _FNV_PRIME
     end
@@ -77,7 +77,7 @@ end
         v2::Vector{Int32}, e2::Vector{Int64}, lo2::Integer, hi2::Integer
     )::Bool
     hi - lo == hi2 - lo2 || return false
-    @inbounds for k in 0:(hi - lo)
+    for k in 0:(hi - lo)
         (mvars[lo + k] == v2[lo2 + k] && mexps[lo + k] == e2[lo2 + k]) || return false
     end
     return true

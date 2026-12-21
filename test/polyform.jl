@@ -47,7 +47,8 @@ end
     @test unwrap_const(expand((a + b - a - b)^5)) == 0
     @test isequal(expand(2(a + b)^2), 2(a^2) + 4a * b + 2(b^2))
     @test isequal(expand((a + 1) * (b + 1) * (c + 1) * (d + 1)),
-                  (a + 1) * (b + 1) * (c + 1) * (d + 1) |> expand |> expand)
+                  1 + a + b + c + d + a*b + a*c + a*d + b*c + b*d + c*d +
+                  a*b*c + a*b*d + a*c*d + b*c*d + a*b*c*d)
 end
 
 @testset "simplify_fractions with quick-cancel" begin

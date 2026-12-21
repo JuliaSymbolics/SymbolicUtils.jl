@@ -42,7 +42,10 @@ maintained by the hash index in `pmul`/`_padd_into!`.
 A `keys` collision between two different pair lists appends the second as a
 separate term and can leave duplicate monomials; `_from_ppoly` runs every term
 through `add_worker`, which merges duplicates into the canonical ADD dict, so
-collisions cost work but not correctness.
+collisions cost work but not correctness. The only hazard is that a duplicate
+surviving into a subsequent `ppow`/`pmul` inflates the term count until the
+next `_pdrop_zeros!`/conversion pass — bounded by collision probability, not
+by expression size.
 """
 mutable struct PackedPoly{T}
     mvars::Vector{Int32}    # arena: var id per nonzero exponent

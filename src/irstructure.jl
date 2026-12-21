@@ -869,6 +869,9 @@ function substitute_ir!(sub::IRSubstituter{Fold, T}, idx::Int32) where {Fold, T}
     # be skipped since the children are all filtered out. As a result, this method is
     # very useful for sparse substitutions.
     children = Graphs.outneighbors(ir.dependency_graph, idx)
+    # As in the loop above, `idx` folds if it calls a function on constants, even
+    # when nothing below it changed
+    can_fold |= Fold && !(operation(idxsym) isa BasicSymbolic{T}) && all(isconst ∘ Base.Fix1(getindex, ir), children)
     if !any(Base.Fix1(getindex, modified), children) && !(Fold && can_fold)
         return sub.cache[idx] = idx
     end

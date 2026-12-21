@@ -41,6 +41,12 @@ if GROUP == "Core"
             @safetestset "Inference" begin include("inference.jl") end
             @safetestset "Code" begin include("code.jl") end
             @safetestset "New codegen" begin include("new_code.jl") end
+            @safetestset "Scalar write tables" begin
+                include("scalar_write_tables.jl")
+            end
+            @safetestset "SetArray constant runs" begin
+                include("setarray_constant_runs.jl")
+            end
             @safetestset "Fused broadcast codegen" begin include("fused_broadcast.jl") end
             @safetestset "Symbolic codegen primitives" begin include("symbolic_codegen_primitives.jl") end
             @safetestset "CSE" begin include("cse.jl") end
@@ -50,6 +56,7 @@ if GROUP == "Core"
             @safetestset "Fuzz" begin include("fuzz.jl") end
             @safetestset "Adjoints" begin include("adjoints.jl") end
             @safetestset "Hash Consing" begin include("hash_consing.jl") end
+            @safetestset "VecDict" begin include("vecdict.jl") end
             @safetestset "Cache macro" begin include("cache_macro.jl") end
             @safetestset "Recursive utilities" begin include("recursive_utils.jl") end
             @safetestset "Misc" begin include("misc.jl") end

@@ -259,6 +259,8 @@ substitute any subexpression that matches a key in `dict` with
 the corresponding value. If `fold=Val(false)`,
 expressions which can be evaluated won't be evaluated.
 
+Folding functions and filters must be stateless.
+
 ```julia-repl
 julia> substitute(1+sqrt(y), Dict(y => 2), fold=Val(true))
 2.414213562373095
@@ -272,6 +274,10 @@ function substitute(expr, dict; fold::Val{Fold}=Val{false}(), filterer=default_s
     d = dict isa AbstractDict ? dict : OrderedDict(dict)
     isempty(d) && !Fold && return expr
     VT = infer_vartype(d)
+    # If the rules don't determine the vartype, take it from the expression.
+    if VT === Nothing && expr isa BasicSymbolic
+        VT = vartype(expr)
+    end
     if VT === Nothing
         sub = DefaultSubstituter{Fold, typeof(d), typeof(filterer), Nothing}(d, filterer, nothing)
     else
@@ -296,6 +302,14 @@ function evaluate(expr; filterer = default_substitute_filter)
 end
 
 """
+    $(TYPEDSIGNATURES)
+
+Cache used by [`query`](@ref). Reusing one cache across multiple `query` call may skip
+subtrees. `empty!` the cache between unrelated expressions.
+"""
+const QueryCacheT{T} = Base.IdDict{BasicSymbolic{T}, Bool}
+
+"""
     $TYPEDSIGNATURES
 
 Recursively search an expression tree to determine if any subexpression satisfies a given
@@ -304,61 +318,64 @@ returns `true` for any node in the tree.
 
 # Arguments
 - `predicate::F`: A function that takes an expression and returns a `Bool`.
-- `expr::BasicSymbolic`: The expression to search.
+- `expr::BasicSymbolic{T}`: The expression to search.
 
 # Keyword Arguments
 - `recurse::G=iscall`: A function determining whether to recurse into a subexpression.
 - `default::Bool=false`: The default value to return if the expression is not a call or
   recursion is prevented.
+- `cache::QueryCacheT{T} = QueryCacheT{T}()`.
 
 # Returns
 - `Bool`: `true` if any subexpression satisfies the predicate, `false` otherwise.
 """
-function query(predicate::F, expr::BasicSymbolic{T}; recurse::G = iscall, default::Bool = false) where {F, G, T}
-    return _query(predicate, expr, recurse, default, nothing)
+function query(
+        predicate::F, expr::BasicSymbolic{T}; recurse::G = iscall, default::Bool = false,
+        cache::QueryCacheT{T} = QueryCacheT{T}()
+    ) where {F, G, T}
+    return _query(predicate, expr, recurse, default, cache)
 end
 query(predicate::F, expr; kw...) where {F} = predicate(expr)
 
-function _query(predicate::F, expr::BasicSymbolic{T}, recurse::G, default::Bool,
-        _seen::Union{Base.IdSet{BasicSymbolic{T}}, Nothing}) where {F, G, T}
+function _query(
+        predicate::F, expr::BasicSymbolic{T}, recurse::G, default::Bool,
+        seen::QueryCacheT{T}
+    ) where {F, G, T}
     predicate(expr) && return true
     iscall(expr) || return default
     recurse(expr) || return default
 
-    # A node in `seen` was already explored
-    # without ending the query, so revisiting cannot change the result.
-    if _seen === nothing
-        seen = Base.IdSet{BasicSymbolic{T}}()
-    else
-        seen = _seen
-        expr in seen && return false
-    end
-    push!(seen, expr)
+    cached = get(seen, expr, nothing)
+    cached isa Bool && return cached
 
-    return @match expr begin
+    result = false
+    @match expr begin
         BSImpl.Term(; f, args) => begin
             for arg in args
-                _query(predicate, arg, recurse, default, seen) && return true
+                result = _query(predicate, arg, recurse, default, seen)
+                result && break
             end
-            false
         end
         BSImpl.AddMul(; dict) => begin
             for arg in keys(dict)
-                _query(predicate, arg, recurse, default, seen) && return true
+                result = _query(predicate, arg, recurse, default, seen)
+                result && break
             end
-            false
         end
-        BSImpl.Div(; num, den) => _query(predicate, num, recurse, default, seen) || _query(predicate, den, recurse, default, seen)
+        BSImpl.Div(; num, den) => begin
+            result = _query(predicate, num, recurse, default, seen) || _query(predicate, den, recurse, default, seen)
+        end
         BSImpl.ArrayOp(; expr = inner_expr, term) => begin
-            _query(predicate, @something(term, inner_expr), recurse, default, seen)
+            result = _query(predicate, @something(term, inner_expr), recurse, default, seen)
         end
         BSImpl.ArrayMaker(; values) => begin
             for arg in values
-                _query(predicate, arg, recurse, default, seen) && return true
+                result = _query(predicate, arg, recurse, default, seen)
+                result && break
             end
-            false
         end
     end
+    return seen[expr] = result
 end
 _query(predicate::F, expr, recurse, default::Bool, _seen) where {F} = predicate(expr)
 
@@ -624,10 +641,25 @@ function _scalarize_mul(f, x::BasicSymbolic{T}, ::Val{toplevel}) where {T, tople
     args = arguments(x)
     scal_args = map(Base.Fix2(scalarize, Val{toplevel}()), args)
     is_array_shape(shape(x)) || return mul_worker(T, scal_args)
-    is_array_shape(shape(args[1])) && return mapreduce(unwrap_const, *, scal_args)
+    matmul = (a, b) -> _scalarized_matmul(T, a, b)
+    is_array_shape(shape(args[1])) && return mapreduce(unwrap_const, matmul, scal_args)
     coeff = scal_args[1]
-    res = mapreduce(unwrap_const, *, @view(scal_args[2:end]))
+    res = mapreduce(unwrap_const, matmul, @view(scal_args[2:end]))
     return map(Base.Fix2(*, coeff), res)
+end
+
+# `*` adds the terms of each entry one at a time, which is quadratic in the inner dimension.
+function _scalarized_matmul(::Type{T}, a, b) where {T}
+    a isa Matrix && b isa VecOrMat && !isempty(a) && !isempty(b) && size(a, 2) == size(b, 1) || return a * b
+    res = Matrix{BasicSymbolic{T}}(undef, size(a, 1), size(b, 2))
+    terms = Vector{BasicSymbolic{T}}(undef, size(a, 2))
+    for j in axes(b, 2), i in axes(a, 1)
+        for k in axes(a, 2)
+            terms[k] = a[i, k] * b[k, j]
+        end
+        res[i, j] = add_worker(T, terms)
+    end
+    return b isa Vector ? vec(res) : res
 end
 
 scalarization_function(::typeof(broadcast)) = _scalarize_broadcast
@@ -666,6 +698,10 @@ scalarization_function(::typeof(/)) = _scalarize_rdiv
 function _scalarize_rdiv(f, x::BasicSymbolic{T}, ::Val{toplevel}) where {T, toplevel}
     @nospecialize f
     args = arguments(x)
+    shden = shape(args[2])
+    if shden isa ShapeVecT && length(shden) == 2
+        return BasicSymbolic{T}[x[i] for i in eachindex(x)]
+    end
     num = scalarize(args[1], Val{toplevel}())
     den = scalarize(args[2], Val{toplevel}())
     shnum = shape(num)
@@ -926,7 +962,13 @@ function _getindex_scal(::typeof(getindex), x::BasicSymbolic{T}, ::Val{toplevel}
         nothing
     end
     if idx !== nothing
-        return getindex(scalarize(args[1]), idx)
+        scal = scalarize(args[1])
+        sharr = shape(args[1])
+        if scal isa AbstractArray && sharr isa ShapeVecT
+            # `scal` is one-based even when `args[1]` has offset axes
+            return scal[as_linear_idx(sharr, idx)]
+        end
+        return getindex(scal, idx)
     end
 
     idxs = Iterators.map((-), Iterators.map(unwrap_const, Iterators.drop(args, 1)), Iterators.map(Base.Fix2((-), 1) ∘ first, shape(args[1])))

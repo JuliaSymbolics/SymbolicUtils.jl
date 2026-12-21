@@ -147,6 +147,14 @@ end
     @test_nowarn @inferred fraction_isone(o)
 end
 
+@testset "`getindex`" begin
+    @syms x[1:3] y[1:3]
+    @test_nowarn @inferred x[1]
+    arrop = x .+ y
+    @test SymbolicUtils.isarrayop(arrop)
+    @test_nowarn @inferred arrop[1]
+end
+
 @testset "`simplify`" begin
     function random_term(len; atoms, funs, fallback_atom=1)
         xs = rand(atoms, len)

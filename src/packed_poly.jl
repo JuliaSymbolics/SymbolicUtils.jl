@@ -4,7 +4,7 @@
 # plus a `Vector{PolyVar}` and a boxed `Number` coefficient inside `Pair`/`Term`
 # /`StarAlgebra` wrappers — an n-term product allocates once per operand term.
 # This file implements the same algebra over flat arenas: monomials are sorted
-# `(varid, exp)` pairs laid out in two parallel `Int32` vectors, coefficients
+# `(varid, exp)` pairs laid out in flat `Int32`/`Int64` arenas, coefficients
 # live in one `Vector{Number}`, and monomial identity is a `UInt64` hash of the
 # pair list. Variables are integer indices into a per-expression table.
 
@@ -46,32 +46,32 @@ collisions cost work but not correctness.
 """
 mutable struct PackedPoly{T}
     mvars::Vector{Int32}    # arena: var id per nonzero exponent
-    mexps::Vector{Int32}    # arena: exponent per nonzero entry
+    mexps::Vector{Int64}    # arena: exponent per nonzero entry
     mstart::Vector{Int32}   # term i pairs live at mstart[i]..mend[i]
     mend::Vector{Int32}
     coeffs::Vector{Number}
     keys::Vector{UInt64}    # monomial hash per term
 end
 
-PackedPoly{T}() where {T} = PackedPoly{T}(Int32[], Int32[], Int32[], Int32[], Number[], UInt64[])
+PackedPoly{T}() where {T} = PackedPoly{T}(Int32[], Int64[], Int32[], Int32[], Number[], UInt64[])
 pzero(::Type{T}) where {T} = PackedPoly{T}()
 @inline nterms(p::PackedPoly) = length(p.coeffs)
 
 # FNV-1a over the (varid,exp) pair list of a term.
 const _FNV_OFFSET_BASIS = UInt64(1469598103934665603)
 const _FNV_PRIME = UInt64(1099511628211)
-@inline function _mono_hash(mvars::Vector{Int32}, mexps::Vector{Int32}, lo::Integer, hi::Integer)::UInt64
+@inline function _mono_hash(mvars::Vector{Int32}, mexps::Vector{Int64}, lo::Integer, hi::Integer)::UInt64
     h = _FNV_OFFSET_BASIS
     @inbounds for j in lo:hi
-        h = (h ⊻ UInt64(UInt32(mvars[j]))) * _FNV_PRIME
-        h = (h ⊻ UInt64(UInt32(mexps[j]))) * _FNV_PRIME
+        h = (h ⊻ UInt64(mvars[j])) * _FNV_PRIME
+        h = (h ⊻ UInt64(mexps[j])) * _FNV_PRIME
     end
     return h
 end
 
 @inline function _pairs_equal(
-        mvars::Vector{Int32}, mexps::Vector{Int32}, lo::Integer, hi::Integer,
-        v2::Vector{Int32}, e2::Vector{Int32}, lo2::Integer, hi2::Integer
+        mvars::Vector{Int32}, mexps::Vector{Int64}, lo::Integer, hi::Integer,
+        v2::Vector{Int32}, e2::Vector{Int64}, lo2::Integer, hi2::Integer
     )::Bool
     hi - lo == hi2 - lo2 || return false
     @inbounds for k in 0:(hi - lo)
@@ -81,11 +81,11 @@ end
 end
 
 # constant polynomial: the empty pair list is the degree-0 monomial.
-const _EMPTY_MONO_HASH = _mono_hash(Int32[], Int32[], 1, 0)
+const _EMPTY_MONO_HASH = _mono_hash(Int32[], Int64[], 1, 0)
 function pconst(::Type{T}, c) where {T}
     _iszero(c) && return pzero(T)
     return PackedPoly{T}(
-        Int32[], Int32[], Int32[1], Int32[0], Number[c],
+        Int32[], Int64[], Int32[1], Int32[0], Number[c],
         UInt64[_EMPTY_MONO_HASH]
     )
 end
@@ -94,13 +94,13 @@ end
 function pvar(::Type{T}, vid::Integer, e::Integer = 1) where {T}
     iszero(e) && return pconst(T, 1)
     return PackedPoly{T}(
-        Int32[vid], Int32[e], Int32[1], Int32[1], Number[1],
-        UInt64[_mono_hash(Int32[vid], Int32[e], 1, 1)]
+        Int32[vid], Int64[e], Int32[1], Int32[1], Number[1],
+        UInt64[_mono_hash(Int32[vid], Int64[e], 1, 1)]
     )
 end
 
 # Append a term given its pair list slice; caller guarantees the monomial is new.
-function _ppush_term!(p::PackedPoly, v::Vector{Int32}, e::Vector{Int32}, lo::Integer, hi::Integer, coeff, key::UInt64)
+function _ppush_term!(p::PackedPoly, v::Vector{Int32}, e::Vector{Int64}, lo::Integer, hi::Integer, coeff, key::UInt64)
     start = length(p.mvars) + 1
     append!(p.mvars, view(v, lo:hi))
     append!(p.mexps, view(e, lo:hi))
@@ -174,7 +174,7 @@ function pmul(::Type{T}, a::PackedPoly, b::PackedPoly) where {T}
     index = Dict{UInt64, Int}()
     sizehint!(index, cap)
     tmpv = Int32[]
-    tmpe = Int32[]
+    tmpe = Int64[]
     for i in 1:na
         alo, ahi = a.mstart[i], a.mend[i]
         ca = a.coeffs[i]

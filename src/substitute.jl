@@ -307,7 +307,7 @@ end
 Cache used by [`query`](@ref). Reusing one cache across multiple `query` call may skip
 subtrees. `empty!` the cache between unrelated expressions.
 """
-const QueryCacheT{T} = Base.IdSet{BasicSymbolic{T}}
+const QueryCacheT{T} = Base.IdDict{BasicSymbolic{T}, Bool}
 
 """
     $TYPEDSIGNATURES
@@ -345,36 +345,37 @@ function _query(
     iscall(expr) || return default
     recurse(expr) || return default
 
-    # A node in `seen` was already explored
-    # without ending the query, so revisiting cannot change the result.
-    expr in seen && return false
+    cached = get(seen, expr, nothing)
+    cached isa Bool && return cached
 
-    result = @match expr begin
+    result = false
+    @match expr begin
         BSImpl.Term(; f, args) => begin
             for arg in args
-                _query(predicate, arg, recurse, default, seen) && return true
+                result = _query(predicate, arg, recurse, default, seen)
+                result && break
             end
-            false
         end
         BSImpl.AddMul(; dict) => begin
             for arg in keys(dict)
-                _query(predicate, arg, recurse, default, seen) && return true
+                result = _query(predicate, arg, recurse, default, seen)
+                result && break
             end
-            false
         end
-        BSImpl.Div(; num, den) => _query(predicate, num, recurse, default, seen) || _query(predicate, den, recurse, default, seen)
+        BSImpl.Div(; num, den) => begin
+            result = _query(predicate, num, recurse, default, seen) || _query(predicate, den, recurse, default, seen)
+        end
         BSImpl.ArrayOp(; expr = inner_expr, term) => begin
-            _query(predicate, @something(term, inner_expr), recurse, default, seen)
+            result = _query(predicate, @something(term, inner_expr), recurse, default, seen)
         end
         BSImpl.ArrayMaker(; values) => begin
             for arg in values
-                _query(predicate, arg, recurse, default, seen) && return true
+                result = _query(predicate, arg, recurse, default, seen)
+                result && break
             end
-            false
         end
     end
-    result || push!(seen, expr)
-    return result
+    return seen[expr] = result
 end
 _query(predicate::F, expr, recurse, default::Bool, _seen) where {F} = predicate(expr)
 

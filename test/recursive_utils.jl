@@ -214,7 +214,7 @@ end
 
     # A failed query caches every node it explored.
     @test !query(isequal(z^2), expr; cache)
-    @test expr in cache
+    @test haskey(cache, expr)
 
     # Nodes already in the cache are treated as visited, so their subtrees
     # are skipped on subsequent queries.

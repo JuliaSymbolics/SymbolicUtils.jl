@@ -3,10 +3,11 @@
 # DynamicPolynomials stores each monomial as a `Vector{Int64}` exponent vector
 # plus a `Vector{PolyVar}` and a boxed `Number` coefficient inside `Pair`/`Term`
 # /`StarAlgebra` wrappers — an n-term product allocates once per operand term.
-# This file implements the same algebra over flat arenas: monomials are sorted
-# `(varid, exp)` pairs laid out in flat `Int32`/`Int64` arenas, coefficients
-# live in one `Vector{Number}`, and monomial identity is a `UInt64` hash of the
-# pair list. Variables are integer indices into a per-expression table.
+# This file implements the same algebra over flat arrays: a monomial is a
+# sorted `Vector{UInt64}` where each element packs a variable id (high 32 bits)
+# and its exponent (low 32 bits), coefficients live in one `Vector{Number}`,
+# and a `Dict{UInt64,Int}` maps `hash(monomial)` to term index for combines.
+# Variables are integer indices into a per-expression table.
 
 """
     PackedPolyTable
@@ -29,106 +30,74 @@ function var_id!(t::PackedPolyTable{T}, x::BasicSymbolic{T})::Int where {T}
     end
 end
 
+# Pack (varid, exp) into one UInt64: varid in the high 32 bits, exp in the low
+# 32. varid is bounded by distinct atoms; exp is non-negative (negative powers
+# are routed to atoms by _to_ppoly!). Checked because a masked wrap would
+# silently drop the variable from the monomial; exponents past 2^32 fall
+# through as an OverflowError rather than corrupting the exponent.
+@inline function _pack_var(vid::Integer, e::Integer)::UInt64
+    (e < 0 || e > 0xffffffff) && throw(OverflowError("monomial exponent out of range"))
+    return (UInt64(vid) << 32) | UInt64(e)
+end
+@inline _unpack_var(u::UInt64)::Int = Int(u >> 32)
+@inline _unpack_exp(u::UInt64)::Int = Int(u & 0xffffffff)
+
 """
     PackedPoly{T}
 
-Sparse polynomial over the atoms of one `expand` call. Term `i`'s monomial is
-the sorted pair list `(mvars[j], mexps[j])` for `j in mstart[i]:mend[i]` — only
-nonzero exponents are stored. `coeffs[i]` is term `i`'s coefficient and
-`keys[i]` a `UInt64` hash of its pair list, used for combine lookups.
-Invariant: every term has a distinct monomial (no duplicate pair lists),
-maintained by the hash index in `pmul`/`_padd_into!`.
+Sparse polynomial over the atoms of one `expand` call. `monos[i]` is term `i`'s
+monomial — a sorted `Vector{UInt64}` of packed (varid, exp) pairs, only nonzero
+exponents stored — `coeffs[i]` its coefficient, `keys[i]` the `hash` of its
+monomial. Invariant: every term has a distinct monomial, maintained by the
+hash index in `pmul`/`_padd_into!`.
 
 `padd`/`pmul`/`ppow`/`pscale` build fresh polynomials but may return an input
 unchanged (`p^1`, `p*1`), so treat returned values as borrowed: only
 `_pdrop_zeros!`/`_narrow_ppoly!` mutate a `PackedPoly`, and only on freshly
 built results before `_from_ppoly` reads them.
 
-A `keys` collision between two different pair lists appends the second as a
-separate term and can leave duplicate monomials; `_from_ppoly` runs every term
-through `add_worker`, which merges duplicates into the canonical ADD dict, so
-collisions cost work but not correctness. The only hazard is that a duplicate
-surviving into a subsequent `ppow`/`pmul` inflates the term count until the
-next `_pdrop_zeros!`/conversion pass — bounded by collision probability, not
-by expression size.
+A `keys` collision between two different monomials appends the second as a
+separate term and can leave duplicates; `_from_ppoly` runs every term through
+`add_worker`, which merges duplicates into the canonical ADD dict, so
+collisions cost work but not correctness.
 """
 mutable struct PackedPoly{T}
-    mvars::Vector{Int32}    # arena: var id per nonzero exponent
-    mexps::Vector{Int64}    # arena: exponent per nonzero entry
-    mstart::Vector{Int32}   # term i pairs live at mstart[i]..mend[i]
-    mend::Vector{Int32}
+    monos::Vector{Vector{UInt64}}
     coeffs::Vector{Number}
-    keys::Vector{UInt64}    # monomial hash per term
+    keys::Vector{UInt64}
 end
 
-PackedPoly{T}() where {T} = PackedPoly{T}(Int32[], Int64[], Int32[], Int32[], Number[], UInt64[])
+PackedPoly{T}() where {T} = PackedPoly{T}(Vector{UInt64}[], Number[], UInt64[])
 pzero(::Type{T}) where {T} = PackedPoly{T}()
 @inline nterms(p::PackedPoly) = length(p.coeffs)
 
-# FNV-1a over the (varid,exp) pair list of a term.
-const _FNV_OFFSET_BASIS = UInt64(1469598103934665603)
-const _FNV_PRIME = UInt64(1099511628211)
-@inline function _mono_hash(mvars::Vector{Int32}, mexps::Vector{Int64}, lo::Integer, hi::Integer)::UInt64
-    h = _FNV_OFFSET_BASIS
-    for j in lo:hi
-        h = (h ⊻ UInt64(mvars[j])) * _FNV_PRIME
-        h = (h ⊻ UInt64(mexps[j])) * _FNV_PRIME
-    end
-    return h
-end
-
-@inline function _pairs_equal(
-        mvars::Vector{Int32}, mexps::Vector{Int64}, lo::Integer, hi::Integer,
-        v2::Vector{Int32}, e2::Vector{Int64}, lo2::Integer, hi2::Integer
-    )::Bool
-    hi - lo == hi2 - lo2 || return false
-    for k in 0:(hi - lo)
-        (mvars[lo + k] == v2[lo2 + k] && mexps[lo + k] == e2[lo2 + k]) || return false
-    end
-    return true
-end
-
-# constant polynomial: the empty pair list is the degree-0 monomial.
-const _EMPTY_MONO_HASH = _mono_hash(Int32[], Int64[], 1, 0)
+# constant polynomial: the empty monomial is degree 0.
+const _EMPTY_MONO = UInt64[]
+const _EMPTY_MONO_HASH = hash(_EMPTY_MONO)
 function pconst(::Type{T}, c) where {T}
     _iszero(c) && return pzero(T)
-    return PackedPoly{T}(
-        Int32[], Int64[], Int32[1], Int32[0], Number[c],
-        UInt64[_EMPTY_MONO_HASH]
-    )
+    return PackedPoly{T}([copy(_EMPTY_MONO)], Number[c], UInt64[_EMPTY_MONO_HASH])
 end
 
 # single atom^e as a polynomial
 function pvar(::Type{T}, vid::Integer, e::Integer = 1) where {T}
     iszero(e) && return pconst(T, 1)
-    return PackedPoly{T}(
-        Int32[vid], Int64[e], Int32[1], Int32[1], Number[1],
-        UInt64[_mono_hash(Int32[vid], Int64[e], 1, 1)]
-    )
-end
-
-# Append a term given its pair list slice; caller guarantees the monomial is new.
-function _ppush_term!(p::PackedPoly, v::Vector{Int32}, e::Vector{Int64}, lo::Integer, hi::Integer, coeff, key::UInt64)
-    start = length(p.mvars) + 1
-    append!(p.mvars, view(v, lo:hi))
-    append!(p.mexps, view(e, lo:hi))
-    push!(p.mstart, start)
-    push!(p.mend, length(p.mvars))
-    push!(p.coeffs, coeff)
-    push!(p.keys, key)
-    return p
+    mono = UInt64[_pack_var(vid, e)]
+    return PackedPoly{T}([mono], Number[1], UInt64[hash(mono)])
 end
 
 # out-of-place add: r = a + b.
 function padd(::Type{T}, a::PackedPoly, b::PackedPoly) where {T}
     r = PackedPoly{T}()
-    sizehint!(r.mvars, length(a.mvars) + length(b.mvars))
-    sizehint!(r.mexps, length(a.mexps) + length(b.mexps))
+    sizehint!(r.monos, nterms(a) + nterms(b))
     sizehint!(r.coeffs, nterms(a) + nterms(b))
+    sizehint!(r.keys, nterms(a) + nterms(b))
     index = Dict{UInt64, Int}()
     sizehint!(index, nterms(a) + nterms(b))
     for i in 1:nterms(a)
-        _ppush_term!(r, a.mvars, a.mexps, a.mstart[i], a.mend[i], a.coeffs[i], a.keys[i])
+        push!(r.monos, a.monos[i])
+        push!(r.coeffs, a.coeffs[i])
+        push!(r.keys, a.keys[i])
         index[a.keys[i]] = i
     end
     _padd_into!(r, index, b)
@@ -140,83 +109,83 @@ end
 function _padd_into!(r::PackedPoly, index::Dict{UInt64, Int}, b::PackedPoly)
     for j in 1:nterms(b)
         idx = get(index, b.keys[j], 0)
-        if idx != 0 && _pairs_equal(
-                r.mvars, r.mexps, r.mstart[idx], r.mend[idx],
-                b.mvars, b.mexps, b.mstart[j], b.mend[j]
-            )
+        if idx != 0 && r.monos[idx] == b.monos[j]
             r.coeffs[idx] = _coeff_add(r.coeffs[idx], b.coeffs[j])
         else
-            _ppush_term!(r, b.mvars, b.mexps, b.mstart[j], b.mend[j], b.coeffs[j], b.keys[j])
+            push!(r.monos, b.monos[j])
+            push!(r.coeffs, b.coeffs[j])
+            push!(r.keys, b.keys[j])
             index[b.keys[j]] = length(r.coeffs)
         end
     end
     return r
 end
 
-# multiply all coefficients by `c` (fresh coeff vector; exps shared via copy)
+# multiply all coefficients by `c` (fresh coeff vector)
 function pscale(::Type{T}, p::PackedPoly, c) where {T}
     _isone(c) && return p
-    r = PackedPoly{T}(
-        copy(p.mvars), copy(p.mexps), copy(p.mstart), copy(p.mend),
-        Number[_coeff_mul(x, c) for x in p.coeffs], copy(p.keys)
-    )
+    r = PackedPoly{T}(copy(p.monos), Number[_coeff_mul(x, c) for x in p.coeffs], copy(p.keys))
     _pdrop_zeros!(r)
     return r
 end
 
-# out-of-place multiply: r = a * b via merge-join of sorted pair lists.
+# Sum two sorted packed-var lists into `tmp` (merge-join; same var sums exps).
+function _mono_mul!(tmp::Vector{UInt64}, am::Vector{UInt64}, bm::Vector{UInt64})
+    empty!(tmp)
+    pa = 1; pb = 1
+    na = length(am); nb = length(bm)
+    while pa <= na && pb <= nb
+        va = am[pa]; vb = bm[pb]
+        av = _unpack_var(va); bv = _unpack_var(vb)
+        if av < bv
+            push!(tmp, va); pa += 1
+        elseif bv < av
+            push!(tmp, vb); pb += 1
+        else
+            push!(tmp, _pack_var(av, _unpack_exp(va) + _unpack_exp(vb)))
+            pa += 1; pb += 1
+        end
+    end
+    while pa <= na
+        push!(tmp, am[pa]); pa += 1
+    end
+    while pb <= nb
+        push!(tmp, bm[pb]); pb += 1
+    end
+    return tmp
+end
+
+# out-of-place multiply: r = a * b via merge-join of sorted packed monomials.
 function pmul(::Type{T}, a::PackedPoly, b::PackedPoly) where {T}
     na = nterms(a); nb = nterms(b)
     (na == 0 || nb == 0) && return pzero(T)
-    if na == 1 && a.mstart[1] > a.mend[1]
+    if na == 1 && isempty(a.monos[1])
         return pscale(T, b, a.coeffs[1])
     end
-    if nb == 1 && b.mstart[1] > b.mend[1]
+    if nb == 1 && isempty(b.monos[1])
         return pscale(T, a, b.coeffs[1])
     end
     r = PackedPoly{T}()
     cap = na * nb
-    sizehint!(r.mvars, min(cap * 2, length(a.mvars) * nb + length(b.mvars) * na))
-    sizehint!(r.mexps, cap * 2)
+    sizehint!(r.monos, cap)
     sizehint!(r.coeffs, cap)
+    sizehint!(r.keys, cap)
     index = Dict{UInt64, Int}()
     sizehint!(index, cap)
-    tmpv = Int32[]
-    tmpe = Int64[]
+    tmp = UInt64[]
     for i in 1:na
-        a_lo, a_hi = a.mstart[i], a.mend[i]
         ca = a.coeffs[i]
         for j in 1:nb
-            b_lo, b_hi = b.mstart[j], b.mend[j]
-            empty!(tmpv); empty!(tmpe)
-            # merge-join the two sorted pair lists
-            pa = a_lo; pb = b_lo
-            while pa <= a_hi && pb <= b_hi
-                va = a.mvars[pa]; vb = b.mvars[pb]
-                if va < vb
-                    push!(tmpv, va); push!(tmpe, a.mexps[pa]); pa += 1
-                elseif vb < va
-                    push!(tmpv, vb); push!(tmpe, b.mexps[pb]); pb += 1
-                else
-                    push!(tmpv, va); push!(tmpe, a.mexps[pa] + b.mexps[pb]); pa += 1; pb += 1
-                end
-            end
-            while pa <= a_hi
-                push!(tmpv, a.mvars[pa]); push!(tmpe, a.mexps[pa]); pa += 1
-            end
-            while pb <= b_hi
-                push!(tmpv, b.mvars[pb]); push!(tmpe, b.mexps[pb]); pb += 1
-            end
-            key = _mono_hash(tmpv, tmpe, 1, length(tmpv))
-            idx = get(index, key, 0)
+            _mono_mul!(tmp, a.monos[i], b.monos[j])
+            key = hash(tmp)
             c = _coeff_mul(ca, b.coeffs[j])
-            if idx != 0 && _pairs_equal(
-                    r.mvars, r.mexps, r.mstart[idx], r.mend[idx],
-                    tmpv, tmpe, 1, length(tmpv)
-                )
+            idx = get(index, key, 0)
+            if idx != 0 && r.monos[idx] == tmp
                 r.coeffs[idx] = _coeff_add(r.coeffs[idx], c)
             else
-                _ppush_term!(r, tmpv, tmpe, 1, length(tmpv), c, key)
+                push!(r.monos, copy(tmp))
+                push!(r.coeffs, c)
+                push!(r.keys, key)
                 index[key] = length(r.coeffs)
             end
         end
@@ -251,23 +220,29 @@ function _pdrop_zeros!(p::PackedPoly)
         _iszero(p.coeffs[i]) && continue
         w += 1
         if w != i
-            p.mstart[w] = p.mstart[i]
-            p.mend[w] = p.mend[i]
+            p.monos[w] = p.monos[i]
             p.coeffs[w] = p.coeffs[i]
             p.keys[w] = p.keys[i]
         end
     end
     w == n && return p
-    resize!(p.mstart, w)
-    resize!(p.mend, w)
+    resize!(p.monos, w)
     resize!(p.coeffs, w)
     resize!(p.keys, w)
-    # The monomial arenas keep their dead slices — `mstart`/`mend` still point
-    # at the right ranges, and the whole `PackedPoly` is a per-call temporary.
     return p
 end
 
 # --- coefficient arithmetic over a small concrete union --------------------
+# `coeffs` is `Vector{Number}`, so `a * b` on its elements dispatches on the
+# abstract `Number` signature. Each op union-splits the common pairs
+# `(Int64, Rational{Int64}, Float64)` and calls the concrete op directly;
+# other combinations fall through to generic `*`/`+`. `@nospecialize` avoids
+# one specialization per runtime type pair.
+#
+# Plain `*`/`+` keeps the same overflow behavior as DynamicPolynomials:
+# Rational{Int64} arithmetic is checked and throws OverflowError (caught by
+# `_retry_widened`); Int64 wraps silently in both.
+
 Base.@nospecializeinfer function _coeff_mul(
         @nospecialize(a::Number), @nospecialize(b::Number)
     )
@@ -390,7 +365,7 @@ function _narrow_ppoly!(p::PackedPoly, keep_big::Bool)
     return p
 end
 
-# Reconstruct a `BasicSymbolic` from a `PackedPoly`. Mirrors `subs_poly`
+# Reconstruct a `BasicSymbolic` from a `PackedPoly`. Mirrors `subs_poly`.
 function _from_ppoly(tab::PackedPolyTable{T}, p::PackedPoly)::BasicSymbolic{T} where {T}
     add_buffer = ArgsT{T}()
     mul_buffer = ArgsT{T}()
@@ -398,9 +373,9 @@ function _from_ppoly(tab::PackedPolyTable{T}, p::PackedPoly)::BasicSymbolic{T} w
     for i in 1:nterms(p)
         empty!(mul_buffer)
         push!(mul_buffer, Const{T}(p.coeffs[i]))
-        for j in p.mstart[i]:p.mend[i]
-            v = id_to_sym[p.mvars[j]]
-            e = p.mexps[j]
+        for u in p.monos[i]
+            v = id_to_sym[_unpack_var(u)]
+            e = _unpack_exp(u)
             push!(mul_buffer, isone(e) ? v : v^e)
         end
         push!(add_buffer, mul_worker(T, mul_buffer))

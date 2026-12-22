@@ -154,6 +154,76 @@ end
     @test unwrap_const(result) ≈ sin(2.0)
 end
 
+@testset "folding visits shared terms per occurrence" begin
+    calls = Ref(0)
+    counter() = (calls[] += 1)
+    shared = term(counter; type = Int)
+    expr = term(tuple, shared, shared; type = Tuple{Int, Int})
+    @syms x
+    for run in (
+            ex -> evaluate(ex),
+            ex -> substitute(ex, Dict{Any, Any}(); fold = Val(true)),
+            ex -> substitute(ex, Dict{Any, Any}(x => 1); fold = Val(true)),
+            ex -> substitute(ex, Dict(x => 1); fold = Val(true)),
+        )
+        calls[] = 0
+        @test unwrap_const(run(expr)) == (1, 1)
+        @test calls[] == 1
+    end
+    for run in (
+            ex -> evaluate(ex; cache = Val(false)),
+            ex -> substitute(ex, Dict{Any, Any}(); fold = Val(true), cache = Val(false)),
+            ex -> substitute(ex, Dict{Any, Any}(x => 1); fold = Val(true), cache = Val(false)),
+            ex -> substitute(ex, Dict(x => 1); fold = Val(true), cache = Val(false)),
+        )
+        calls[] = 0
+        @test unwrap_const(run(expr)) == (1, 2)
+        @test calls[] == 2
+    end
+    r = term(Ref, 1; type = Base.RefValue{Int})
+    ref_expr = term(===, r, r; type = Bool)
+    pair_expr = term(tuple, r, r; type = Tuple{Base.RefValue{Int}, Base.RefValue{Int}})
+    @test unwrap_const(evaluate(ref_expr)) === true
+    @test unwrap_const(evaluate(ref_expr; cache = Val(false))) === false
+    refs = unwrap_const(evaluate(pair_expr; cache = Val(false)))
+    @test refs[1] !== refs[2]
+    for rules in (Dict{Any, Any}(x => 1), Dict(x => 1))
+        @test unwrap_const(substitute(ref_expr, rules; fold = Val(true), cache = Val(false))) === false
+        rule_refs = unwrap_const(substitute(pair_expr, rules; fold = Val(true), cache = Val(false)))
+        @test rule_refs[1] !== rule_refs[2]
+    end
+end
+
+@testset "custom filter visits shared terms per occurrence" begin
+    @syms x y
+    child = sin(x)
+    shared = cos(child)
+    expr = term(tuple, shared, shared; type = Tuple{Real, Real})
+    visits = Ref(0)
+    filterer = function (ex)
+        if ex === child
+            visits[] += 1
+            return visits[] == 1
+        end
+        return default_substitute_filter(ex)
+    end
+    for rules in (Dict{Any, Any}(x => y), Dict(x => y))
+        visits[] = 0
+        cached_result = substitute(expr, rules; filterer)
+        cached_args = arguments(cached_result)
+        @test visits[] == 1
+        @test isequal(cached_args[1], cos(sin(y)))
+        @test isequal(cached_args[2], cos(sin(y)))
+
+        visits[] = 0
+        result = substitute(expr, rules; filterer, cache = Val(false))
+        args = arguments(result)
+        @test visits[] == 2
+        @test isequal(args[1], cos(sin(y)))
+        @test args[2] === shared
+    end
+end
+
 @testset "scalarize with AbstractArray" begin
     @syms x[1:2]
     arr = [x]

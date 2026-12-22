@@ -4,7 +4,7 @@ $(DocStringExtensions.README)
 module SymbolicUtils
 
 if isdefined(Base, :Experimental) && isdefined(Base.Experimental, Symbol("@max_methods"))
-    @eval Base.Experimental.@compiler_options max_methods=1
+    @eval Base.Experimental.@compiler_options max_methods = 1
 end
 
 import DocStringExtensions
@@ -21,7 +21,7 @@ import Setfield
 using Setfield: @set, @set!
 import SymbolicIndexingInterface
 using SymbolicIndexingInterface: ArraySymbolic, NotSymbolic, ScalarSymbolic, getname, hasname,
-                                 symbolic_type
+    symbolic_type
 import Base: +, -, *, /, //, \, ^, ImmutableDict
 import ConstructionBase
 import TermInterface: children, iscall, isexpr, head, operation, arguments, metadata, maketerm, sorted_arguments, sorted_children
@@ -94,7 +94,7 @@ end
 # copied from https://github.com/JuliaLang/julia/blob/80f7db8e51b2ba1dd21e913611c23a6d5b75ecab/base/lock.jl#L371-L381
 # and adapted for readlock/readunlock
 macro readlock(l, expr)
-    quote
+    return quote
         temp = $(esc(l))
         $readlock(temp)
         try
@@ -162,10 +162,10 @@ include("arraymaker.jl")
 # Methods on symbolic objects
 export ifelse_eager, ifelse_branching
 PrecompileTools.@recompile_invalidations begin
-import SpecialFunctions, NaNMath
-include("methods.jl")
+    import SpecialFunctions, NaNMath
+    include("methods.jl")
 
-include("printing.jl")
+    include("printing.jl")
 end
 # LinkedList, simplification utilities
 include("utils.jl")
@@ -261,9 +261,9 @@ PrecompileTools.@setup_workload begin
         x + y
         x * y
         x / y
-        x ^ y
-        x ^ 5
-        6 ^ x
+        x^y
+        x^5
+        6^x
         x - y
         -y
         2y
@@ -271,10 +271,10 @@ PrecompileTools.@setup_workload begin
         f(x)
         (5x / 5)
         z = 2
-        x ^ z
-        Const{SymReal}(x; unsafe=true)
-        show(devnull, x ^ 2 + y * x + y / 3x)
-        expand((x + y) ^ 2)
+        x^z
+        Const{SymReal}(x; unsafe = true)
+        show(devnull, x^2 + y * x + y / 3x)
+        expand((x + y)^2)
         ex = x + 2y + sin(x)
         rules1 = Dict(x => y)
         rules2 = Dict(x => 1)
@@ -288,7 +288,7 @@ PrecompileTools.@setup_workload begin
         # substitute(ex, rules2; fold = fold2)
         q[1]
         q'q
-        sorted_arguments(x ^ 2 + 2x + x / y + q[1] + f(x) ^ x)
+        sorted_arguments(x^2 + 2x + x / y + q[1] + f(x)^x)
     end
 end
 

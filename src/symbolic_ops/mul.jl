@@ -68,7 +68,7 @@ function _multiplied_shape(shapes)
 end
 
 function promote_shape(::typeof(*), shs::ShapeT...)
-    _multiplied_shape(shs)[1]
+    return _multiplied_shape(shs)[1]
 end
 
 const AdjointOrTranspose = Union{LinearAlgebra.Adjoint, LinearAlgebra.Transpose}
@@ -104,7 +104,7 @@ end
 function _split_arrterm_scalar_coeff(::Type{T}, ex::BasicSymbolic{T}) where {T}
     sh = shape(ex)
     is_array_shape(sh) || return ex, one_of_vartype(T)
-    @match ex begin
+    return @match ex begin
         BSImpl.Term(; f, args, type) && if f === (*) && !is_array_shape(shape(first(args))) end => begin
             if length(args) == 2
                 return args[1], args[2]
@@ -136,7 +136,7 @@ function _split_arrterm_scalar_coeff(::Type{T}, ex::BasicSymbolic{T}) where {T}
             if term === nothing
                 termrest = nothing
             else
-                termcoeff, termrest = _split_arrterm_scalar_coeff(T ,term)
+                termcoeff, termrest = _split_arrterm_scalar_coeff(T, term)
                 @assert isequal(termcoeff, coeff)
             end
             return coeff, BSImpl.ArrayOp{T}(output_idx, rest, reduce, termrest, ranges; shape, type)
@@ -148,9 +148,11 @@ _split_arrterm_scalar_coeff(::Type{T}, ex) where {T} = one_of_vartype(T), Const{
 
 # Append the `(key, exp)` pairs of one factor to `keys`/`vals` (no dedup —
 # `VecDict_combine` handles that). `Div` recurses with num/den sides swapped.
-function _mul_accumulate_flat!(::Type{T}, keys::Vector{BasicSymbolic{T}}, vals::Vector{Number},
-                               num_coeff::Ref{PolyCoeffT}, den_coeff::Ref{PolyCoeffT},
-                               dkeys::Vector{BasicSymbolic{T}}, dvals::Vector{Number}, term) where {T}
+function _mul_accumulate_flat!(
+        ::Type{T}, keys::Vector{BasicSymbolic{T}}, vals::Vector{Number},
+        num_coeff::Ref{PolyCoeffT}, den_coeff::Ref{PolyCoeffT},
+        dkeys::Vector{BasicSymbolic{T}}, dvals::Vector{Number}, term
+    ) where {T}
     @nospecialize term
     if term isa BasicSymbolic{T}
         @match term begin
@@ -193,9 +195,11 @@ end
 # Classify one factor for the small-input path: MUL children contribute their
 # whole dict to `muls` as a merge operand, everything else a `(key, exp)` pair in
 # `singles`. `Div` recurses with num/den sides swapped.
-function _mul_classify!(::Type{T}, muls::Vector{ACDict{T}}, singles::Vector{Tuple{BasicSymbolic{T}, Number}},
-                        denmuls::Vector{ACDict{T}}, densingles::Vector{Tuple{BasicSymbolic{T}, Number}},
-                        num_coeff::Ref{PolyCoeffT}, den_coeff::Ref{PolyCoeffT}, term) where {T}
+function _mul_classify!(
+        ::Type{T}, muls::Vector{ACDict{T}}, singles::Vector{Tuple{BasicSymbolic{T}, Number}},
+        denmuls::Vector{ACDict{T}}, densingles::Vector{Tuple{BasicSymbolic{T}, Number}},
+        num_coeff::Ref{PolyCoeffT}, den_coeff::Ref{PolyCoeffT}, term
+    ) where {T}
     @nospecialize term
     if term isa BasicSymbolic{T}
         @match term begin
@@ -253,8 +257,10 @@ function _mul_combine_small(::Type{T}, buf::ACDict{T}, muls::Vector{ACDict{T}}, 
     return result
 end
 
-function _mul_worker!(::Type{T}, num_coeff, den_coeff, num_dict, den_dict, term,
-                      zref::Base.RefValue{Int} = Ref(0)) where {T}
+function _mul_worker!(
+        ::Type{T}, num_coeff, den_coeff, num_dict, den_dict, term,
+        zref::Base.RefValue{Int} = Ref(0)
+    ) where {T}
     @nospecialize term
     if term isa BasicSymbolic{T}
         @match term begin
@@ -307,10 +313,12 @@ mutable struct MulWorkerBuffer{T}
 end
 
 function MulWorkerBuffer{T}() where {T}
-    MulWorkerBuffer{T}(ACDict{T}(), ACDict{T}(),
-                       BasicSymbolic{T}[], Number[], UInt[], Int[],
-                       BasicSymbolic{T}[], Number[], UInt[], Int[],
-                       Ref{PolyCoeffT}(1), Ref{PolyCoeffT}(1), false)
+    return MulWorkerBuffer{T}(
+        ACDict{T}(), ACDict{T}(),
+        BasicSymbolic{T}[], Number[], UInt[], Int[],
+        BasicSymbolic{T}[], Number[], UInt[], Int[],
+        Ref{PolyCoeffT}(1), Ref{PolyCoeffT}(1), false
+    )
 end
 
 function Base.empty!(mwb::MulWorkerBuffer{T}) where {T}
@@ -382,7 +390,7 @@ function _mul_small_terms(::Type{T}, mwb::MulWorkerBuffer{T}, terms, type::TypeT
         term = unwrap(term)
         if term isa BasicSymbolic{T}
             if (MData.isa_variant(term, BSImpl.AddMul{T}) && term.variant === AddMulVariant.MUL && length(term.dict) > 2) ||
-               MData.isa_variant(term, BSImpl.Div{T})
+                    MData.isa_variant(term, BSImpl.Div{T})
                 needs_merge = true
                 break
             end
@@ -630,13 +638,13 @@ function (mwb::MulWorkerBuffer{T})(terms) where {T}
                     acc_pow += 1
                     continue
                 end
-                push!(new_arrterms, _isone(acc_pow) ? acc_arrterm : (acc_arrterm ^ acc_pow))
+                push!(new_arrterms, _isone(acc_pow) ? acc_arrterm : (acc_arrterm^acc_pow))
                 acc_arrterm = cur_arrterm
                 acc_pow = 1
             end
         end
     end
-    push!(new_arrterms, _isone(acc_pow) ? acc_arrterm : (acc_arrterm ^ acc_pow))
+    push!(new_arrterms, _isone(acc_pow) ? acc_arrterm : (acc_arrterm^acc_pow))
     if length(new_arrterms) == 1
         return new_arrterms[1]
     end
@@ -666,7 +674,7 @@ mul_worker(::Type{SafeReal}, terms) = _run_mulbuffer(SAFEREAL_MULBUFFER[], terms
 
 function *(x::T, args::Union{Number, T, AbstractArray{<:Number}, AbstractArray{T}}...) where {T <: NonTreeSym}
     length(args) == 1 && args[1] isa Number && _isone(args[1]) && return x
-    mul_worker(vartype(T), (x, args...))
+    return mul_worker(vartype(T), (x, args...))
 end
 
 for T in [:(PolyadicNumericOpFirstArgT{T}), Int, Float64, Bool]

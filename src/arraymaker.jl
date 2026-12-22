@@ -98,11 +98,13 @@ macro makearray(definition::Expr, sequence::Expr)
     regions_expr = tuple_or_vect(regions, innerhead)
     values_expr = tuple_or_vect(values, innerhead)
 
-    result = :(let shape = $shape, values = $values_expr
-        vartype = $vartype_from_values(values)
-        regions = $regions_expr
-        $ArrayMaker{vartype}(regions, values; shape)
-    end)
+    result = :(
+        let shape = $shape, values = $values_expr
+            vartype = $vartype_from_values(values)
+            regions = $regions_expr
+            $ArrayMaker{vartype}(regions, values; shape)
+        end
+    )
 
     return result
 end
@@ -131,9 +133,13 @@ function get_region_from_ref_expr(def::Expr, err::String)
     axes_tuple = Expr(:tuple)
     sizehint!(axes_tuple.args, length(def.args) - 1)
     for (i, arg) in enumerate(Iterators.drop(def.args, 1))
-        push!(axes_tuple.args, :(let var"begin" = $first(shape[$i]), var"end" = $last(shape[$i])
-                $(esc(arg))
-            end))
+        push!(
+            axes_tuple.args, :(
+                let var"begin" = $first(shape[$i]), var"end" = $last(shape[$i])
+                    $(esc(arg))
+                end
+            )
+        )
     end
     return axes_tuple
 end
@@ -145,11 +151,13 @@ function tuple_or_vect(vals::Vector{Expr}, innerhead::Symbol)
 end
 
 function _vartype_from_values()
-    error("""
-    Could not infer vartype from `@arraymaker` macro usage. All values in the sequence \
-    are not symbolic. Wrap at least one of the values in a `SymbolicUtils.Const` of the \
-    appropriate vartype.
-    """)
+    error(
+        """
+        Could not infer vartype from `@arraymaker` macro usage. All values in the sequence \
+        are not symbolic. Wrap at least one of the values in a `SymbolicUtils.Const` of the \
+        appropriate vartype.
+        """
+    )
 end
 _vartype_from_values(::BasicSymbolic{T}, _...) where {T} = T
 _vartype_from_values(fst, rest...) = _vartype_from_values(rest...)
@@ -165,5 +173,5 @@ function vartype_from_values(@nospecialize(vals::Vector))
             return TreeReal
         end
     end
-    _vartype_from_values()
+    return _vartype_from_values()
 end

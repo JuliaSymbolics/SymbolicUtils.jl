@@ -1,6 +1,6 @@
 using SymbolicUtils, Test
 using SymbolicUtils: VecDict, ACDict, SymReal, merge_vecdicts, VecDict_combine,
-                     _vecdict_pairs_isequal, _mul_cancel_scan, add_worker, mul_worker, Sym, BSImpl
+    _vecdict_pairs_isequal, _mul_cancel_scan, add_worker, mul_worker, Sym, BSImpl
 
 @testset "VecDict unit tests" begin
     @testset "basic AbstractDict behavior" begin

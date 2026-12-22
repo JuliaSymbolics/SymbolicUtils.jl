@@ -32,9 +32,8 @@ end
 
 # Pack (varid, exp) into one UInt64: varid in the high 32 bits, exp in the low
 # 32. varid is bounded by distinct atoms; exp is non-negative (negative powers
-# are routed to atoms by _to_ppoly!). Checked because a masked wrap would
-# silently drop the variable from the monomial; exponents past 2^32 fall
-# through as an OverflowError rather than corrupting the exponent.
+# are routed to atoms by _to_ppoly!). Must throw rather than mask on e > 2^32:
+# a masked exponent silently drops or corrupts the variable.
 @inline function _pack_var(vid::Integer, e::Integer)::UInt64
     (e < 0 || e > 0xffffffff) && throw(OverflowError("monomial exponent out of range"))
     return (UInt64(vid) << 32) | UInt64(e)
@@ -51,15 +50,13 @@ exponents stored — `coeffs[i]` its coefficient, `keys[i]` the `hash` of its
 monomial. Invariant: every term has a distinct monomial, maintained by the
 hash index in `pmul`/`_padd_into!`.
 
-`padd`/`pmul`/`ppow`/`pscale` build fresh polynomials but may return an input
-unchanged (`p^1`, `p*1`), so treat returned values as borrowed: only
-`_pdrop_zeros!`/`_narrow_ppoly!` mutate a `PackedPoly`, and only on freshly
-built results before `_from_ppoly` reads them.
+`padd`/`pmul`/`ppow`/`pscale` may return an input unchanged (`p^1`, `p*1`), so
+returned values alias their operands. Only `_pdrop_zeros!`/`_narrow_ppoly!`
+mutate a `PackedPoly`, and only before `_from_ppoly` reads it.
 
-A `keys` collision between two different monomials appends the second as a
-separate term and can leave duplicates; `_from_ppoly` runs every term through
-`add_worker`, which merges duplicates into the canonical ADD dict, so
-collisions cost work but not correctness.
+A `keys` collision between two different monomials can leave duplicate terms;
+`add_worker` merges them when `_from_ppoly` converts back, so collisions cost
+work but not correctness.
 """
 mutable struct PackedPoly{T}
     monos::Vector{Vector{UInt64}}
@@ -239,9 +236,9 @@ end
 # other combinations fall through to generic `*`/`+`. `@nospecialize` avoids
 # one specialization per runtime type pair.
 #
-# Plain `*`/`+` keeps the same overflow behavior as DynamicPolynomials:
-# Rational{Int64} arithmetic is checked and throws OverflowError (caught by
-# `_retry_widened`); Int64 wraps silently in both.
+# Plain `*`/`+` matches DynamicPolynomials' overflow behavior: Rational{Int64}
+# arithmetic is checked and throws OverflowError (caught by `_retry_widened`);
+# Int64 wraps silently in both.
 
 Base.@nospecializeinfer function _coeff_mul(
         @nospecialize(a::Number), @nospecialize(b::Number)

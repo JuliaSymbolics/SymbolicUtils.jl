@@ -783,7 +783,7 @@ end
     @test SymbolicUtils.promote_symtype(tuple, Real) == Tuple{Real}
     @test SymbolicUtils.promote_symtype(tuple, Real, Int) == Tuple{Real, Int}
     @test SymbolicUtils.promote_symtype(tuple, Float64, Float64, Int) == Tuple{Float64, Float64, Int}
-    @test SymbolicUtils.promote_shape(tuple, Unknown(1), ShapeVecT((1:3, 1:3,)), ShapeVecT()) == [1:3]
+    @test SymbolicUtils.promote_shape(tuple, Unknown(1), ShapeVecT((1:3, 1:3)), ShapeVecT()) == [1:3]
 end
 
 
@@ -820,7 +820,7 @@ end
     # the value is the square root it claims to be
     fold(v) = let v = SymbolicUtils.unwrap_const(v)
         v isa Number ? float(v) :
-        SymbolicUtils.operation(v)(map(fold, SymbolicUtils.arguments(v))...)
+            SymbolicUtils.operation(v)(map(fold, SymbolicUtils.arguments(v))...)
     end
     for x in (2, 3, 5, 8, 12, 1024, 12 // 49, 1 // 3, 7 // 2, 9 // 4)
         @test fold(simplify(term(sqrt, x))) ≈ sqrt(float(x))

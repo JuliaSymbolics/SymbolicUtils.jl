@@ -130,10 +130,10 @@ macro arrayop(output_idx, expr, options...)
     end
     @assert output_idx.head == :tuple
 
-    oidxs = filter(x->x isa Symbol, output_idx.args)
+    oidxs = filter(x -> x isa Symbol, output_idx.args)
     iidxs = find_indices(expr)
     vartype_ref = find_vartype_reference(expr)
-    idxs  = union(oidxs, iidxs)
+    idxs = union(oidxs, iidxs)
     fbody = :($unwrap($expr))
     wrap_indexed_arrays!(fbody)
 
@@ -146,13 +146,17 @@ macro arrayop(output_idx, expr, options...)
     push!(let_assigns.args, Expr(:(=), :__expr, fbody))
     push!(let_assigns.args, Expr(:(=), :__output_idx, :($OutIdxT{__vartype}($output_idx))))
     push!(let_assigns.args, Expr(:(=), :__ranges, :($RangesT{__vartype}($(rs...)))))
-    return Expr(:let, let_assigns, quote
-        $ArrayOp{__vartype}(__output_idx,
-                 __expr,
-                 $reduce,
-                 $unwrap($call),
-                 __ranges)
-    end) |> esc
+    return Expr(
+        :let, let_assigns, quote
+            $ArrayOp{__vartype}(
+                __output_idx,
+                __expr,
+                $reduce,
+                $unwrap($call),
+                __ranges
+            )
+        end
+    ) |> esc
 end
 
 function wrap_indexed_arrays!(e::Expr)
@@ -186,14 +190,14 @@ This function traverses an expression tree looking for array indexing patterns (
 `:getindex` calls) and collects all symbols used as indices. The function recursively
 processes nested expressions to find all index variables used throughout the expression.
 """
-function find_indices(expr, idxs=[])
+function find_indices(expr, idxs = [])
     !(expr isa Expr) && return idxs
     if expr.head == :ref
-        return append!(idxs, filter(x->x isa Symbol, expr.args[2:end]))
+        return append!(idxs, filter(x -> x isa Symbol, expr.args[2:end]))
     elseif expr.head == :call && expr.args[1] == :getindex || expr.args[1] == getindex
-        return append!(idxs, filter(x->x isa Symbol, expr.args[3:end]))
+        return append!(idxs, filter(x -> x isa Symbol, expr.args[3:end]))
     else
-        foreach(x->find_indices(x, idxs), expr.args)
+        foreach(x -> find_indices(x, idxs), expr.args)
         return idxs
     end
 end

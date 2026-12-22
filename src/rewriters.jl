@@ -34,8 +34,8 @@ import TermInterface
 import TermInterface: maketerm
 
 import SymbolicUtils: iscall, operation, arguments, metadata, node_count,
-                      @manually_scope, COMPARE_FULL, ROArgsT, ArgsT,
-                      Const, unwrap_const, BasicSymbolic
+    @manually_scope, COMPARE_FULL, ROArgsT, ArgsT,
+    Const, unwrap_const, BasicSymbolic
 export Empty, IfElse, If, Chain, RestartedChain, Fixpoint, Postwalk, Prewalk, PassThrough
 
 """
@@ -86,7 +86,7 @@ end
 instrument(x::IfElse, f) = IfElse(x.cond, instrument(x.yes, f), instrument(x.no, f))
 
 function (rw::IfElse)(x)
-    rw.cond(x)::Bool ?  rw.yes(x) : rw.no(x)
+    return rw.cond(x)::Bool ? rw.yes(x) : rw.no(x)
 end
 
 """
@@ -150,7 +150,7 @@ function (rw::Chain)(x)
 end
 
 @generated function (rw::Chain{<:NTuple{N, Any}})(x) where {N}
-    quote
+    return quote
         Base.@nexprs $N i -> begin
             f = rw.rws[i]
             y = f(x)
@@ -165,7 +165,7 @@ end
     end
 end
 
-instrument(c::Chain, f) = Chain(map(x->instrument(x,f), c.rws))
+instrument(c::Chain, f) = Chain(map(x -> instrument(x, f), c.rws))
 
 """
     RestartedChain(rws)
@@ -190,7 +190,7 @@ mutable struct RestartedChain{Cs}
     const rws::Cs
 end
 
-instrument(c::RestartedChain, f) = RestartedChain(map(x->instrument(x,f), c.rws))
+instrument(c::RestartedChain, f) = RestartedChain(map(x -> instrument(x, f), c.rws))
 
 function (rw::RestartedChain)(x)
     for f in rw.rws
@@ -202,9 +202,9 @@ function (rw::RestartedChain)(x)
     return x
 end
 
-@generated function (rw::RestartedChain{<:NTuple{N,Any}})(x) where N
-    quote
-        Base.@nexprs $N i->begin
+@generated function (rw::RestartedChain{<:NTuple{N, Any}})(x) where {N}
+    return quote
+        Base.@nexprs $N i -> begin
             let f = rw.rws[i]
                 y = f(x)
                 if y !== nothing
@@ -294,12 +294,14 @@ struct Walk{ord, C, F, M, threaded}
     maketerm::M
 end
 
-function instrument(x::Walk{ord, C,F, M,threaded}, f) where {ord,C,F, M,threaded}
+function instrument(x::Walk{ord, C, F, M, threaded}, f) where {ord, C, F, M, threaded}
     irw = instrument(x.rw, f)
-    Walk{ord, typeof(irw), typeof(x.filter), typeof(x.maketerm), threaded}(irw,
-                                                            x.filter,
-                                                            x.thread_cutoff,
-                                                            x.maketerm)
+    return Walk{ord, typeof(irw), typeof(x.filter), typeof(x.maketerm), threaded}(
+        irw,
+        x.filter,
+        x.thread_cutoff,
+        x.maketerm
+    )
 end
 
 import .Threads
@@ -330,8 +332,8 @@ julia> pw((x + x) * (y + y))  # Simplifies both additions
 
 See also: [`Prewalk`](@ref)
 """
-function Postwalk(rw; threaded::Bool=false, thread_cutoff=100, maketerm=maketerm, filter=Returns(true))
-    Walk{:post, typeof(rw), typeof(filter), typeof(maketerm), threaded}(rw, filter, thread_cutoff, maketerm)
+function Postwalk(rw; threaded::Bool = false, thread_cutoff = 100, maketerm = maketerm, filter = Returns(true))
+    return Walk{:post, typeof(rw), typeof(filter), typeof(maketerm), threaded}(rw, filter, thread_cutoff, maketerm)
 end
 
 """
@@ -359,8 +361,8 @@ cos(cos(x))
 
 See also: [`Postwalk`](@ref)
 """
-function Prewalk(rw; threaded::Bool=false, thread_cutoff=100, maketerm=maketerm, filter=Returns(true))
-    Walk{:pre, typeof(rw), typeof(filter), typeof(maketerm), threaded}(rw, filter, thread_cutoff, maketerm)
+function Prewalk(rw; threaded::Bool = false, thread_cutoff = 100, maketerm = maketerm, filter = Returns(true))
+    return Walk{:pre, typeof(rw), typeof(filter), typeof(maketerm), threaded}(rw, filter, thread_cutoff, maketerm)
 end
 
 """
@@ -386,7 +388,7 @@ struct PassThrough{C}
 end
 instrument(x::PassThrough, f) = PassThrough(instrument(x.rw, f))
 
-(p::PassThrough)(x) = (y=p.rw(x); y === nothing ? x : y)
+(p::PassThrough)(x) = (y = p.rw(x); y === nothing ? x : y)
 
 function (p::Walk{ord, C, F, M, false})(x::BasicSymbolic{T}) where {ord, C, F, M, T}
     @assert ord === :pre || ord === :post
@@ -433,7 +435,7 @@ function (p::Walk{ord, C, F, M, true})(x::BasicSymbolic{T}) where {ord, C, F, M,
             for i in eachindex(args)
                 arg = args[i]
                 newarg = if node_count(arg) > p.thread_cutoff
-                    Const{T}(Threads.@spawn op(arg); unsafe=true)
+                    Const{T}(Threads.@spawn op(arg); unsafe = true)
                 else
                     Const{T}(op(arg))
                 end

@@ -41,21 +41,27 @@ end
         xv = rand(3)
         yv = rand(3)
         zv = rand(3)
-        truev = eval(quote
-            let x = $xv, y = $yv, z = $zv
-                $(Code.toexpr(truew))
+        truev = eval(
+            quote
+                let x = $xv, y = $yv, z = $zv
+                    $(Code.toexpr(truew))
+                end
             end
-        end)
-        wv = eval(quote
-            let x = $xv, y = $yv, z = $zv
-                $(Code.toexpr(w))
+        )
+        wv = eval(
+            quote
+                let x = $xv, y = $yv, z = $zv
+                    $(Code.toexpr(w))
+                end
             end
-        end)
-        wv_cse = eval(quote
-            let x = $xv, y = $yv, z = $zv
-                $(Code.toexpr(Code.cse(w)))
+        )
+        wv_cse = eval(
+            quote
+                let x = $xv, y = $yv, z = $zv
+                    $(Code.toexpr(Code.cse(w)))
+                end
             end
-        end)
+        )
         @test truev ≈ wv
         @test truev ≈ wv_cse
     end
@@ -233,7 +239,7 @@ end
 struct OffsetIndices <: AbstractVector{Int}
     data::Vector{Int}
 end
-Base.axes(x::OffsetIndices) = (2:length(x.data) + 1,)
+Base.axes(x::OffsetIndices) = (2:(length(x.data) + 1),)
 Base.size(x::OffsetIndices) = size(x.data)
 Base.getindex(x::OffsetIndices, i::Int) = x.data[i - 1]
 
@@ -247,11 +253,13 @@ Base.getindex(x::OffsetIndices, i::Int) = x.data[i - 1]
     idxs[1] = 4
     @test SU.unwrap_const(arguments(w)[1]) == SU.RegionsT([SU.ShapeVecT((1:20,)), SU.ShapeVecT((2:3,)), SU.ShapeVecT((19:19,))])
     @test isequal(collect(w), [i == 2 ? x[1] : i == 3 ? x[2] : i == 19 ? x[3] : u[i] for i in 1:20])
-    @test isequal(w, @makearray w[1:20] begin
-        w[1:20] => u
-        w[2:3] => x[1:2]
-        w[19:19] => x[3:3]
-    end)
+    @test isequal(
+        w, @makearray w[1:20] begin
+            w[1:20] => u
+            w[2:3] => x[1:2]
+            w[19:19] => x[3:3]
+        end
+    )
     @test isequal(SU.ArrayMaker{SymReal}(((1:20,), ([2, 3, 19],)), (u, x)), w)
 
     uv, vv = collect(1.0:20), collect(10.0:10:200)

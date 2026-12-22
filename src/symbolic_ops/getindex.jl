@@ -318,7 +318,9 @@ function __stable_getindex(arr::BasicSymbolic{T}, sidxs::StableIndex{I}) where {
     type = eltype(symtype(arr))::TypeT
     newshape = ShapeVecT()
     @match arr begin
-        BSImpl.ArrayOp(; output_idx, expr, ranges, reduce, term) => begin
+        # A symbolic position into a ranged output becomes a `getindex` term, which generated
+        # code evaluates correctly only if it honours the ranges.
+        BSImpl.ArrayOp(; output_idx, expr, ranges, reduce, term) && if !(any(((newidx, outidx),) -> unwrap_const(newidx) isa BasicSymbolic{T} && haskey(ranges, outidx), zip(idxs, output_idx)) && !has_mapreduce_init(term) && Code.honours_ranges(expr, reduce)) end => begin
             subrules = Dict{BasicSymbolic{T}, Union{BasicSymbolic{T}, Int}}()
             empty!(subrules)
             idxsym_idx = 1
@@ -326,13 +328,13 @@ function __stable_getindex(arr::BasicSymbolic{T}, sidxs::StableIndex{I}) where {
             for (i, (newidx, outidx)) in enumerate(zip(idxs, output_idx))
                 if outidx isa BasicSymbolic{T}
                     if haskey(ranges, outidx)
-                        subrules[outidx] = ranges[outidx][newidx]
+                        subrules[outidx] = ranges[outidx][unwrap_const(newidx)]
                     else
                         subrules[outidx] = newidx
                     end
                 end
             end
-            new_expr = reduce_eliminated_idxs(expr, output_idx, ranges, reduce)
+            new_expr = reduce_eliminated_idxs(expr, output_idx, ranges, reduce, term)
             result = substitute(new_expr, subrules; filterer = !isarrayop)
             return result
         end
@@ -344,6 +346,23 @@ function __stable_getindex(arr::BasicSymbolic{T}, sidxs::StableIndex{I}) where {
             return BSImpl.Term{T}(getindex, args; type, shape = newshape)
         end
     end
+end
+
+# A `mapreduce` `init` is kept only in the stored term (`nothing` if there is none).
+function mapreduce_init(term)
+    while term isa BasicSymbolic && iscall(term) && operation(term) === getindex
+        term = arguments(term)[1]
+    end
+    return term isa BasicSymbolic && iscall(term) && operation(term) isa Mapreducer ? operation(term).init : nothing
+end
+
+# An empty sum over the ArrayOp would ignore the `init`.
+has_mapreduce_init(term) = mapreduce_init(term) !== nothing
+
+function reduce_eliminated_idxs(expr, output_idx, ranges, reduce, term)
+    reduced = reduce_eliminated_idxs(expr, output_idx, ranges, reduce)
+    init = mapreduce_init(term)
+    return init === nothing ? reduced : reduce(init, reduced)
 end
 
 function _getindex(::Type{T}, arr::BasicSymbolic{T}, idxs::Union{BasicSymbolic{T}, Int, AbstractRange{Int}, Colon}...) where {T}
@@ -411,7 +430,7 @@ function _getindex(::Type{T}, arr::BasicSymbolic{T}, idxs::Union{BasicSymbolic{T
                     end
                 end
             end
-            new_expr = reduce_eliminated_idxs(expr, output_idx, ranges, reduce)
+            new_expr = reduce_eliminated_idxs(expr, output_idx, ranges, reduce, term)
             result = substitute(new_expr, subrules; filterer = !isarrayop)
             return result
         end
@@ -430,24 +449,44 @@ function _getindex(::Type{T}, arr::BasicSymbolic{T}, idxs::Union{BasicSymbolic{T
     end
     @match arr begin
         BSImpl.ArrayOp(; output_idx, expr, ranges, reduce, term) => begin
+            # Each sliced copy of a repeated output index would be renamed and loop on its own.
+            if any(x -> x isa Union{Colon, AbstractRange}, idxs) && !allunique(filter(x -> x isa BasicSymbolic{T}, output_idx))
+                throw(ArgumentError("Slicing an `ArrayOp` with a repeated output index is not supported; index its elements with integers instead."))
+            end
             subrules = Dict{BasicSymbolic{T}, Union{BasicSymbolic{T}, Int}}()
             empty!(subrules)
             new_output_idx = OutIdxT{T}()
             new_ranges = RangesT{T}()
             idxsym_idx = 1
             idxsym = idxs_for_arrayop(T)
+            default_ranges = RangesT{T}()
+            Code.unidealize_indices(expr, RangesT{T}(), default_ranges)
+            colon_ranges = RangesT{T}()
+            # Renaming an output index to one of these would capture it.
+            is_reduction_idx = k -> !any(isequal(k), output_idx) &&
+                (haskey(ranges, k) || query(isequal(k), expr))
             for (i, (newidx, outidx)) in enumerate(zip(idxs, output_idx))
                 if outidx isa Int
                     newidx isa Colon && push!(new_output_idx, outidx)
                 elseif outidx isa BasicSymbolic{T}
                     if newidx isa Colon
+                        while is_reduction_idx(idxsym[idxsym_idx])
+                            idxsym_idx += 1
+                        end
                         new_out_idx = idxsym[idxsym_idx]
                         if !isequal(outidx, new_out_idx)
                             subrules[outidx] = new_out_idx
                         end
                         push!(new_output_idx, new_out_idx)
                         idxsym_idx += 1
+                        # An implicit range is positions, which are the values only on a
+                        # one-based axis.
+                        r = get(ranges, outidx, sh isa ShapeVecT && first(sh[i]) == 1 ? get(default_ranges, outidx, nothing) : nothing)
+                        r === nothing || (colon_ranges[new_out_idx] = r)
                     elseif newidx isa AbstractRange{Int}
+                        while is_reduction_idx(idxsym[idxsym_idx])
+                            idxsym_idx += 1
+                        end
                         new_out_idx = idxsym[idxsym_idx]
                         if !isequal(outidx, new_out_idx)
                             subrules[outidx] = new_out_idx
@@ -474,11 +513,20 @@ function _getindex(::Type{T}, arr::BasicSymbolic{T}, idxs::Union{BasicSymbolic{T
                 end
             end
             if isempty(new_output_idx)
-                new_expr = reduce_eliminated_idxs(expr, output_idx, ranges, reduce)
+                new_expr = reduce_eliminated_idxs(expr, output_idx, ranges, reduce, term)
                 result = substitute(new_expr, subrules; filterer = !isarrayop)
                 return result
             else
                 new_expr = substitute(expr, subrules; filterer = !isarrayop)
+                # Where generated code honours the slice's ranges, keep them all explicit, since
+                # fixing an output index can cancel an index or the accesses that give it its
+                # range. Otherwise slice as before.
+                if !has_mapreduce_init(term) && Code.honours_ranges(new_expr, reduce)
+                    merge!(new_ranges, colon_ranges)
+                    for (k, r) in merge(default_ranges, ranges)
+                        any(isequal(k), output_idx) || (new_ranges[k] = r)
+                    end
+                end
                 if term !== nothing
                     term = getindex(term, idxs...)
                 end

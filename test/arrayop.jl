@@ -510,6 +510,274 @@ end
     @test isequal(x[1:2][2], x[2])
 end
 
+@testset "colon slice of a range slice keeps the range" begin
+    @syms M[1:6, 1:2] u[1:6] k::Int
+    Mv = [10.0i + j for i in 1:6, j in 1:2]
+    uv = [1.0i for i in 1:6]
+
+    sliced = M[2:5, :][:, :]
+    @test isequal(sliced[2, 1], M[3, 1])
+    @test isequal(scalarize(sliced), [M[i, j] for i in 2:5, j in 1:2])
+    @test isequal(sliced[2, :][1], M[3, 1])
+    @test isequal(scalarize(sliced[2, :]), [M[3, 1], M[3, 2]])
+    @test isequal(M[2:5, :][:, 2][1], M[2, 2])
+    @test isequal(M[2:5, 1:2][:, 1][2], M[3, 1])
+    @test isequal(M[1:2:5, :][:, :][2, 1], M[3, 1])
+
+    @test isequal(scalarize(u[2:6][:]), [u[i] for i in 2:6])
+    @test isequal(scalarize((@arrayop (i,) u[i] i in 6:-2:2)[:]), [u[6], u[4], u[2]])
+    @test isequal(u[6:-1:2][:][1], u[6])
+    @test isequal(u[2:6][:][:][1], u[2])
+    @test isequal(u[2:6][:][2:3][1], u[3])
+    @test isequal(substitute(u[2:6][:][k], Dict(k => 1); fold = Val(true)), u[2])
+
+    generated = eval(toexpr(Func([M], [], sliced[2, :])))
+    @test Base.invokelatest(generated, Mv) == Mv[2:5, :][:, :][2, :]
+    generated = eval(toexpr(Func([u], [], u[2:6][:])))
+    @test Base.invokelatest(generated, uv) == uv[2:6][:]
+end
+
+@testset "codegen writes an explicit output range to one-based positions" begin
+    @syms a[1:4] b[1:6] A[1:3, 1:4]
+    av = [11.0, 22.0, 33.0, 44.0]
+    bv = 10.0 .* (1:6)
+    Av = [10.0i + j for i in 1:3, j in 1:4]
+    op = @arrayop (i,) b[i]
+    opA = @arrayop (i, j) A[i, j]
+    wide = typemin(Int):typemax(Int):typemax(Int)
+    wide_reversed = typemax(Int):-typemax(Int):typemin(Int)
+
+    cases = (
+        ([a], [av], (@arrayop (i,) a[1 + mod(i - 1, 2)] i in 3:6)[:], [11.0, 22.0, 11.0, 22.0]),
+        ([a], [av], (@arrayop (i,) a[1 + mod(i - 1, 2)] i in 3:6), [11.0, 22.0, 11.0, 22.0]),
+        ([b], [bv], op[6:-1:1][:], reverse(bv)),
+        ([b], [bv], op[1:2:5][:], bv[1:2:5]),
+        ([b], [bv], (@arrayop (i,) b[i] i in 6:-2:2), bv[6:-2:2]),
+        ([b], [bv], op[2:6][2:3], bv[3:4]),
+        ([A], [Av], opA[3:-1:1, 2:3][:, :], Av[3:-1:1, 2:3]),
+        ([A], [Av], opA[2:3, :][:, 1], Av[2:3, 1]),
+        ([A], [Av], (@arrayop (i, 1) A[i, 2] i in 2:3), reshape(Av[2:3, 2], 2, 1)),
+        ([A], [Av], (@arrayop (i,) A[i, j] i in 2:3), vec(sum(Av[2:3, :]; dims = 2))),
+        ([A], [Av], (@arrayop (i,) A[i, j] i in 3:-1:2 j in 2:3), vec(sum(Av[3:-1:2, 2:3]; dims = 2))),
+        ([a], [av], (@arrayop (i,) a[1 + mod(i, 2)] i in wide), [av[1 + mod(i, 2)] for i in wide]),
+        ([a], [av], (@arrayop (i,) a[1 + mod(i, 2)] i in wide_reversed), [av[1 + mod(i, 2)] for i in wide_reversed]),
+    )
+    for (args, values, expr, expected) in cases
+        thunk = Func(args, [], expr)
+        legacy = toexpr(thunk)
+        fast = Code.fast_toexpr(thunk, Code.IRStructure{SymReal}(), Dict{Any, Any}())
+        @test Base.invokelatest(eval(legacy), values...) == expected
+        @test Base.invokelatest(eval(fast), values...) == expected
+    end
+end
+
+@testset "slicing a sum keeps its reduction ranges" begin
+    @syms A[1:3, 1:4] b[1:3]
+    Av = [10.0i + j for i in 1:3, j in 1:4]
+    bv = [1.0, 2.0, 3.0]
+    values = merge(Dict(A[i, j] => Av[i, j] for i in 1:3, j in 1:4), Dict(b[i] => bv[i] for i in 1:3))
+    evaluate(x) = SymbolicUtils.unwrap_const(substitute(x, values; fold = Val(true)))
+    rowsums(rows, cols) = [sum(Av[i, cols]) for i in rows]
+    r = @arrayop (i,) A[i, j] i in 2:3 j in 2:3
+    r2 = @arrayop (i,) A[i, j] j in 2:3
+    t = @arrayop (i, j) A[i, j] * A[i, k] j in 2:3 k in 3:4
+    # Fixing `i = 2` cancels every occurrence of `j`, which the sum must still count.
+    c = @arrayop (i, l) (A[i, j] - A[2, j] + b[l]) i in 2:3 j in 1:4
+    c2 = @arrayop (i, l) (A[i, j] - A[2, j] + b[l]) i in 2:3
+    # Here `j` survives, but no access is left to give it a range.
+    c3 = @arrayop (i, l) (A[i, j] - A[1, j] + j * b[l]) l in 2:3
+    empty = @arrayop (i, l) (A[i, j] - A[1, j] + (i - 1) * b[l]) j in 2:1
+    cases = (
+        (r[:], rowsums(2:3, 2:3)),
+        (r[2:-1:1], rowsums(3:-1:2, 2:3)),
+        (r[:][2:-1:1], rowsums(3:-1:2, 2:3)),
+        (r2[2:3], rowsums(2:3, 2:3)),
+        (r2[:][3:-1:2], rowsums(3:-1:2, 2:3)),
+        (t[2, :], [sum(Av[2, j] * Av[2, k] for k in 3:4) for j in 2:3]),
+        (c[1, :], 4 .* bv),
+        (c[:, :][1, :], 4 .* bv),
+        (c2[1, :], 4 .* bv),
+        (c2[:, 2:3][1, :], 4 .* bv[2:3]),
+        (c3[1, :], 10 .* bv[2:3]),
+        (empty[1, 1:3], zeros(3)),
+        ((@arrayop (i,) A[i, j] i in 2:3 j in 2:1)[:], zeros(2)),
+        ((@arrayop (i, l) (A[i, j] - A[2, j] + b[l]) i in 2:3 j in 2:1)[1, :], zeros(3)),
+    )
+    for (expr, expected) in cases
+        @test [evaluate(expr[k]) for k in eachindex(expected)] == expected
+        @test evaluate.(scalarize(expr)) == expected
+        thunk = Func([A, b], [], expr)
+        @test Base.invokelatest(eval(toexpr(thunk)), Av, bv) == expected
+        @test Base.invokelatest(eval(Code.fast_toexpr(thunk, Code.IRStructure{SymReal}(), Dict{Any, Any}())), Av, bv) == expected
+    end
+end
+
+@testset "sum and map over a ranged colon slice" begin
+    @syms x[1:5] M[1:4, 1:3]
+    xv = [1.0, 10.0, 100.0, 1000.0, 10000.0]
+    Mv = [10.0i + j for i in 1:4, j in 1:3]
+
+    @test isequal(scalarize(sum(x[1:5][:])), x[1] + x[2] + x[3] + x[4] + x[5])
+    @test isequal(scalarize(map(sin, x[1:3][:])), [sin(x[1]), sin(x[2]), sin(x[3])])
+    @test isequal(scalarize(sum(x[2:4])), x[2] + x[3] + x[4])
+    @test isequal(scalarize(sum(x[4:-1:2][:])), x[2] + x[3] + x[4])
+    @test isequal(scalarize(map(sin, x[4:-1:2][:])), [sin(x[4]), sin(x[3]), sin(x[2])])
+    @test isequal(scalarize(prod(x[4:-1:2][:])), x[2] * x[3] * x[4])
+    @test isequal(scalarize(maximum(x[2:4][:])), max(max(x[2], x[3]), x[4]))
+    @test isequal(scalarize(mapreduce(sin, +, x[4:-1:2][:])), sin(x[2]) + sin(x[3]) + sin(x[4]))
+    @test isequal(scalarize(sin.(x[4:-1:2][:])), [sin(x[4]), sin(x[3]), sin(x[2])])
+    @test isequal(scalarize(x[2:4][:] .+ x[3:5][:]), [x[2] + x[3], x[3] + x[4], x[4] + x[5]])
+    @test isequal(scalarize(sum(x[2:5][:][2:3])), x[3] + x[4])
+    @test isequal(scalarize(map(sin, x[5:-1:1][:][2:3])), [sin(x[4]), sin(x[3])])
+    @test isequal(scalarize(sum(x[2:5][:][2])), x[3])
+    @test isequal(scalarize(sum(M[2:3, :][:, :]; dims = 1)), [M[2, j] + M[3, j] for _ in 1:1, j in 1:3])
+    @test isequal(scalarize(sum(M[3:-1:2, :][:, :]; dims = 2)), [sum(M[i, j] for j in 1:3) for i in 3:-1:2, _ in 1:1])
+    @test isequal(scalarize(map(sin, M[3:-1:2, 2:3][:, :])), [sin(M[i, j]) for i in 3:-1:2, j in 2:3])
+    @test isequal(scalarize(sum(M[3:-1:2, 2:3][:, :])), M[2, 2] + M[2, 3] + M[3, 2] + M[3, 3])
+
+    cases = (
+        ([x], [xv], sum(x[2:4][:]), sum(xv[2:4])),
+        ([x], [xv], sum(x[4:-1:2][:]), sum(xv[4:-1:2])),
+        ([x], [xv], map(sin, x[2:4][:]), sin.(xv[2:4])),
+        ([x], [xv], map(sin, x[4:-1:2][:]), sin.(xv[4:-1:2])),
+        ([x], [xv], prod(x[4:-1:2][:]), prod(xv[4:-1:2])),
+        ([x], [xv], maximum(x[2:4][:]), maximum(xv[2:4])),
+        ([x], [xv], sin.(x[4:-1:2][:]), sin.(xv[4:-1:2])),
+        ([x], [xv], sum(x[2:5][:][2:3]), sum(xv[3:4])),
+        ([M], [Mv], sum(M[3:-1:2, :][:, :]; dims = 2), sum(Mv[3:-1:2, :]; dims = 2)),
+        ([M], [Mv], map(sin, M[3:-1:2, 2:3][:, :]), sin.(Mv[3:-1:2, 2:3])),
+    )
+    for (args, values, expr, expected) in cases
+        thunk = Func(args, [], expr)
+        legacy = toexpr(thunk)
+        fast = Code.fast_toexpr(thunk, Code.IRStructure{SymReal}(), Dict{Any, Any}())
+        @test Base.invokelatest(eval(legacy), values...) == expected
+        @test Base.invokelatest(eval(fast), values...) == expected
+    end
+end
+
+@testset "an empty slice of an ArrayOp with a ranged reduction" begin
+    @syms A[1:3, 1:4]
+    Av = [10.0i + j for i in 1:3, j in 1:4]
+    op = @arrayop (i,) A[i, j] i in 2:1 j in 2:3
+    r = @arrayop (i,) A[i, j] j in 2:3
+    t = @arrayop (i, j) A[i, j] * A[i, k] j in 2:3 k in 3:4
+    @test size(op[:]) == (0,)
+    @test isempty(scalarize(op[:]))
+    @test size(r[1:0]) == (0,)
+    @test isempty(scalarize(r[1:0]))
+    @test size(t[1:0, :]) == (0, 2)
+    @test isempty(scalarize(t[1:0, :]))
+    for (expr, sz) in ((op[:], (0,)), (r[1:0], (0,)), (t[1:0, :], (0, 2)))
+        thunk = Func([A], [], expr)
+        @test size(Base.invokelatest(eval(toexpr(thunk)), Av)) == sz
+        @test size(Base.invokelatest(eval(Code.fast_toexpr(thunk, Code.IRStructure{SymReal}(), Dict{Any, Any}())), Av)) == sz
+    end
+end
+
+# Generated code starts every reduction from a zeroed buffer, which is wrong for `max`, `min`
+# and `*` (#1159). Ranged outputs that used to throw must not start returning those zeros.
+@testset "a non-sum reduction into a ranged output still throws in generated code" begin
+    @syms A[1:3, 1:2]
+    Av = [-1.0 -2.0; -3.0 -4.0; -5.0 -6.0]
+    generators = (expr -> toexpr(Func([A], [], expr)),
+        expr -> Code.fast_toexpr(Func([A], [], expr), Code.IRStructure{SymReal}(), Dict{Any, Any}()))
+    function throws(build)
+        for generate in generators
+            @test_throws BoundsError Base.invokelatest(eval(generate(build())), Av)
+        end
+    end
+    for red in (max, min, *)
+        op(r) = eval(:(@arrayop (i,) $A[i, j] i in $r reduce = $red))
+        full = eval(:(@arrayop (i,) $A[i, j] reduce = $red))
+        for r in (2:3, 3:-1:2), slice in (nothing, :, 1:2, 2:-1:1)
+            throws(() -> slice === nothing ? op(r) : op(r)[slice])
+        end
+        for r in (1:2, 2:-1:1)
+            throws(() -> op(r)[:])
+        end
+        for build in (() -> full[2:3], () -> op(1:3)[2:3], () -> op(3:-1:1)[1:2])
+            throws(build)
+        end
+        @test isequal(op(1:2)[:][1], red(A[1, 1], A[1, 2]))
+    end
+    # A full-axis reduction did not throw before, and still does not.
+    full = @arrayop (i,) A[i, j] reduce = max
+    for generate in generators
+        @test_broken Base.invokelatest(eval(generate(full)), Av) == [-1.0, -3.0, -5.0]
+        @test Base.invokelatest(eval(generate(maximum(A; dims = 1)[1, :])), -Av) == [5.0, 6.0]
+        @test Base.invokelatest(eval(generate(maximum(A; dims = 1)[1, 2:-1:1][:])), -Av) == [6.0, 5.0]
+    end
+    @test size((@arrayop (i, k) A[i, j] * A[k, j] i in 2:-1:1 reduce = max)[:, 1:0]) == (2, 0)
+end
+
+@testset "slicing keeps an explicit reduction range" begin
+    @syms B[1:3, 1:4]
+    Bv = [10.0i + j for i in 1:3, j in 1:4]
+    want = vec(sum(Bv[:, 2:3]; dims = 2))
+    r = @arrayop (i,) B[i, j] j in 2:3
+    for slice in (r[:], r[:][:])
+        @test isequal([slice[k] for k in 1:3], [B[k, 2] + B[k, 3] for k in 1:3])
+        thunk = Func([B], [], slice)
+        @test Base.invokelatest(eval(toexpr(thunk)), Bv) == want
+        @test Base.invokelatest(eval(Code.fast_toexpr(thunk, Code.IRStructure{SymReal}(), Dict{Any, Any}())), Bv) == want
+    end
+    g = @arrayop (i, k) (B[i, j] + B[k, j]) j in 2:3
+    for (slice, expected) in ((r[:][2:3], want[2:3]), (r[:][3:-1:1], want[3:-1:1]), (g[2, :][2:3], want[2] .+ want[2:3]))
+        thunk = Func([B], [], slice)
+        @test Base.invokelatest(eval(toexpr(thunk)), Bv) == expected
+        @test Base.invokelatest(eval(Code.fast_toexpr(thunk, Code.IRStructure{SymReal}(), Dict{Any, Any}())), Bv) == expected
+    end
+    @test isequal(g[2, :][1], g[2, 1])
+end
+
+@testset "slicing renames an output index without capturing a reduced one" begin
+    for n in (3, 4)
+        @syms A[1:3, 1:n]
+        Av = [10.0i + j for i in 1:3, j in 1:n]
+        total = sum(A; dims = 1)
+        for (slice, cols) in ((total[1, 2:3], 2:3), (total[1, :], 1:n))
+            @test isequal([slice[k] for k in eachindex(cols)], [total[1, j] for j in cols])
+            thunk = Func([A], [], slice)
+            @test Base.invokelatest(eval(toexpr(thunk)), Av) == vec(sum(Av; dims = 1))[cols]
+            @test Base.invokelatest(eval(Code.fast_toexpr(thunk, Code.IRStructure{SymReal}(), Dict{Any, Any}())), Av) == vec(sum(Av; dims = 1))[cols]
+        end
+    end
+end
+
+@testset "slicing keeps an unused reduction range" begin
+    @syms a[1:3]
+    av = [10.0, 20.0, 30.0]
+    op = @arrayop (i,) (a[i] + a[j] - a[j]) i in 1:2 j in 1:1
+    @test isequal(scalarize(op[:]), [a[1], a[2]])
+    thunk = Func([a], [], op[:])
+    @test Base.invokelatest(eval(toexpr(thunk)), av) == av[1:2]
+    @test Base.invokelatest(eval(Code.fast_toexpr(thunk, Code.IRStructure{SymReal}(), Dict{Any, Any}())), av) == av[1:2]
+    twice = @arrayop (i,) (a[i] + a[j] - a[j]) i in 1:2 j in 1:2
+    @test isequal(twice[:][2], twice[2])
+end
+
+@testset "symbolic reductions keep a mapreduce init" begin
+    @syms x[1:5]
+    xv = [1.0, 10.0, 100.0, 1000.0, 10000.0]
+    values = Dict(x[i] => xv[i] for i in 1:5)
+    for (expr, expected) in ((sum(x; init = 7), sum(xv) + 7), (sum(x[2:4]; init = 7), sum(xv[2:4]) + 7),
+            (prod(x[4:-1:2][:]; init = 2), 2 * prod(xv[2:4])), (maximum(x[2:4]; init = 1e9), 1e9))
+        @test SymbolicUtils.unwrap_const(substitute(scalarize(expr), values; fold = Val(true))) == expected
+        thunk = Func([x], [], expr)
+        @test Base.invokelatest(eval(toexpr(thunk)), xv) == expected
+        @test Base.invokelatest(eval(Code.fast_toexpr(thunk, Code.IRStructure{SymReal}(), Dict{Any, Any}())), xv) == expected
+    end
+end
+
+@testset "slicing a repeated output index throws" begin
+    @syms x[1:4]
+    d = @arrayop (i, i) x[i] i in 2:3
+    @test_throws ArgumentError d[:, :]
+    @test_throws ArgumentError d[1, :]
+    @test_throws ArgumentError d[1:2, 1:2]
+end
+
 @testset "ArrayOp with a literal output index can be rebuilt" begin
     @syms A[1:3] B[1:3]
     i = idxs_for_arrayop(SymReal)[1]

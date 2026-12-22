@@ -376,3 +376,5 @@ end
     # end to end: simplify must not throw, and the value must be preserved
     @test isequal(expand(simplify(single)), U^2)
 end
+
+include("power_sums.jl")

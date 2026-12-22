@@ -1575,6 +1575,65 @@ end
     @test evaluate(OptimizationRule("ReplaceSin", detect_sin, replace_sin, 1, (; f = exp))) ≈ exp(0.5)
 end
 
+@testset "`apply_optimization_rules` on root indices" begin
+    @syms a::Real b::Real c::Real
+    rule = OptimizationRule("ReplaceSin", detect_sin, replace_sin, 1)
+    function a_to_c(ir, expr, matches)
+        new_ir = copy(ir)
+        replace_node!(new_ir, a, c)
+        return new_ir, expr
+    end
+    leaf = OptimizationRule("AToC", (ir, expr) -> haskey(ir, a) ? [SinMatch(ir[a])] : nothing, a_to_c, 1)
+
+    ir = IRStructure{SymReal}()
+    root = populate_ir!(ir, sin(a))
+    new_ir, node = Code.apply_optimization_rules(ir, [rule]; roots = root)
+    @test isequal(node, cos(a)) && node === new_ir[root]
+    @test isequal(last(Code.apply_optimization_rules(ir, [leaf]; roots = Int(root))), sin(c))
+    ir = IRStructure{SymReal}()
+    root = populate_ir!(ir, exp(sin(a)) + 1)
+    @test isequal(last(Code.apply_optimization_rules(ir, [rule]; roots = root)), exp(cos(a)) + 1)
+
+    ir = IRStructure{SymReal}()
+    roots = populate_ir!(ir, [sin(a) + 1, b, cos(b) * b])
+    nodes = last(Code.apply_optimization_rules(ir, [rule]; roots))
+    @test isequal(nodes, [cos(a) + 1, b, cos(b) * b])
+    roots = populate_ir!(ir, [sin(a) b; a sin(b) * a])
+    nodes = last(Code.apply_optimization_rules(ir, [rule]; roots))
+    @test nodes isa Matrix && isequal(nodes, [cos(a) b; a cos(b) * a])
+
+    function fresh(ir, expr, matches)
+        new_ir = IRStructure{SymReal}()
+        populate_ir!(new_ir, exp(b) + b)
+        return new_ir, new_ir[populate_ir!(new_ir, tan(expr))]
+    end
+    fresh_rule = OptimizationRule("Fresh", (ir, expr) -> [SinMatch(1)], fresh, 2)
+    ir = IRStructure{SymReal}()
+    root = populate_ir!(ir, sin(a))
+    new_ir, node = Code.apply_optimization_rules(ir, [fresh_rule]; roots = root)
+    @test node === tan(sin(a)) && node === new_ir[length(new_ir)] && !isequal(new_ir[root], node)
+    @test isequal(last(Code.apply_optimization_rules(ir, [fresh_rule, rule]; roots = root)), tan(cos(a)))
+    collapse = OptimizationRule("Collapse", detect_sin, (ir, expr, matches) -> fresh(ir, sum(expr), matches), 1)
+    @test isequal(last(Code.apply_optimization_rules(ir, [collapse]; roots = populate_ir!(ir, [sin(a), b]))), tan(sin(a) + b))
+
+    ir = IRStructure{SymReal}()
+    unchanged = cos(b) * b
+    roots = populate_ir!(ir, [unchanged, sin(a) + b])
+    @test last(Code.apply_optimization_rules(ir, nothing; roots = roots[1])) === unchanged
+    @test last(Code.apply_optimization_rules(ir, [rule]; roots = roots[1])) === unchanged
+    nodes = last(Code.apply_optimization_rules(ir, [rule]; roots))
+    @test nodes[1] === unchanged && isequal(nodes[2], cos(a) + b)
+
+    shared(x) = foldl((e, _) -> sin(e) + cos(e), 1:40; init = x)
+    ir = IRStructure{SymReal}()
+    root = populate_ir!(ir, shared(a))
+    small = IRStructure{SymReal}()
+    Code.apply_optimization_rules(small, [leaf]; roots = populate_ir!(small, sin(a) + cos(a)))
+    t = @elapsed node = last(Code.apply_optimization_rules(ir, [leaf]; roots = root))
+    @test t < 1
+    @test node === shared(c)
+end
+
 detect_let(expr::Code.Let, state) = map(SinMatch, eachindex(expr.pairs))
 detect_let(expr::Code.Let, state, options) = detect_let(expr, state)
 

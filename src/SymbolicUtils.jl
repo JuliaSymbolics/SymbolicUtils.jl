@@ -187,6 +187,7 @@ include("rewriters.jl")
 # Convert to an efficient multi-variate polynomial representation
 import DynamicPolynomials
 export expand
+include("packed_poly.jl")
 include("polyform.jl")
 
 # Term ordering

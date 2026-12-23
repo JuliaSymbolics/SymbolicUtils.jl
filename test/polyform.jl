@@ -45,6 +45,16 @@ end
     @syms A::Vector{Real}
     # test that the following works
     expand(Term{SymReal}(getindex, [A, 3]; type = Real) - 3)
+
+    # packed-polynomial backend: distribution over nested products, powers and
+    # cancellation across many variables (term ordering is not canonical).
+    @test isequal(expand((a + b) * (a - b)), a^2 - b^2)
+    @test isequal(expand((a + b) * (a - b) * (a + b)^2), a^4 + 2(a^3)*b - 2a*(b^3) - b^4)
+    @test unwrap_const(expand((a + b - a - b)^5)) == 0
+    @test isequal(expand(2(a + b)^2), 2(a^2) + 4a * b + 2(b^2))
+    @test isequal(expand((a + 1) * (b + 1) * (c + 1) * (d + 1)),
+                  1 + a + b + c + d + a*b + a*c + a*d + b*c + b*d + c*d +
+                  a*b*c + a*b*d + a*c*d + b*c*d + a*b*c*d)
 end
 
 @testset "simplify_fractions with quick-cancel" begin

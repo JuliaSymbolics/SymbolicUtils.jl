@@ -255,6 +255,13 @@ let
     # angles/translations each step; component ends a ~2^k-term expanded sum
     arith["affine_chain_k10"] = @benchmarkable bench_affine_chain(10)
 
+    # dense degree-8 polynomial in 6 atoms: the expand benchmark where the
+    # per-term allocation of the polynomial backend dominates. ~11k output
+    # terms.
+    @syms _ex_y::Real _ex_z::Real _ex_w::Real
+    deg8_expr = (x^2 + 2*_ex_y + 3*_ex_z + _ex_y*_ex_z + x*_ex_y*_ex_z - x^2*_ex_z + x*_ex_w + a + b + 1)^8
+    arith["expand_deg8_dense"] = @benchmarkable SymbolicUtils.expand($deg8_expr) evals=1
+
     # scalarize caches its result, so each sample starts from an empty cache
     @syms _mv_L[1:512, 1:512]::Real _mv_u[1:512]::Real
     arith["scalarize_matvec_n512"] = @benchmarkable SymbolicUtils.scalarize($(_mv_L * _mv_u)) setup = (SymbolicUtils.clear_cache!(SymbolicUtils.scalarize_cached)) evals = 1

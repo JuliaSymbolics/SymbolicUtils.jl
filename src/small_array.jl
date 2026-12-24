@@ -37,7 +37,7 @@ _unreachable() = error("Unreachable reached.")
 
 Base.@propagate_inbounds function Base.getindex(x::Backing, i::Int)
     @boundscheck 1 <= i <= x.len
-    if i == 1
+    return if i == 1
         x.x1
     elseif i == 2
         x.x2
@@ -61,7 +61,7 @@ end
 
 Base.@propagate_inbounds function Base.setindex!(x::Backing, v, i::Int)
     @boundscheck 1 <= i <= x.len
-    if i == 1
+    return if i == 1
         setfield!(x, :x1, v)
     elseif i == 2
         setfield!(x, :x2, v)
@@ -74,7 +74,7 @@ Base.@propagate_inbounds function Base.push!(x::Backing{T}, v::T) where {T}
     @boundscheck x.len < 3
     x.len += 1
     x[x.len] = v
-    x
+    return x
 end
 
 Base.@propagate_inbounds function Base.pop!(x::Backing{T}) where {T}
@@ -82,7 +82,7 @@ Base.@propagate_inbounds function Base.pop!(x::Backing{T}) where {T}
     v = x[x.len]
     x[x.len] = defaultval(T)
     x.len -= 1
-    v
+    return v
 end
 
 function Base.any(f::F, x::Backing) where {F <: Function}
@@ -95,7 +95,7 @@ function Base.any(f::F, x::Backing) where {F <: Function}
     elseif x.len == 3
         return f(x.x1) || f(x.x2) || f(x.x3)
     end
-    _unreachable()
+    return _unreachable()
 end
 
 function Base.all(f::F, x::Backing) where {F <: Function}
@@ -108,7 +108,7 @@ function Base.all(f::F, x::Backing) where {F <: Function}
     elseif x.len == 3
         return f(x.x1) && f(x.x2) && f(x.x3)
     end
-    _unreachable()
+    return _unreachable()
 end
 
 function Base.map(f::F, x::Backing{T}) where {F, T}
@@ -130,7 +130,7 @@ function Base.map(f::F, x::Backing{T}) where {F, T}
         _T = Base.promote_typejoin(_T, typeof(x3))
         return Backing{_T}(x1, x2, x3)
     end
-    _unreachable()
+    return _unreachable()
 end
 
 function Base.empty!(x::Backing{T}) where {T}
@@ -162,7 +162,7 @@ function Base.copy(x::Backing{T}) where {T}
     elseif x.len == 3
         return Backing{T}(x.x1, x.x2, x.x3)
     end
-    _unreachable()
+    return _unreachable()
 end
 
 function Base.resize!(x::Backing, sz::Integer)
@@ -237,7 +237,7 @@ mutable struct SmallVec{T, V <: AbstractVector{T}} <: AbstractVector{T}
 
     function SmallVec{T}(x::AbstractVector{T}) where {T}
         V = typeof(x)
-        if length(x) < 4
+        return if length(x) < 4
             new{T, V}(Backing{T}(x...))
         else
             new{T, V}(x)
@@ -245,15 +245,15 @@ mutable struct SmallVec{T, V <: AbstractVector{T}} <: AbstractVector{T}
     end
 
     function SmallVec{T, V}(x::Backing{T}) where {T, V}
-        new{T, V}(x)
+        return new{T, V}(x)
     end
 
     function SmallVec{T, V}() where {T, V}
-        new{T, V}(Backing{T}())
+        return new{T, V}(Backing{T}())
     end
 
     function SmallVec{T, V}(x::Union{Tuple, AbstractVector}) where {T, V}
-        if length(x) <= 3
+        return if length(x) <= 3
             new{T, V}(Backing{T}(x...))
         else
             new{T, V}(V(x isa Tuple ? collect(x) : x))
@@ -277,7 +277,7 @@ Base.isempty(x::SmallVec) = isempty(x.data)
 Base.@propagate_inbounds Base.getindex(x::SmallVec, i::Int) = x.data[i]
 Base.@propagate_inbounds Base.setindex!(x::SmallVec, v, i::Int) = setindex!(x.data, v, i)
 Base.@propagate_inbounds function Base.getindex(x::SmallVec{T, V}, i::Vector{Int}) where {T, V}
-    SmallVec{T, V}(x.data[i])
+    return SmallVec{T, V}(x.data[i])
 end
 
 Base.@propagate_inbounds function Base.push!(x::SmallVec{T, V}, v::T) where {T, V}
@@ -294,7 +294,7 @@ Base.@propagate_inbounds function Base.push!(x::SmallVec{T, V}, v::T) where {T, 
         push!(buf, v)
         return x
     end
-    _unreachable()
+    return _unreachable()
 end
 
 Base.@propagate_inbounds Base.pop!(x::SmallVec) = pop!(x.data)
@@ -302,7 +302,7 @@ Base.@propagate_inbounds Base.pop!(x::SmallVec) = pop!(x.data)
 function Base.sizehint!(x::SmallVec{T, V}, n::Int; kwargs...) where {T, V}
     x.data isa Backing && return x
     sizehint!(x.data, n; kwargs...)
-    x
+    return x
 end
 
 Base.iterate(x::SmallVec, i::Int = 1) = i > length(x) ? nothing : (@inbounds x[i], i + 1)
@@ -310,7 +310,7 @@ Base.any(f::F, x::SmallVec) where {F <: Function} = any(f, x.data)
 Base.all(f::F, x::SmallVec) where {F <: Function} = all(f, x.data)
 function Base.map(f::F, x::SmallVec{T, Vector{T}}) where {F, T}
     arr = map(f, x.data)
-    SmallVec{eltype(arr),Vector{eltype(arr)}}(arr)
+    return SmallVec{eltype(arr), Vector{eltype(arr)}}(arr)
 end
 Base.empty!(x::SmallVec) = empty!(x.data)
 Base.copy(x::SmallVec{T, V}) where {T, V} = SmallVec{T, V}(copy(x.data))
@@ -346,7 +346,7 @@ buffertype(x::SmallVec) = buffertype(typeof(x))
 
 macro union_split_smallvec(svec::Symbol, body)
     svec = esc(svec)
-    quote
+    return quote
         inner = $(svec).data
         if inner isa $backingtype($svec)
             let $svec = inner

@@ -8,3 +8,4 @@ benchmark/tune.json
 scratch.jl
 profile.*
 statprof/
+benchresults/

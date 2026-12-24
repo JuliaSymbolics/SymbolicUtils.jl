@@ -1,8 +1,13 @@
 @noinline function throw_matmatpow(x, y)
-    throw(ArgumentError(LazyString(
-        "Cannot raise matrix to matrix power -",
-        " tried to raise array of shape ", x,
-        " to array of shape ", y, ".")))
+    throw(
+        ArgumentError(
+            LazyString(
+                "Cannot raise matrix to matrix power -",
+                " tried to raise array of shape ", x,
+                " to array of shape ", y, "."
+            )
+        )
+    )
 end
 
 @noinline function throw_nonmatbase(x)
@@ -92,12 +97,12 @@ end
 function _exact_coeff_pow(coeff::ExactPowerBase, b::Integer)
     fits = coeff isa Real && (isone(coeff) || coeff == -1) || _int_pow_fits(coeff, b) ||
         coeff isa Rational && _int_pow_fits(numerator(coeff), b) && _int_pow_fits(denominator(coeff), b)
-    fits && return coeff ^ b
-    R = typeof(one(coeff) ^ b)
-    r = _widen_coeff(coeff) ^ b
+    fits && return coeff^b
+    R = typeof(one(coeff)^b)
+    r = _widen_coeff(coeff)^b
     return _fits_in(R, r) ? convert(R, r) : r
 end
-_exact_coeff_pow(coeff, b) = coeff ^ b
+_exact_coeff_pow(coeff, b) = coeff^b
 
 function ^(a::BasicSymbolic{T}, b::Union{AbstractArray{<:Number}, Number, BasicSymbolic{T}}) where {T <: Union{SymReal, SafeReal}}
     if !_numeric_or_arrnumeric_symtype(a) || !_numeric_or_arrnumeric_symtype(b)
@@ -127,7 +132,7 @@ function ^(a::BasicSymbolic{T}, b::Union{AbstractArray{<:Number}, Number, BasicS
                 if _isone(coeff)
                     return Term{T}(^, ArgsT{T}((rest, Const{T}(b))); type, shape = newshape)
                 end
-                return ((coeff ^ b)::BasicSymbolic{T} * (rest ^ b)::BasicSymbolic{T})
+                return ((coeff^b)::BasicSymbolic{T} * (rest^b)::BasicSymbolic{T})
             end
             _ => return Term{T}(^, ArgsT{T}((a, Const{T}(b))); type, shape = newshape)
         end
@@ -139,14 +144,14 @@ function ^(a::BasicSymbolic{T}, b::Union{AbstractArray{<:Number}, Number, BasicS
         isone(b) && return Const{T}(a)
     end
     if b isa Real && b < 0
-        return Div{T}(1, a ^ (-b), false; type)::BasicSymbolic{T}
+        return Div{T}(1, a^(-b), false; type)::BasicSymbolic{T}
     end
     if b isa Number
         @match a begin
             BSImpl.Term(; f, args) && if f === (^) && isconst(args[2]) && symtype(args[2]) <: Number && safe_isinteger(b) end => begin
                 base, exp = args
                 exp = unwrap_const(exp)
-                return Const{T}(base ^ (exp * b))
+                return Const{T}(base^(exp * b))
             end
             BSImpl.Term(; f, args) && if f === sqrt && (safe_isinteger(b) && Int(b) % 2 == 0 || b isa Rational && numerator(b) % 2 == 0) end => begin
                 exp = safe_isinteger(b) ? (Int(b) // 2) : (b // 2)
@@ -177,13 +182,13 @@ function ^(a::BasicSymbolic{T}, b::Union{AbstractArray{<:Number}, Number, BasicS
                     factor, n = only(dict)
                     # Rebuilding `factor^n` first would overflow machine integers on evaluation.
                     if _isreal(factor) && n isa Real && iszero(mod(n, 2)) &&
-                       !(iscall(factor) && operation(factor) === abs)
+                            !(iscall(factor) && operation(factor) === abs)
                         factor = term(abs, factor; vartype = T)
                     end
                     # `n` is an abstract `Number`; the assertion keeps `^` type stable.
                     return scale * (factor^(n * b))::BasicSymbolic{T}
                 elseif coeff isa Real && coeff < 0 && !(coeff_exp isa Integer || safe_isinteger(b))
-                    coeff = (-coeff) ^ b
+                    coeff = (-coeff)^b
                     newmul = BSImpl.AddMul{T}(-1, dict, variant; shape, type)
                     # newpow = Term{T}(^, ArgsT{T}((newmul, b)); shape, type)
                     if _isone(coeff)
@@ -195,7 +200,7 @@ function ^(a::BasicSymbolic{T}, b::Union{AbstractArray{<:Number}, Number, BasicS
                 else
                     coeff = _exact_coeff_pow(coeff, coeff_exp)
                     dict = copy(dict)
-                    map!(Base.Fix1(*, b), values(dict))
+                    map!(Base.Fix1(*, b), dict.vals, dict.vals)
                     return BSImpl.AddMul{T}(coeff, dict, variant; shape, type)
                 end
             end
@@ -223,11 +228,11 @@ function ^(a::Union{Number, Matrix{<:Number}}, b::BasicSymbolic{T}) where {T}
             return Const{T}(LinearAlgebra.I(length(newshape[1])))
         end
     end
-    Term{T}(^, ArgsT{T}((Const{T}(a), b)); type, shape = newshape)
+    return Term{T}(^, ArgsT{T}((Const{T}(a), b)); type, shape = newshape)
 end
 function ^(a::Matrix{BasicSymbolic{T}}, b::BasicSymbolic{T}) where {T <: Union{SafeReal, SymReal}}
-    Const{T}(a) ^ b
+    return Const{T}(a)^b
 end
 function ^(a::BasicSymbolic{T}, b::Matrix{BasicSymbolic{T}}) where {T <: Union{SafeReal, SymReal}}
-    a ^ Const{T}(b)
+    return a^Const{T}(b)
 end

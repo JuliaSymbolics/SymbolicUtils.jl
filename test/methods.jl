@@ -1,5 +1,6 @@
 using SymbolicUtils
 using SymbolicUtils: Sym, Term, Add, Mul, node_count, symtype, BasicSymbolic, Const, ArgsT, promote_symtype, promote_shape, ShapeVecT, Unknown, array_literal, Fill, SymbolicRound, FnType, SymReal
+using SymbolicUtils: arguments, iscall, operation, unwrap_const
 using Test
 import NaNMath
 import LinearAlgebra
@@ -186,6 +187,62 @@ end
     @test promote_shape(real, ShapeVecT((1:2, 1:3))) == ShapeVecT((1:2, 1:3))
     @test promote_shape(imag, ShapeVecT((1:2,))) == ShapeVecT((1:2,))
     @test promote_shape(conj, ShapeVecT()) == ShapeVecT()
+end
+
+@testset "promote_shape for complex" begin
+    @test promote_shape(complex, ShapeVecT()) == ShapeVecT()
+    @test promote_shape(complex, ShapeVecT(), ShapeVecT()) == ShapeVecT()
+    for sha in (ShapeVecT(), Unknown(-1)), shb in (ShapeVecT(), Unknown(-1))
+        @test promote_shape(complex, sha, shb) == ShapeVecT()
+    end
+    for sh in (ShapeVecT((1:2,)), Unknown(1))
+        @test_throws ArgumentError promote_shape(complex, sh, ShapeVecT())
+        @test_throws ArgumentError promote_shape(complex, ShapeVecT(), sh)
+    end
+
+    @syms x::Real
+    ex = real(SymbolicUtils.term(complex, x, x)^0.5) + 1
+    @test SymbolicUtils.shape(ex) == ShapeVecT()
+    res = substitute(ex, Dict(x => 2.0))
+    @test SymbolicUtils.shape(res) == ShapeVecT()
+end
+
+@testset "Substitution into complex terms" begin
+    @syms x::Real z::Complex{Float64}
+    c = term(complex, x, x)
+    @test symtype(c) == Complex{Real}
+    @test_throws MethodError complex(z, x)
+    @test_throws AssertionError promote_symtype(complex, Complex{Float64}, Real)
+    @test_throws AssertionError substitute(c, Dict(x => 1.0 + 2.0im); fold = Val(false))
+    @test_throws MethodError substitute(c, Dict(x => 1.0 + 2.0im); fold = Val(true))
+
+    res = substitute(c, Dict(x => 2.0); fold = Val(false))
+    @test iscall(res) && operation(res) === complex
+    @test unwrap_const.(arguments(res)) == [2.0, 2.0]
+    @test unwrap_const(substitute(c, Dict(x => 2.0); fold = Val(true))) === 2.0 + 2.0im
+end
+
+@testset "complex of an unknown-shape real term" begin
+    twice(x) = 2x
+    @syms x::Real y::Real
+    t = SymbolicUtils.term(twice, x; type = Real)
+    @test SymbolicUtils.shape(t) == Unknown(-1)
+
+    c = SymbolicUtils.term(complex, t, y)
+    @test SymbolicUtils.shape(c) == ShapeVecT()
+    partial = substitute(c, Dict(y => 3); fold = Val(false))
+    @test SymbolicUtils.shape(partial) == ShapeVecT()
+    @test unwrap_const(substitute(partial, Dict(x => -2); fold = Val(true))) === -4 + 3im
+end
+
+@testset "Unary complex of a symbolic array" begin
+    @syms a[1:2]::Int v::Vector{Int}
+    for arr in (a, v)
+        c = SymbolicUtils.term(complex, arr; type = Vector{Complex{Int}})
+        @test SymbolicUtils.shape(c) == SymbolicUtils.shape(arr)
+        res = substitute(c, Dict(arr => [-2, 3]); fold = Val(true))
+        @test unwrap_const(res) == [-2 + 0im, 3 + 0im]
+    end
 end
 
 @testset "real on symbolic" begin
@@ -726,7 +783,7 @@ end
     @test SymbolicUtils.promote_symtype(tuple, Real) == Tuple{Real}
     @test SymbolicUtils.promote_symtype(tuple, Real, Int) == Tuple{Real, Int}
     @test SymbolicUtils.promote_symtype(tuple, Float64, Float64, Int) == Tuple{Float64, Float64, Int}
-    @test SymbolicUtils.promote_shape(tuple, Unknown(1), ShapeVecT((1:3, 1:3,)), ShapeVecT()) == [1:3]
+    @test SymbolicUtils.promote_shape(tuple, Unknown(1), ShapeVecT((1:3, 1:3)), ShapeVecT()) == [1:3]
 end
 
 
@@ -763,7 +820,7 @@ end
     # the value is the square root it claims to be
     fold(v) = let v = SymbolicUtils.unwrap_const(v)
         v isa Number ? float(v) :
-        SymbolicUtils.operation(v)(map(fold, SymbolicUtils.arguments(v))...)
+            SymbolicUtils.operation(v)(map(fold, SymbolicUtils.arguments(v))...)
     end
     for x in (2, 3, 5, 8, 12, 1024, 12 // 49, 1 // 3, 7 // 2, 9 // 4)
         @test fold(simplify(term(sqrt, x))) ≈ sqrt(float(x))

@@ -26,6 +26,7 @@ run_qa(
                 :promote_typejoin, :return_type, :show_unquoted, :sin, :sqrt, :tan,
                 :typed_hcat, :typed_hvncat, :typed_hvcat, :typed_vcat, :RefValue, :add_sum,
                 :ReinterpretArray, :ReshapedArray, :promote_eltypeof, :promote_typeof,
+                :HasLength, :DEFAULT_UNSTABLE, :DEFAULT_STABLE,
                 # Fused broadcast codegen builds lazy broadcasts and controls how their
                 # inputs are unaliased from the destination.
                 :broadcasted, :materialize, :preprocess, :preprocess_args, :unalias,
@@ -39,6 +40,6 @@ run_qa(
     reexports_allow = (
         :arguments, :iscall, :operation, :sorted_arguments,
         :ACDict, :MonomialOrder, :MonomialT, :PolyCoeffT, :PolyVarOrder,
-        :PolyVarT, :PolynomialT, :ROArgsT, :TypeT,
+        :PolyVarT, :PolynomialT, :QueryCacheT, :ROArgsT, :TypeT,
     ),
 )

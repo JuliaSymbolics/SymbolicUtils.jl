@@ -37,10 +37,10 @@ This function provides a safe implementation of exponentiation with special case
 - For symbolic values: delegates to `Base.:^` to maintain proper symbolic behavior
 Multiple dispatch ensures correct behavior for all combinations of numeric and symbolic arguments.
 """
-pow(x,y) = y==0 ? 1 : y<0 ? inv(x)^(-y) : x^y
-pow(x::BasicSymbolic,y) = y==0 ? 1 : Base.:^(x,y)
-pow(x, y::BasicSymbolic) = Base.:^(x,y)
-pow(x::BasicSymbolic,y::BasicSymbolic) = Base.:^(x,y)
+pow(x, y) = y == 0 ? 1 : y < 0 ? inv(x)^(-y) : x^y
+pow(x::BasicSymbolic, y) = y == 0 ? 1 : Base.:^(x, y)
+pow(x, y::BasicSymbolic) = Base.:^(x, y)
+pow(x::BasicSymbolic, y::BasicSymbolic) = Base.:^(x, y)
 
 # Simplification utilities
 """
@@ -66,7 +66,7 @@ function has_trig_exp(term)
     fns = (sin, cos, tan, cot, sec, csc, exp, cosh, sinh, tanh, coth, sech, csch)
     op = operation(term)
 
-    if Base.@nany 13 i->fns[i] === op
+    if Base.@nany 13 i -> fns[i] === op
         return true
     else
         return any(has_trig_exp, parent(arguments(term)))
@@ -239,7 +239,7 @@ mathematical transformations.
 """
 _isreal(x) = (x isa Number && isreal(x)) || (x isa BasicSymbolic && symtype(x) <: Real)
 
-issortedₑ(args) = issorted(args, lt=<ₑ)
+issortedₑ(args) = issorted(args, lt = <ₑ)
 
 """
     $TYPEDSIGNATURES
@@ -281,7 +281,7 @@ which should be flattened to `*(x, y, z)`. Used in normalization to identify exp
 that need flattening.
 """
 function isnotflat(⋆)
-    function (x)
+    return function (x)
         args = arguments(x)
         for t in args
             if iscall(t) && operation(t) === (⋆)
@@ -311,8 +311,8 @@ expressions correctly. Used in simplification to identify terms that can be merg
 """
 function hasrepeats(x)
     length(x) <= 1 && return false
-    for i=1:length(x)-1
-        if isequal(x[i], x[i+1])
+    for i in 1:(length(x) - 1)
+        if isequal(x[i], x[i + 1])
             return true
         end
     end
@@ -340,11 +340,11 @@ don't repeat are kept as-is. Uses `isequal` for comparison.
 function merge_repeats(merge, xs)
     length(xs) <= 1 && return false
     merged = Any[]
-    i=1
+    i = 1
 
-    while i<=length(xs)
+    while i <= length(xs)
         l = 1
-        for j=i+1:length(xs)
+        for j in (i + 1):length(xs)
             if isequal(xs[i], xs[j])
                 l += 1
             else
@@ -356,7 +356,7 @@ function merge_repeats(merge, xs)
         else
             push!(merged, xs[i])
         end
-        i+=l
+        i += l
     end
     return merged
 end
@@ -385,7 +385,7 @@ function flatten_term(⋆, x)
             push!(flattened_args, t)
         end
     end
-    maketerm(typeof(x), ⋆, flattened_args, metadata(x))
+    return maketerm(typeof(x), ⋆, flattened_args, metadata(x))
 end
 
 """
@@ -412,16 +412,16 @@ function sort_args(f, t)
         return maketerm(typeof(t), f, args, metadata(t))
     elseif length(args) == 2
         x, y = args
-        return maketerm(typeof(t), f, x <ₑ y ? [x,y] : [y,x], metadata(t))
+        return maketerm(typeof(t), f, x <ₑ y ? [x, y] : [y, x], metadata(t))
     end
     args = args isa Tuple ? [args...] : args
-    maketerm(typeof(t), f, sort(args, lt=<ₑ), metadata(t))
+    return maketerm(typeof(t), f, sort(args, lt = <ₑ), metadata(t))
 end
 
 # Linked List interface
 @inline function assoc(d::ImmutableDict{Symbol, Any}, k::Symbol, v::Any)
     @nospecialize v
-    Base.ImmutableDict{Symbol,Any}(d, k, unwrap_const(v))
+    return Base.ImmutableDict{Symbol, Any}(d, k, unwrap_const(v))
 end
 
 struct LL{V}
@@ -434,9 +434,9 @@ islist(x) = iscall(x) || !isempty(x)
 Base.empty(l::LL) = empty(l.v)
 Base.isempty(l::LL) = l.i > length(l.v)
 
-Base.length(l::LL) = length(l.v)-l.i+1
+Base.length(l::LL) = length(l.v) - l.i + 1
 @inline car(l::LL) = l.v[l.i]
-@inline cdr(l::LL) = isempty(l) ? empty(l) : LL(l.v, l.i+1)
+@inline cdr(l::LL) = isempty(l) ? empty(l) : LL(l.v, l.i + 1)
 
 Base.length(t::Term) = length(arguments(t)) + 1 # PIRACY
 Base.isempty(t::Term) = false
@@ -445,25 +445,25 @@ Base.isempty(t::Term) = false
 
 @inline car(v) = iscall(v) ? operation(v) : first(v)
 @inline function cdr(v)
-    if iscall(v)
+    return if iscall(v)
         arguments(v)
     else
         islist(v) ? LL(v, 2) : error("asked cdr of empty")
     end
 end
 
-@inline take_n(ll::LL, n) = isempty(ll) || n == 0 ? empty(ll) : @views ll.v[ll.i:n+ll.i-1] # @views handles Tuple
+@inline take_n(ll::LL, n) = isempty(ll) || n == 0 ? empty(ll) : @views ll.v[ll.i:(n + ll.i - 1)] # @views handles Tuple
 @inline take_n(ll, n) = @views ll[1:n]
 
 @inline function drop_n(ll, n)
     if n === 0
         return ll
     else
-        iscall(ll) ? drop_n(arguments(ll), n-1) : drop_n(cdr(ll), n-1)
+        iscall(ll) ? drop_n(arguments(ll), n - 1) : drop_n(cdr(ll), n - 1)
     end
 end
 @inline drop_n(ll::Union{Tuple, AbstractArray}, n) = drop_n(LL(ll, 1), n)
-@inline drop_n(ll::LL, n) = LL(ll.v, ll.i+n)
+@inline drop_n(ll::LL, n) = LL(ll.v, ll.i + n)
 
 # Take a struct definition and make it be able to match in `@rule`
 macro matchable(expr)
@@ -475,11 +475,11 @@ macro matchable(expr)
     if name isa Expr && name.head === :curly
         name = name.args[1]
     end
-    fields = filter(x-> !(x isa LineNumberNode), expr.args[3].args)
+    fields = filter(x -> !(x isa LineNumberNode), expr.args[3].args)
     get_name(s::Symbol) = s
     get_name(e::Expr) = (@assert(e.head == :(::)); e.args[1])
     fields = map(get_name, fields)
-    quote
+    return quote
         # TODO: fix this to be not a call. Make pattern matcher work for these
         $expr
         SymbolicUtils.operation(::$name) = $name
@@ -494,4 +494,4 @@ end
   node_count(t)
 Count the nodes in a symbolic expression tree satisfying `iscall` and `arguments`.
 """
-node_count(t) = iscall(t) ? reduce(+, node_count(x) for x in arguments(t), init = 0) + 1 : 1
+node_count(t) = iscall(t) ? reduce(+, node_count(x) for x in arguments(t), init in 0) + 1 : 1

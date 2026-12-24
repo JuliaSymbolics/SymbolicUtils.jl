@@ -193,6 +193,8 @@ end
         @test out[1:16] == 1:16
         @test out[17] === last_value
     end
+end
+
 # With `EAGER_SCALAR_WRITES_KEY` values are written as soon as there are enough for a call.
 @testset "eager scalar writes" begin
     @syms eout[1:120]::Real
@@ -269,5 +271,4 @@ end
 
     # An `array_literal` is not affected.
     @test string(lit(elems[1:70]; rewrites = eager())) == string(lit(elems[1:70]))
-end
 end

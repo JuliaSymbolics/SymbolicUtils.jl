@@ -403,7 +403,7 @@ end
 const SHOW_ARRAYOP = Ref{Bool}(false)
 function show_arrayop(io::IO, aop::BasicSymbolic)
     return @match aop begin
-        BSImpl.ArrayOp(; output_idx, expr, term, reduce, ranges) => begin
+        BSImpl.ArrayOp(; output_idx, expr, term, reduce, ranges, accumulate) => begin
             if !SHOW_ARRAYOP[] && term !== nothing && iscall(term)
                 return show(io, term)
             end
@@ -416,6 +416,7 @@ function show_arrayop(io::IO, aop::BasicSymbolic)
             if !isempty(ranges)
                 print(io, " ", join(["$k in $v" for (k, v) in ranges], ", "))
             end
+            accumulate || print(io, " accumulate=false")
         end
     end
 end

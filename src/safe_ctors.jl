@@ -582,13 +582,13 @@ end
 
 function promote_symtype(
         ::Type{ArrayOp{T}}, _outidx::TypeT, expr::TypeT, _reduce::TypeT,
-        _term::TypeT, _ranges::TypeT
+        _term::TypeT, _ranges::TypeT, _accumulate::TypeT
     ) where {T}
     return Array{expr}
 end
 
 """
-    ArrayOp{T}(output_idx, expr, reduce, term, ranges; metadata = nothing) where {T}
+    ArrayOp{T}(output_idx, expr, reduce, term, ranges, accumulate = true; metadata = nothing) where {T}
 
 High-level constructor for array operation expressions.
 
@@ -598,6 +598,8 @@ High-level constructor for array operation expressions.
 - `reduce`: Reduction operation (or `nothing`)
 - `term`: Optional accumulation term (or `nothing`)
 - `ranges`: Dictionary mapping index variables to ranges
+- `accumulate`: Whether generated code reduces into the existing contents of the output
+  buffer (default: `true`) or overwrites them
 - `metadata`: Optional metadata (default: `nothing`)
 
 # Returns
@@ -613,7 +615,7 @@ called directly. Prefer using the [`@arrayop`](@ref) macro.
 The `unsafe` keyword argument (default: `false`) can be used to skip hash consing for
 performance in internal operations.
 """
-function ArrayOp{T}(output_idx, expr, reduce, term, ranges; metadata = nothing, unsafe = false) where {T}
+function ArrayOp{T}(output_idx, expr, reduce, term, ranges, accumulate = true; metadata = nothing, unsafe = false) where {T}
     if isempty(output_idx)
         type = symtype(expr)
     else
@@ -624,6 +626,7 @@ function ArrayOp{T}(output_idx, expr, reduce, term, ranges; metadata = nothing, 
     ranges = unwrap_dict(unwrap_const(ranges))
     reduce = unwrap_const(reduce)
     term = unwrap_const(unwrap(term))
+    accumulate = unwrap_const(accumulate)::Bool
     sh = arrayop_shape(output_idx, unwrap(expr), unwrap_const(ranges))
     if term !== nothing && shape(term) != sh
         throw(
@@ -635,7 +638,7 @@ function ArrayOp{T}(output_idx, expr, reduce, term, ranges; metadata = nothing, 
             )
         )
     end
-    return BSImpl.ArrayOp{T}(output_idx, expr, reduce, term, ranges; type, shape = sh, metadata, unsafe)
+    return BSImpl.ArrayOp{T}(output_idx, expr, reduce, term, ranges, accumulate; type, shape = sh, metadata, unsafe)
 end
 
 """

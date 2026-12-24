@@ -215,7 +215,7 @@ function TermInterface.arguments(x::BSImpl.Type{T})::ROArgsT{T} where {T}
             return ROArgsT{T}(_publish_cached_arguments!(args, newargs))
         end
         BSImpl.Div(num, den) => ROArgsT{T}(ArgsT{T}((num, den)))
-        BSImpl.ArrayOp(; output_idx, expr, reduce, term, ranges, shape, type, args) => begin
+        BSImpl.ArrayOp(; output_idx, expr, reduce, term, ranges, accumulate, shape, type, args) => begin
             if term === nothing
                 cached = _get_cached_arguments(args)
                 cached === nothing || return ROArgsT{T}(cached)
@@ -226,6 +226,7 @@ function TermInterface.arguments(x::BSImpl.Type{T})::ROArgsT{T} where {T}
                 push!(newargs, Const{T}(reduce))
                 push!(newargs, Const{T}(term))
                 push!(newargs, Const{T}(ranges))
+                push!(newargs, Const{T}(accumulate))
                 return ROArgsT{T}(_publish_cached_arguments!(args, newargs))
             elseif term isa BasicSymbolic{T}
                 return arguments(term)

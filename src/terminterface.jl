@@ -34,7 +34,7 @@ See also: [`TermInterface.iscall`](@ref), [`arguments`](@ref)
 """
 @inline function TermInterface.operation(x::BSImpl.Type{T}) where {T}
     @nospecialize x
-    @match x begin
+    return @match x begin
         BSImpl.Const(_) => throw(ArgumentError("`Const` does not have an operation."))
         BSImpl.Sym(_) => throw(ArgumentError("`Sym` does not have an operation."))
         BSImpl.Term(; f) => f
@@ -50,7 +50,7 @@ See also: [`TermInterface.iscall`](@ref), [`arguments`](@ref)
                 operation(term)
             end
         end
-        BSImpl.ArrayMaker(;) => ArrayMaker{T}
+        BSImpl.ArrayMaker() => ArrayMaker{T}
     end
 end
 
@@ -93,7 +93,7 @@ function TermInterface.sorted_arguments(x::BasicSymbolic{T})::ROArgsT{T} where {
     elseif T === TreeReal
         return _sorted_args3(x)
     end
-    _unreachable()
+    return _unreachable()
 end
 
 @cache function _sorted_args1(x::BasicSymbolic{SymReal})::ROArgsT{SymReal}
@@ -106,7 +106,7 @@ end
     __sorted_args(x)
 end
 function __sorted_args(x::BasicSymbolic{T})::ROArgsT{T} where {T}
-    @match x begin
+    return @match x begin
         BSImpl.AddMul(; variant) => begin
             args = copy(parent(arguments(x)))
             @match variant begin
@@ -179,7 +179,7 @@ arguments(arguments(expr4)[1])  # returns collection containing x and y
 See also: [`iscall`](@ref), [`operation`](@ref)
 """
 function TermInterface.arguments(x::BSImpl.Type{T})::ROArgsT{T} where {T}
-    @match x begin
+    return @match x begin
         BSImpl.Const(_) => throw(ArgumentError("`Const` does not have arguments."))
         BSImpl.Sym(_) => throw(ArgumentError("`Sym` does not have arguments."))
         BSImpl.Term(; args) => ROArgsT{T}(args)
@@ -208,7 +208,7 @@ function TermInterface.arguments(x::BSImpl.Type{T})::ROArgsT{T} where {T}
                         push!(newargs, Const{T}(coeff))
                     end
                     for (k, v) in dict
-                        push!(newargs, k ^ v)
+                        push!(newargs, k^v)
                     end
                 end
             end
@@ -273,7 +273,7 @@ iscall(x * y)       # true
 See also: [`operation`](@ref), [`arguments`](@ref)
 """
 function TermInterface.iscall(s::BSImpl.Type)
-    !MData.isa_variant(s, BSImpl.Sym) && !MData.isa_variant(s, BSImpl.Const)
+    return !MData.isa_variant(s, BSImpl.Sym) && !MData.isa_variant(s, BSImpl.Const)
 end
 
 # Remaining TermInterface API functions
@@ -286,7 +286,7 @@ function TermInterface.maketerm(::Type{BasicSymbolic{TreeReal}}, f, args, metada
     # `shape` cannot distinguish a 0-dim array from a scalar; `symtype` can.
     sh = f === in && length(args) > 1 && symtype(args[2]) <: AbstractArray{<:Any, 0} ? ShapeVecT() :
         promote_shape(f, shape.(args)...)::ShapeT
-    Term{TreeReal}(f, args; type, shape=sh, metadata=metadata)
+    return Term{TreeReal}(f, args; type, shape = sh, metadata = metadata)
 end
 
 function TermInterface.maketerm(::Type{BasicSymbolic{T}}, f, args, metadata; @nospecialize(type = _promote_symtype(f, args))) where {T}
@@ -367,7 +367,7 @@ function TermInterface.maketerm(::Type{BasicSymbolic{T}}, f, args, metadata; @no
             end
             return res
         elseif f === (^) && length(args) == 2
-            res = args[1] ^ args[2]
+            res = args[1]^args[2]
             if metadata !== nothing && ispow(res)
                 @set! res.metadata = metadata
             end
@@ -380,7 +380,6 @@ function TermInterface.maketerm(::Type{BasicSymbolic{T}}, f, args, metadata; @no
         # `shape` cannot distinguish a 0-dim array from a scalar; `symtype` can.
         sh = f === in && length(args) > 1 && symtype(args[2]) <: AbstractArray{<:Any, 0} ? ShapeVecT() :
             promote_shape(f, shape.(args)...)
-        Term{T}(f, args; type, shape=sh, metadata=metadata)
+        Term{T}(f, args; type, shape = sh, metadata = metadata)
     end
 end
-

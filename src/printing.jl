@@ -17,7 +17,7 @@ end
 show_metadata(::IO, ::BasicSymbolic, ::DataType, @nospecialize(val)) = false
 
 function show_plain(io::IO, x::BasicSymbolic{TreeReal})
-    @match x begin
+    return @match x begin
         BSImpl.Sym(; name) => Base.show_unquoted(io, name)
         BSImpl.Const(; val) => begin
             paren = val isa Union{Complex, Rational}
@@ -34,7 +34,7 @@ function show_plain(io::IO, x::BasicSymbolic{TreeReal})
 end
 
 function show_plain(io::IO, x::BasicSymbolic)
-    @match x begin
+    return @match x begin
         BSImpl.Sym(; name) => Base.show_unquoted(io, name)
         BSImpl.Const(; val) => begin
             paren = val isa Union{Complex, Rational}
@@ -46,32 +46,32 @@ function show_plain(io::IO, x::BasicSymbolic)
                 printstyled(io, ")"; color = :blue)
             end
         end
-        BSImpl.ArrayOp(;) => show_arrayop(io, x)
-        BSImpl.ArrayMaker(;) => show_arraymaker(io, x)
+        BSImpl.ArrayOp() => show_arrayop(io, x)
+        BSImpl.ArrayMaker() => show_arraymaker(io, x)
         BSImpl.AddMul(; variant) => if variant === AddMulVariant.ADD
-                show_add(io, x)
-            else
-                show_mul(io, x)
-            end
+            show_add(io, x)
+        else
+            show_mul(io, x)
+        end
         _ => show_term(io, x)
     end
 end
 
 function Base.show(io::IO, x::BasicSymbolic{TreeReal})
     show_metadata(io, x) && return
-    show_plain(io, x)
+    return show_plain(io, x)
 end
 
 function Base.show(io::IO, x::BasicSymbolic)
     show_metadata(io, x) && return
-    show_plain(io, x)
+    return show_plain(io, x)
 end
 
 show_term(io::IO, x::BasicSymbolic{TreeReal}) = show_call(io, operation(x), x)
 
 function show_term(io::IO, x::BasicSymbolic)
     f = operation(x)
-    if f === (+)
+    return if f === (+)
         show_add(io, x)
     elseif f === (*)
         show_mul(io, x)
@@ -129,7 +129,7 @@ function show_call(io::IO, @nospecialize(f), x::BasicSymbolic{T}; @nospecialize(
             i == len_kwargs || print(io, ", ")
         end
     end
-    print(io, ")")
+    return print(io, ")")
 end
 
 function show_call(io::IO, @nospecialize(f::SymbolicRound), x::BasicSymbolic{T}) where {T}
@@ -140,7 +140,7 @@ function show_call(io::IO, @nospecialize(f::SymbolicRound), x::BasicSymbolic{T})
     print(io, inner)
     print(io, ", ")
     printstyled(io, f.mode; color = :blue)
-    print(io, ")")
+    return print(io, ")")
 end
 
 function show_call(io::IO, @nospecialize(f::Mapper), x::BasicSymbolic{T}) where {T}
@@ -151,7 +151,7 @@ function show_call(io::IO, @nospecialize(f::Mapper), x::BasicSymbolic{T}) where 
     append!(args, _args)
 
     newx = BSImpl.Term{T}(map, args; type = Any, shape = ShapeVecT(), unsafe = false)
-    show_call(io, map, newx)
+    return show_call(io, map, newx)
 end
 
 function show_call(io::IO, @nospecialize(f::Mapreducer), x::BasicSymbolic{T}) where {T}
@@ -163,7 +163,7 @@ function show_call(io::IO, @nospecialize(f::Mapreducer), x::BasicSymbolic{T}) wh
     append!(args, _args)
 
     newx = BSImpl.Term{T}(mapreduce, args; type = Any, shape = ShapeVecT(), unsafe = false)
-    if f.dims isa Colon && f.init === nothing
+    return if f.dims isa Colon && f.init === nothing
         show_call(io, mapreduce, newx)
     elseif f.dims isa Colon
         show_call(io, mapreduce, newx; init = f.init)
@@ -186,14 +186,14 @@ function show_pow(io::IO, x::BasicSymbolic)
         print_arg(io, base)
     end
     print(io, "^")
-    print_arg(io, exp)
+    return print_arg(io, exp)
 end
 
 function show_ref(io::IO, var::BasicSymbolic)
     args = @match var begin
         BSImpl.Term(; args) => args
     end
-    @union_split_smallvec args begin
+    return @union_split_smallvec args begin
         x = args[1]
         idx = @view(args[2:end])
         @match x begin
@@ -240,7 +240,7 @@ function _isnegative(@nospecialize(val))
 end
 
 function isnegative(x::BasicSymbolic)
-    @match x begin
+    return @match x begin
         BSImpl.Const(; val) => _isnegative(val)
         BSImpl.AddMul(; coeff, variant) && if variant === AddMulVariant.MUL end => _isnegative(coeff)
         _ => false
@@ -250,14 +250,14 @@ end
 print_arg(io::IO, x) = print(io, x)
 function print_arg(io::IO, x::BasicSymbolic; paren = true)
     paren && iscall(x) && return print_arg(io, operation(x), x; paren)
-    print(io, x)
+    return print(io, x)
 end
 
 function print_arg(io::IO, @nospecialize(f), x::BasicSymbolic; paren = true)
     paren || return print(io, x)
     iscall(f)::Bool && return print(io, x)
 
-    if f === (*) || f === (+) || f === (^) || f === (/) || (applicable(nameof, f)::Bool && Base.isbinaryoperator(nameof(f)::Symbol)::Bool)
+    return if f === (*) || f === (+) || f === (^) || f === (/) || (applicable(nameof, f)::Bool && Base.isbinaryoperator(nameof(f)::Symbol)::Bool)
         print(io, "(", x, ")")
     else
         print(io, x)
@@ -265,7 +265,7 @@ function print_arg(io::IO, @nospecialize(f), x::BasicSymbolic; paren = true)
 end
 
 function remove_minus(t::BasicSymbolic{T}) where {T}
-    @match t begin
+    return @match t begin
         BSImpl.Const(; val) => return BSImpl.Const{T}(-val; unsafe = false)
         BSImpl.AddMul(; coeff, dict, type, shape, variant) && if variant === AddMulVariant.MUL end => begin
             return BSImpl.AddMul{T}(-coeff, dict, variant; type, shape, unsafe = false)
@@ -274,11 +274,11 @@ function remove_minus(t::BasicSymbolic{T}) where {T}
 end
 
 function show_add(io::IO, x::BasicSymbolic)
-    show_add(io, parent(sorted_arguments(x)))
+    return show_add(io, parent(sorted_arguments(x)))
 end
 
 function show_add(io::IO, args::ArgsT{T}) where {T}
-    @union_split_smallvec args begin
+    return @union_split_smallvec args begin
         for (i, t) in enumerate(args)
             neg_result = isnegative(t)
             neg = neg_result isa Bool ? neg_result : false
@@ -293,7 +293,7 @@ function show_add(io::IO, args::ArgsT{T}) where {T}
             end
             @match t begin
                 BSImpl.Const(; val) => show(io, BSImpl.Const{T}(-val; unsafe = true))
-                BSImpl.AddMul(;) => begin
+                BSImpl.AddMul() => begin
                     args = copy(parent(sorted_arguments(t)))
                     @union_split_smallvec args begin
                         args[1] = BSImpl.Const{T}(-unwrap_const(args[1]); unsafe = true)
@@ -353,14 +353,14 @@ function _is_paren_scalar(@nospecialize(x))
 end
 
 function isnumberconst(x::BasicSymbolic)
-    @match x begin
+    return @match x begin
         BSImpl.Const(; val) => val isa Number
         _ => false
     end
 end
 
 function show_mul(io::IO, x::BasicSymbolic)
-    show_mul(io, parent(sorted_arguments(x)))
+    return show_mul(io, parent(sorted_arguments(x)))
 end
 
 function show_mul(io::IO, args::ArgsT{T}) where {T}
@@ -382,7 +382,7 @@ function show_mul(io::IO, args::ArgsT{T}) where {T}
     end
     nostar = isminus || isunit || (!isparenscalar && isnumberconst(arg1) && !isnumberconst(arg2))
 
-    @union_split_smallvec args begin
+    return @union_split_smallvec args begin
         for (i, t) in enumerate(args)
             if i == 1
                 if isminus
@@ -402,7 +402,7 @@ end
 
 const SHOW_ARRAYOP = Ref{Bool}(false)
 function show_arrayop(io::IO, aop::BasicSymbolic)
-    @match aop begin
+    return @match aop begin
         BSImpl.ArrayOp(; output_idx, expr, term, reduce, ranges) => begin
             if !SHOW_ARRAYOP[] && term !== nothing && iscall(term)
                 return show(io, term)
@@ -445,5 +445,5 @@ function show_arraymaker(io::IO, x::BasicSymbolic)
         end
     end
     print(io, "end")
-    compact && print(io, ")")
+    return compact && print(io, ")")
 end

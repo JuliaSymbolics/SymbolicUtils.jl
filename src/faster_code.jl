@@ -66,7 +66,7 @@ mutable struct CodegenState{T}
     function CodegenState{T}(expr, block, ir, cache, rewrites, misc_idx) where {T}
         # Verify that `block` is an `Expr(:block)`.
         @assert Meta.isexpr(block, :block)
-        new{T}(expr, block, ir, cache, rewrites, misc_idx)
+        return new{T}(expr, block, ir, cache, rewrites, misc_idx)
     end
 end
 
@@ -78,7 +78,7 @@ written to `block` and `ir` is the underlying `IRStructure`. Rewrite rules can o
 be supplied as the last argument.
 """
 function CodegenState(expr::Expr, block::Expr, ir::IRStructure{T}, rewrites = Dict()) where {T}
-    CodegenState{T}(expr, block, ir, StackDict{Int32, Symbol}(), rewrites, 0)
+    return CodegenState{T}(expr, block, ir, StackDict{Int32, Symbol}(), rewrites, 0)
 end
 
 """
@@ -345,7 +345,7 @@ function fast_toexpr(sym::CodegenPrimitive, ir::IRStructure{T}, rewrites::Dict{A
             return line.args[2]
         end
     end
-    _unreachable()
+    return _unreachable()
 end
 
 """
@@ -510,6 +510,7 @@ function write_constant_array!(cs::CodegenState{T}, vw::Symbol, val::AbstractArr
         write_target = Expr(:ref, vw, i)
         declare!(cs, write_target, v)
     end
+    return
 end
 
 @generated function fill_arr!(buffer::AbstractArray, ::Val{sz}, args...) where {sz}
@@ -550,7 +551,7 @@ function __allocator_call_and_fill_expr(allocator_sym::Symbol, sz_expr::Expr)
 end
 
 function __is_fill_zero(ex::BasicSymbolic{T}) where {T}
-    @match ex begin
+    return @match ex begin
         BSImpl.ArrayOp(; term) && if term !== nothing end => @match term begin
             BSImpl.Term(; f, args) => f isa SymbolicUtils.Fill && SymbolicUtils._iszero(args[1])
             _ => false
@@ -578,10 +579,9 @@ The values are separate arguments instead of a tuple. A tuple of them is built i
 by the caller and read back here, while some of the arguments are passed in registers.
 """
 @noinline function batched_setindex!(buffer::AbstractArray{T, D}, idxs::NTuple{N, CartesianIndex{D}}, values::Vararg{T, N}) where {T, D, N}
-    @inbounds for i in 1:N
+    return @inbounds for i in 1:N
         buffer[idxs[i]] = values[i]
     end
-    return nothing
 end
 
 """
@@ -593,10 +593,9 @@ This is not a method of `batched_setindex!`: for a buffer of `Any`, a call with 
 and a value that is an array of indices would be ambiguous.
 """
 @noinline function fill_value_at!(buffer::AbstractArray{T, D}, value::T, idxs::AbstractArray{CartesianIndex{D}}) where {T, D}
-    @inbounds for idx in idxs
+    return @inbounds for idx in idxs
         buffer[idx] = value
     end
-    return nothing
 end
 
 """
@@ -744,7 +743,7 @@ function fusable_parts(cs::CodegenState{T}, idx::Integer) where {T}
             nothing
         end
         BSImpl.Term(; f) && if is_elementwise_call(f)::Bool end => elementwise_call_parts(cs, idx)
-        BSImpl.AddMul(;) => elementwise_addmul_parts(cs, sym, idx)
+        BSImpl.AddMul() => elementwise_addmul_parts(cs, sym, idx)
         BSImpl.Term(; f) && if f === (+) || f === (*) end => elementwise_addmul_parts(cs, sym, idx)
         _ => nothing
     end
@@ -1313,7 +1312,7 @@ function codegen_function!(op::typeof(^), cs::CodegenState{T}, expr::BasicSymbol
     base_idx, exp_idx = Graphs.outneighbors(cs.ir.dependency_graph, expr_idx)
     base_sym = cs(cs.ir[base_idx])
     exp = cs.ir[exp_idx]
-    @match exp begin
+    return @match exp begin
         BSImpl.Const(; val) => begin
             if val isa Real
                 if _isone(val)
@@ -1364,7 +1363,7 @@ function widened_branches(cs::CodegenState{T}, true_idx, false_idx) where {T}
     return (lit_b ? a : Expr(:call, lit_a ? widen_literal : widen_float, a, b)),
         (lit_a ? b : Expr(:call, lit_b ? widen_literal : widen_float, b, a))
 end
-                                
+
 function codegen_function!(op::typeof(broadcast), cs::CodegenState{T}, expr::BasicSymbolic{T}, expr_idx::Integer) where {T}
     fusable_parts(cs, expr_idx) === nothing || return codegen_fused_root!(cs, expr_idx)
     args_idxs = Graphs.outneighbors(cs.ir.dependency_graph, expr_idx)
@@ -1575,7 +1574,7 @@ function codegen_ir!(cs::CodegenState{T}, idx::Integer) where {T}
         end
     end
 
-    @match sym begin
+    return @match sym begin
         BSImpl.Const(; val) => if val isa CodegenPrimitive
             return cs(val)
         else
@@ -1593,7 +1592,7 @@ function codegen_ir!(cs::CodegenState{T}, idx::Integer) where {T}
         else
             return codegen_function!(ArrayOp{T}, cs, sym, idx)
         end
-        BSImpl.ArrayMaker(;) => return codegen_function!(ArrayMaker{T}, cs, sym, idx)
+        BSImpl.ArrayMaker() => return codegen_function!(ArrayMaker{T}, cs, sym, idx)
         BSImpl.Term(; f) => begin
             if f === (^)
                 return codegen_function!(^, cs, sym, idx)
@@ -1612,7 +1611,7 @@ function codegen_ir!(cs::CodegenState{T}, idx::Integer) where {T}
                 return codegen_function!(f, cs, sym, idx)::Symbol
             end
         end
-        BSImpl.Div(;) => begin
+        BSImpl.Div() => begin
             num_idx, den_idx = Graphs.outneighbors(ir.dependency_graph, idx)
             return codegen!(cs, idx, Expr(:call, /, cs(ir[num_idx]), cs(ir[den_idx])))
         end
@@ -1646,7 +1645,7 @@ end
 
 function (cs::CodegenState)(expr::BasicSymbolic{T})::Symbol where {T}
     idx = populate_ir!(cs.ir, expr)
-    codegen_ir!(cs, idx)
+    return codegen_ir!(cs, idx)
 end
 
 function (cs::CodegenState)(expr::Assignment)
@@ -1657,14 +1656,14 @@ function (cs::CodegenState)(expr::Assignment)
     scs, bm = enter_scope(cs)
     scs(expr.rhs)
     rhs = exit_scope!(scs, bm)
-    
+
     return declare!(cs, lhs, rhs)
 end
 
 const ARGNAME_PREFIX = Vector{UInt8}("__argₛᵧₘ")
 
 function add_arg_to_rewrites!(rewrites::Dict{Any, Any}, lhs::BasicSymbolic{T}) where {T}
-    rewrites[lhs] = if get(rewrites, :readable_variables, false)::Bool
+    return rewrites[lhs] = if get(rewrites, :readable_variables, false)::Bool
         Symbol(string(lhs)::String)
     else
         get_numbered_symbol_with_prefix(ARGNAME_PREFIX, hash(lhs))
@@ -1672,7 +1671,7 @@ function add_arg_to_rewrites!(rewrites::Dict{Any, Any}, lhs::BasicSymbolic{T}) w
 end
 
 function (cs::CodegenState{T})(l::Let) where {T}
-    if all(x->x isa Assignment && !(x.lhs isa DestructuredArgs), l.pairs)
+    if all(x -> x isa Assignment && !(x.lhs isa DestructuredArgs), l.pairs)
         dargs = Vector{Assignment}(l.pairs)
     else
         dargs = Assignment[]
@@ -1962,23 +1961,147 @@ function emit_constant_writes!(
     return nothing
 end
 
-function (cs::CodegenState)(ex::SetArray)
-    arr = cs(ex.arr)::Symbol
-    lhss = []
-    rhss = Symbol[]
-    for (i, elem) in enumerate(ex.elems)
-        if elem isa AtIndex
-            push!(lhss, cs(elem.i))
-            push!(rhss, cs(elem.elem))
+# Amortize a non-inlined call and two literal tables over at least eight stores.
+const SETARRAY_MIN_RUN = 8
+
+# The numbers that `SetArray` writes from tables: `unwrap` is known to leave them alone, and
+# storing one of them from a table is the same as storing it from a literal.
+const SetArrayMachineInt = Union{
+    Int8, Int16, Int32, Int64, Int128, UInt8, UInt16, UInt32, UInt64, UInt128,
+}
+const SetArrayMachineFloat = Union{Float16, Float32, Float64}
+const SetArrayLiteral = Union{
+    Bool, SetArrayMachineInt, SetArrayMachineFloat, BigInt, BigFloat,
+    Rational{<:Union{SetArrayMachineInt, BigInt}},
+    Complex{<:Union{SetArrayMachineInt, SetArrayMachineFloat}},
+}
+const SetArrayIndex = Union{SetArrayMachineInt, CartesianIndex}
+
+"""
+    setarray_constant_run!(arr, indices, values, Val(inbounds))
+
+Do `arr[indices[k]] = values[k]` for every `k`, in order. The stores of a run of constants
+in a `SetArray` are one call of this instead of one statement each.
+"""
+@noinline function setarray_constant_run!(arr, indices, values::AbstractVector, ::Val{inbounds}) where {inbounds}
+    for (idx, value) in zip(indices, values)
+        if inbounds
+            @inbounds arr[idx] = value
         else
-            push!(lhss, i)
-            push!(rhss, cs(elem))
+            arr[idx] = value
+        end
+    end
+    return nothing
+end
+
+"""
+    setarray_constant_fill!(arr, indices, value, Val(inbounds))
+
+Do `arr[idx] = value` for every `idx` of `indices`, in order.
+"""
+@noinline function setarray_constant_fill!(arr, indices, value, ::Val{inbounds}) where {inbounds}
+    for idx in indices
+        if inbounds
+            @inbounds arr[idx] = value
+        else
+            arr[idx] = value
+        end
+    end
+    return nothing
+end
+
+# The literal that `x`, an index or a value of a `SetArray`, stands for, or `nothing`.
+setarray_literal(::Type{T}, x) where {T} = x isa Union{SetArrayLiteral, SetArrayIndex} ? x : nothing
+function setarray_literal(::Type{T}, x::BasicSymbolic{T}) where {T}
+    value = unwrap_const(x)
+    return value isa SetArrayLiteral ? value : nothing
+end
+
+function (cs::CodegenState{T})(ex::SetArray) where {T}
+    arr = cs(ex.arr)::Symbol
+    # Not `collect`: the elements only have to be iterable.
+    entries = Any[]
+    for entry in enumerate(ex.elems)
+        push!(entries, entry)
+    end
+    n = length(entries)
+    # The literal index and value of every store that has both.
+    indices = Vector{Any}(nothing, n)
+    values = Vector{Any}(nothing, n)
+    # A hook on the left-hand sides has to be given every store.
+    if get(cs.rewrites, LHS_HOOK_KEY, nothing) === nothing
+        for (k, (i, elem)) in enumerate(entries)
+            index = elem isa AtIndex ? setarray_literal(T, elem.i) : i
+            value = setarray_literal(T, elem isa AtIndex ? elem.elem : elem)
+            if index isa SetArrayIndex && value isa SetArrayLiteral
+                indices[k], values[k] = index, value
+            end
+        end
+    end
+    # A run: consecutive stores of literals, with values of one type and indices of one type,
+    # so that the tables are concrete. `run_stop[k]` is the last store of the run that
+    # starts at `k`, and `in_run` marks all of its stores.
+    run_stop = zeros(Int, n)
+    in_run = falses(n)
+    k = 1
+    while k <= n
+        stop = k
+        if values[k] !== nothing
+            while stop < n && values[stop + 1] !== nothing &&
+                    typeof(values[stop + 1]) === typeof(values[k]) &&
+                    typeof(indices[stop + 1]) === typeof(indices[k])
+                stop += 1
+            end
+        end
+        if stop - k + 1 >= SETARRAY_MIN_RUN
+            run_stop[k] = stop
+            in_run[k:stop] .= true
+        end
+        k = stop + 1
+    end
+
+    # Every index and value is lowered in order, before the first store. What a store of a
+    # run would lower to is not used, but the names of everything else have to be what they
+    # would be without the runs, and a symbolic constant has to end up in the `IRStructure`:
+    # a literal that would only be bound to a name of its own takes the name, and a
+    # symbolic constant is lowered.
+    skip(x) = x isa BasicSymbolic{T} ? cs(x) : get_misc_identifier(cs)
+    lhss = Vector{Any}(undef, n)
+    rhss = Vector{Symbol}(undef, n)
+    for (k, (i, elem)) in enumerate(entries)
+        if in_run[k]
+            elem isa AtIndex && skip(elem.i)
+            skip(elem isa AtIndex ? elem.elem : elem)
+        elseif elem isa AtIndex
+            lhss[k] = cs(elem.i)
+            rhss[k] = cs(elem.elem)
+        else
+            lhss[k] = i
+            rhss[k] = cs(elem)
         end
     end
 
     scs, bm = enter_scope(cs)
-    for (lhs, rhs) in zip(lhss, rhss)
-        declare!(scs, Expr(:ref, arr, lhs), rhs)
+    k = 1
+    while k <= n
+        if in_run[k]
+            stop = run_stop[k]
+            idxs = typeof(indices[k])[indices[j] for j in k:stop]
+            if idxs isa Vector{Int} && idxs[1] < idxs[end] && all(j -> idxs[j] == idxs[1] + j - 1, eachindex(idxs))
+                idxs = idxs[1]:idxs[end]
+            end
+            if all(j -> values[j] === values[k], k:stop)
+                call = Expr(:call, setarray_constant_fill!, arr, idxs, values[k], Val(ex.inbounds))
+            else
+                vals = typeof(values[k])[values[j] for j in k:stop]
+                call = Expr(:call, setarray_constant_run!, arr, idxs, vals, Val(ex.inbounds))
+            end
+            declare!(scs, :_, call)
+            k = stop + 1
+        else
+            declare!(scs, Expr(:ref, arr, lhss[k]), rhss[k])
+            k += 1
+        end
     end
     declare!(scs, get_misc_identifier(cs), ex.return_arr ? arr : nothing)
     body = exit_scope!(scs, bm)
@@ -2030,7 +2153,7 @@ function (cs::CodegenState)(a::MakeTuple)
 end
 
 function (cs::CodegenState)(ex::LiteralExpr)
-    declare!(cs, get_misc_identifier(cs), recurse_expr(ex.ex, NameState(cs.rewrites)))
+    return declare!(cs, get_misc_identifier(cs), recurse_expr(ex.ex, NameState(cs.rewrites)))
 end
 
 function (cs::CodegenState)(f::ForLoop)
@@ -2053,7 +2176,7 @@ function codegen_function!(::Type{Let}, cs::CodegenState{T}, expr::BasicSymbolic
     body_idx = nbors[n]
 
     # Codegen each symAssignment as a side effect in order
-    for i in 1:n-1
+    for i in 1:(n - 1)
         cs(cs.ir[nbors[i]])
     end
 
@@ -2105,7 +2228,7 @@ function codegen_function!(::Type{Func}, cs::CodegenState{T}, expr::BasicSymboli
     for i in 1:n_args
         arg = cs.ir[args_nbors[i]]
         @match arg begin
-            BSImpl.Sym(;) => begin
+            BSImpl.Sym() => begin
                 add_arg_to_rewrites!(new_rewrites, arg)
             end
             BSImpl.Term(; f) && if f === DestructuredArgs end => begin
@@ -2139,7 +2262,7 @@ function codegen_function!(::Type{Func}, cs::CodegenState{T}, expr::BasicSymboli
     for i in 1:n_args
         arg = cs.ir[args_nbors[i]]
         @match arg begin
-            BSImpl.Sym(;) => push!(fn_args.args, new_rewrites[arg]::Symbol)
+            BSImpl.Sym() => push!(fn_args.args, new_rewrites[arg]::Symbol)
             BSImpl.Term(; f) && if f === DestructuredArgs end => begin
                 da_nbors = Graphs.outneighbors(cs.ir.dependency_graph, args_nbors[i])
                 name = cs.ir[da_nbors[1]]

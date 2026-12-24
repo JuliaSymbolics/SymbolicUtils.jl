@@ -9,7 +9,7 @@ prefer `SymbolicUtils.build_function`-style high-level APIs.
 module Code
 
 import StaticArraysCore, SparseArrays, LinearAlgebra, NaNMath, SpecialFunctions,
-       DocStringExtensions
+    DocStringExtensions
 using SciMLPublic: @public
 using StaticArraysCore: MArray, SArray
 using SparseArrays: AbstractSparseArray, SparseMatrixCSC, SparseVector, findnz, issparse, sparse
@@ -18,23 +18,23 @@ using SpecialFunctions: lgamma
 using DocStringExtensions: SIGNATURES, TYPEDEF, TYPEDFIELDS, TYPEDSIGNATURES
 
 export toexpr, Assignment, (←), Let, Func, DestructuredArgs, LiteralExpr,
-       SetArray, MakeArray, MakeSparseArray, MakeTuple, AtIndex,
-       SpawnFetch, Multithreaded, ForLoop, cse,
-       symFunc, symAssignment, symLet, symDestructuredArgs
+    SetArray, MakeArray, MakeSparseArray, MakeTuple, AtIndex,
+    SpawnFetch, Multithreaded, ForLoop, cse,
+    symFunc, symAssignment, symLet, symDestructuredArgs
 
 export OptimizationRule, substitute_in_ir, apply_optimization_rules
 
 import ..SymbolicUtils
 import ..SymbolicUtils.Rewriters
 import SymbolicUtils: @matchable, BasicSymbolic, Sym, Term, iscall, operation, arguments, issym,
-                      symtype, sorted_arguments, term, maketerm, unwrap_const,
-                      ArgsT, Const, SymVariant, _is_array_of_symbolics,
-                      ArrayOp, ROArgsT, shape, Unknown, ShapeVecT, BSImpl,
-                      search_variables!, _is_index_variable, RangesT, IDXS_SYM, is_array_shape,
-                      symtype, vartype, add_worker, search_variables!, @union_split_smallvec,
-                      ArrayMaker, TypeT, ShapeT, SymReal, SafeReal, TreeReal, _unreachable, unwrap,
-                      AddMulVariant, _isone, Fill, IRStructure, populate_ir!, FnType,
-                      ifelse_branching
+    symtype, sorted_arguments, term, maketerm, unwrap_const,
+    ArgsT, Const, SymVariant, _is_array_of_symbolics,
+    ArrayOp, ROArgsT, shape, Unknown, ShapeVecT, BSImpl,
+    search_variables!, _is_index_variable, RangesT, IDXS_SYM, is_array_shape,
+    symtype, vartype, add_worker, search_variables!, @union_split_smallvec,
+    ArrayMaker, TypeT, ShapeT, SymReal, SafeReal, TreeReal, _unreachable, unwrap,
+    AddMulVariant, _isone, Fill, IRStructure, populate_ir!, FnType,
+    ifelse_branching
 using Moshi.Match: @match
 import TaskLocalValues: TaskLocalValue
 import Graphs
@@ -50,6 +50,7 @@ function union_rewrites!(n, ts)
     for t in ts
         n[t] = Symbol(string(t)::String)
     end
+    return
 end
 
 """
@@ -66,10 +67,10 @@ LazyState() = LazyState(Ref{Any}(nothing))
 
 function Base.get(st::LazyState)
     s = getfield(st, :ref)[]
-    s === nothing ? getfield(st, :ref)[] = NameState() : s
+    return s === nothing ? getfield(st, :ref)[] = NameState() : s
 end
 
-@inline Base.getproperty(st::LazyState, f::Symbol) = f==:symbolify ?  getproperty(st, :rewrites) : getproperty(get(st), f)
+@inline Base.getproperty(st::LazyState, f::Symbol) = f == :symbolify ? getproperty(st, :rewrites) : getproperty(get(st), f)
 
 ##========================##
 
@@ -130,7 +131,7 @@ function supports_with_allocator(ex::BasicSymbolic{T}) where {T}
                 _ => false
             end
         end
-        BSImpl.ArrayMaker(;) => true
+        BSImpl.ArrayMaker() => true
         _ => false
     end
 end
@@ -191,7 +192,7 @@ end
 abstract type CodegenPrimitive end
 
 function manual_dispatch_toexpr(@nospecialize(x), st)
-    if x isa BasicSymbolic{SymReal}
+    return if x isa BasicSymbolic{SymReal}
         toexpr(x, st)
     elseif x isa Vector{BasicSymbolic{SymReal}}
         toexpr(x, st)
@@ -281,7 +282,7 @@ function search_variables!(buffer, asg::Assignment; kw...)
     else
         search_variables!(buffer, lhs; kw...)
     end
-    if rhs isa BasicSymbolic{SymReal}
+    return if rhs isa BasicSymbolic{SymReal}
         search_variables!(buffer, rhs; kw...)
     elseif rhs isa BasicSymbolic{SafeReal}
         search_variables!(buffer, rhs; kw...)
@@ -542,7 +543,7 @@ function inplace_expr(x::BasicSymbolic{T}, outsym) where {T}
         inner_expr = Assignment(outsym, term(x.reduce, outsym, new_expr))
     end
     merge!(new_ranges, ranges)
-    loops = foldl(reverse(loopvar_order), init=inner_expr) do acc, k
+    loops = foldl(reverse(loopvar_order), init = inner_expr) do acc, k
         ForLoop(k, new_ranges[k], acc)
     end
 
@@ -583,7 +584,7 @@ function function_to_expr(::Type{ArrayMaker{T}}, O::BasicSymbolic{T}, st) where 
                     st.rewrites[:arrayop_output] = vw
                     push!(ir, Assignment(Symbol("__tmp_ₐ"), toexpr(val, st)))
                 end
-                BSImpl.ArrayMaker(;) && if !rewritten end => begin
+                BSImpl.ArrayMaker() && if !rewritten end => begin
                     st.rewrites[:arraymaker_output] = vw
                     push!(ir, Assignment(Symbol("__tmp_ₐ"), toexpr(val, st)))
                 end
@@ -616,7 +617,7 @@ function function_to_expr(::typeof(SymbolicUtils.array_literal), O::BasicSymboli
     return expr
 end
 
-function function_to_expr(@nospecialize(op::Union{typeof(*),typeof(+)}), O, st)
+function function_to_expr(@nospecialize(op::Union{typeof(*), typeof(+)}), O, st)
     out = get(st.rewrites, O, nothing)
     out === nothing || return out
     if get(st.rewrites, :sort_addmul, true)::Bool
@@ -663,7 +664,7 @@ const USE_LITERAL_POW_KEY = :use_literal_pow
 function function_to_expr(op::typeof(^), O::BasicSymbolic{T}, st) where {T}
     base, exp = arguments(O)
     base = toexpr(base, st)
-    @match exp begin
+    return @match exp begin
         BSImpl.Const(; val) => begin
             if val isa Real
                 if _isone(val)
@@ -727,7 +728,7 @@ end
 toexpr(O::Expr, st) = O
 
 function substitute_name(O, st)
-    if (issym(O) || iscall(O)) && haskey(st.rewrites, O)
+    return if (issym(O) || iscall(O)) && haskey(st.rewrites, O)
         st.rewrites[O]
     else
         O
@@ -747,7 +748,7 @@ end
 
 function toexpr(O::BasicSymbolic{T}, st) where {T}
     @match O begin
-        BSImpl.Const(;) => nothing # Constants should not be rewritten; they are literal values.
+        BSImpl.Const() => nothing # Constants should not be rewritten; they are literal values.
         _ => begin
             rw = get(st.rewrites, O, nothing)
             if rw !== nothing
@@ -759,7 +760,7 @@ function toexpr(O::BasicSymbolic{T}, st) where {T}
         end
     end
     O = O::BasicSymbolic{T}
-    @match O begin
+    return @match O begin
         BSImpl.Const(; val) => if val isa CodegenPrimitive
             return manual_dispatch_toexpr(val, st)
         else
@@ -771,7 +772,7 @@ function toexpr(O::BasicSymbolic{T}, st) where {T}
         else
             return function_to_expr(ArrayOp{T}, O, st)
         end
-        BSImpl.ArrayMaker(;) => return function_to_expr(ArrayMaker{T}, O, st)
+        BSImpl.ArrayMaker() => return function_to_expr(ArrayMaker{T}, O, st)
         BSImpl.Term(; f, args) => begin
             if f === (^)
                 return function_to_expr((^), O, st)
@@ -808,12 +809,12 @@ end
     create_bindings::Bool
 end
 
-function DestructuredArgs(elems, name=nothing; inds=eachindex(elems), inbounds=false, create_bindings=true)
+function DestructuredArgs(elems, name = nothing; inds = eachindex(elems), inbounds = false, create_bindings = true)
     if name === nothing
         # I'm sorry if you get a hash collision here lol
         name = Symbol("##arg#", hash((elems, inds, inbounds, create_bindings)))
     end
-    DestructuredArgs(elems, inds, name, inbounds, create_bindings)
+    return DestructuredArgs(elems, inds, name, inbounds, create_bindings)
 end
 
 """
@@ -829,7 +830,7 @@ DestructuredArgs
 
 function search_variables!(buffer, dargs::DestructuredArgs; kw...)
     elems = dargs.elems
-    if elems isa Vector{BasicSymbolic{SymReal}}
+    return if elems isa Vector{BasicSymbolic{SymReal}}
         search_variables!(buffer, elems; kw...)
     elseif elems isa Vector{BasicSymbolic{SafeReal}}
         search_variables!(buffer, elems; kw...)
@@ -885,7 +886,7 @@ function get_assignments(d::DestructuredArgs, st)
 end
 
 @matchable struct Let <: CodegenPrimitive
-    pairs::Vector{Union{Assignment,DestructuredArgs}} # an iterator of pairs, ordered
+    pairs::Vector{Union{Assignment, DestructuredArgs}} # an iterator of pairs, ordered
     body
     let_block::Bool
 end
@@ -945,7 +946,7 @@ function search_variables!(buffer, l::Let; kw...)
         end
     end
     setdiff!(rhsbuf, lhsbuf)
-    union!(buffer, rhsbuf)
+    return union!(buffer, rhsbuf)
 end
 
 @inline function store_rewrite!(rewrites::Dict{Any, Any}, @nospecialize(key), @nospecialize(val))
@@ -962,7 +963,8 @@ end
 end
 
 const DESTRUCTURING_REWRITES_CACHE = TaskLocalValue{Dict{Tuple{Any, AbstractRange}, Vector{Expr}}}(
-    () -> Dict{Tuple{Any, AbstractRange}, Vector{Expr}}())
+    () -> Dict{Tuple{Any, AbstractRange}, Vector{Expr}}()
+)
 
 # Upper bound on the total number of `Expr`s held by `DESTRUCTURING_REWRITES_CACHE`.
 const DESTRUCTURING_REWRITES_CACHE_MAX_EXPRS = 2^20
@@ -1041,7 +1043,7 @@ function store_destructuring_rewrites!(d::DestructuredArgs, st)
 end
 
 function handle_let_pair!(dargs::Vector{Assignment}, x::Union{DestructuredArgs, Assignment}, st)
-    if x isa DestructuredArgs
+    return if x isa DestructuredArgs
         if x.create_bindings
             for a in get_assignments(x, st)
                 handle_let_pair!(dargs, a, st)
@@ -1070,7 +1072,7 @@ function handle_let_pair!(dargs::Vector{Assignment}, x::Union{DestructuredArgs, 
 end
 
 function toexpr(l::Let, st)
-    if all(x->x isa Assignment && !(x.lhs isa DestructuredArgs), l.pairs)
+    if all(x -> x isa Assignment && !(x.lhs isa DestructuredArgs), l.pairs)
         dargs = Vector{Assignment}(l.pairs)
     else
         dargs = Assignment[]
@@ -1104,7 +1106,7 @@ function search_variables!(buffer, f::Func; kw...)
     search_variables!(buffer, f.args; kw...)
     search_variables!(buffer, f.kwargs; kw...)
     body = f.body
-    if body isa BasicSymbolic{SymReal}
+    return if body isa BasicSymbolic{SymReal}
         search_variables!(buffer, body; kw...)
     elseif body isa BasicSymbolic{SafeReal}
         search_variables!(buffer, body; kw...)
@@ -1260,7 +1262,7 @@ function search_variables!(buffer, sa::SetArray; kw...)
         search_variables!(buffer, body; kw...)
     end
     elems = sa.elems
-    if elems isa Vector{AtIndex}
+    return if elems isa Vector{AtIndex}
         search_variables!(buffer, elems; kw...)
     else
         search_variables!(buffer, elems; kw...)
@@ -1287,7 +1289,7 @@ function search_variables!(buffer, ai::AtIndex; kw...)
     else
         search_variables!(buffer, i; kw...)
     end
-    if elem isa BasicSymbolic{SymReal}
+    return if elem isa BasicSymbolic{SymReal}
         search_variables!(buffer, elem; kw...)
     elseif elem isa BasicSymbolic{SafeReal}
         search_variables!(buffer, elem; kw...)
@@ -1300,16 +1302,20 @@ function search_variables!(buffer, ai::AtIndex; kw...)
 end
 
 function toexpr(a::AtIndex, st)
-    toexpr(a.elem, st)
+    return toexpr(a.elem, st)
 end
 
 function toexpr(s::SetArray, st)
     ex = quote
-        $([:($(toexpr(s.arr, st))[$(ex isa AtIndex ? toexpr(ex.i, st) : i)] = $(toexpr(ex, st)))
-           for (i, ex) in enumerate(s.elems)]...)
+        $(
+            [
+                :($(toexpr(s.arr, st))[$(ex isa AtIndex ? toexpr(ex.i, st) : i)] = $(toexpr(ex, st)))
+                    for (i, ex) in enumerate(s.elems)
+            ]...
+        )
         $(s.return_arr ? toexpr(s.arr, st) : nothing)
     end
-    s.inbounds ? :(@inbounds $ex) : ex
+    return s.inbounds ? :(@inbounds $ex) : ex
 end
 
 @matchable struct MakeArray <: CodegenPrimitive
@@ -1320,7 +1326,7 @@ end
 
 function search_variables!(buffer, ma::MakeArray; kw...)
     elems = ma.elems
-    if elems isa Vector{BasicSymbolic{SymReal}}
+    return if elems isa Vector{BasicSymbolic{SymReal}}
         search_variables!(buffer, elems; kw...)
     elseif elems isa Vector{BasicSymbolic{SafeReal}}
         search_variables!(buffer, elems; kw...)
@@ -1373,23 +1379,25 @@ function toexpr(a::MakeArray, st)
     T = similarto isa Type ? similarto : :(typeof($similarto))
     ndim = ndims(a.elems)
     elT = a.output_eltype
-    quote
-        $create_array($T,
-                     $elT,
-                     Val{$ndim}(),
-                     Val{$(size(a.elems))}(),
-                     $([toexpr(x, st) for x in a.elems]...),)
+    return quote
+        $create_array(
+            $T,
+            $elT,
+            Val{$ndim}(),
+            Val{$(size(a.elems))}(),
+            $([toexpr(x, st) for x in a.elems]...),
+        )
     end
 end
 
 ## Array
-@inline function _create_array(::Type{<:Array}, T, ::Val{dims}, elems...) where dims
+@inline function _create_array(::Type{<:Array}, T, ::Val{dims}, elems...) where {dims}
     arr = Array{T}(undef, dims)
     @assert prod(dims) == nfields(elems)
-    @inbounds for i=1:prod(dims)
+    @inbounds for i in 1:prod(dims)
         arr[i] = elems[i]
     end
-    arr
+    return arr
 end
 
 """
@@ -1402,114 +1410,117 @@ Array packages can support [`MakeArray`](@ref) code generation by defining metho
 their array type.
 """
 @inline function create_array(A::Type{<:Array}, T, ::Val, d::Val, elems...)
-    _create_array(A, T, d, elems...)
+    return _create_array(A, T, d, elems...)
 end
 
-@inline function create_array(A::Type{<:Array}, ::Nothing, ::Val, d::Val{dims}, elems...) where dims
+@inline function create_array(A::Type{<:Array}, ::Nothing, ::Val, d::Val{dims}, elems...) where {dims}
     T = promote_type(map(typeof, elems)...)
-    _create_array(A, T, d, elems...)
+    return _create_array(A, T, d, elems...)
 end
 
 ## Vector
 #
-@inline function create_array(::Type{<:Array}, ::Nothing, ::Val{1}, ::Val{dims}, elems...) where dims
-    [elems...]
+@inline function create_array(::Type{<:Array}, ::Nothing, ::Val{1}, ::Val{dims}, elems...) where {dims}
+    return [elems...]
 end
 
-@inline function create_array(::Type{<:Array}, T, ::Val{1}, ::Val{dims}, elems...) where dims
-    T[elems...]
+@inline function create_array(::Type{<:Array}, T, ::Val{1}, ::Val{dims}, elems...) where {dims}
+    return T[elems...]
 end
 
 ## Matrix
 
-@inline function create_array(::Type{<:Array}, ::Nothing, ::Val{2}, ::Val{dims}, elems...) where dims
-    vhcat(dims, elems...)
+@inline function create_array(::Type{<:Array}, ::Nothing, ::Val{2}, ::Val{dims}, elems...) where {dims}
+    return vhcat(dims, elems...)
 end
 
-@inline function create_array(::Type{<:Array}, T, ::Val{2}, ::Val{dims}, elems...) where dims
-    typed_vhcat(T, dims, elems...)
-end
-
-@inline function create_array(::Type{<:Base.ReinterpretArray}, ::Nothing,
-        ::Val{1}, ::Val{dims}, elems...) where {dims}
-    [elems...]
+@inline function create_array(::Type{<:Array}, T, ::Val{2}, ::Val{dims}, elems...) where {dims}
+    return typed_vhcat(T, dims, elems...)
 end
 
 @inline function create_array(
-        ::Type{<:Base.ReinterpretArray}, T, ::Val{1}, ::Val{dims}, elems...) where {dims}
-    T[elems...]
+        ::Type{<:Base.ReinterpretArray}, ::Nothing,
+        ::Val{1}, ::Val{dims}, elems...
+    ) where {dims}
+    return [elems...]
+end
+
+@inline function create_array(
+        ::Type{<:Base.ReinterpretArray}, T, ::Val{1}, ::Val{dims}, elems...
+    ) where {dims}
+    return T[elems...]
 end
 
 
-vhcat(sz::Tuple{Int,Int}, x::T, xs::T...) where {T} = typed_vhcat(T, sz, x, xs...)
-vhcat(sz::Tuple{Int,Int}, xs::Number...) = typed_vhcat(Base.promote_typeof(xs...), sz, xs...)
-vhcat(sz::Tuple{Int,Int}, xs...) = typed_vhcat(Base.promote_eltypeof(xs...), sz, xs...)
+vhcat(sz::Tuple{Int, Int}, x::T, xs::T...) where {T} = typed_vhcat(T, sz, x, xs...)
+vhcat(sz::Tuple{Int, Int}, xs::Number...) = typed_vhcat(Base.promote_typeof(xs...), sz, xs...)
+vhcat(sz::Tuple{Int, Int}, xs...) = typed_vhcat(Base.promote_eltypeof(xs...), sz, xs...)
 
-function typed_vhcat(::Type{T}, sz::Tuple{Int, Int}, xs...) where T
-    nr,nc = sz
+function typed_vhcat(::Type{T}, sz::Tuple{Int, Int}, xs...) where {T}
+    nr, nc = sz
     a = Matrix{T}(undef, nr, nc)
     k = 1
-    for j=1:nc
-        @inbounds for i=1:nr
+    for j in 1:nc
+        @inbounds for i in 1:nr
             a[i, j] = xs[k]
             k += 1
         end
     end
-    a
+    return a
 end
 
 ## Arrays of the special kind
-@inline function create_array(A::Type{<:SubArray{T,N,P,I,L}}, S, nd::Val, d::Val, elems...) where {T,N,P,I,L}
-    create_array(P, S, nd, d, elems...)
+@inline function create_array(A::Type{<:SubArray{T, N, P, I, L}}, S, nd::Val, d::Val, elems...) where {T, N, P, I, L}
+    return create_array(P, S, nd, d, elems...)
 end
 
-@inline function create_array(A::Type{<:PermutedDimsArray{T,N,perm,iperm,P}}, S, nd::Val, d::Val, elems...) where {T,N,perm,iperm,P}
-    create_array(P, S, nd, d, elems...)
+@inline function create_array(A::Type{<:PermutedDimsArray{T, N, perm, iperm, P}}, S, nd::Val, d::Val, elems...) where {T, N, perm, iperm, P}
+    return create_array(P, S, nd, d, elems...)
 end
 
 
-@inline function create_array(A::Type{<:Transpose{T,P}}, S, nd::Val, d::Val, elems...) where {T,P}
-    create_array(P, S, nd, d, elems...)
+@inline function create_array(A::Type{<:Transpose{T, P}}, S, nd::Val, d::Val, elems...) where {T, P}
+    return create_array(P, S, nd, d, elems...)
 end
 
-@inline function create_array(A::Type{<:Adjoint{T,P}}, S, nd::Val, d::Val, elems...) where {T,P}
-    create_array(P, S, nd, d, elems...)
+@inline function create_array(A::Type{<:Adjoint{T, P}}, S, nd::Val, d::Val, elems...) where {T, P}
+    return create_array(P, S, nd, d, elems...)
 end
 
-@inline function create_array(A::Type{<:UpperTriangular{T,P}}, S, nd::Val, d::Val, elems...) where {T,P}
-    create_array(P, S, nd, d, elems...)
+@inline function create_array(A::Type{<:UpperTriangular{T, P}}, S, nd::Val, d::Val, elems...) where {T, P}
+    return create_array(P, S, nd, d, elems...)
 end
 
 @inline function create_array(::Type{A}, S, ::Val{ND}, ::Val{D}, elems...) where {E, N, I, A <: Base.ReshapedArray{E, N, I}, ND, D}
-    create_array(I, S, Val(ND), Val(D), elems...)
+    return create_array(I, S, Val(ND), Val(D), elems...)
 end
 
 ## SArray
-@inline function create_array(::Type{<:SArray}, ::Nothing, nd::Val, ::Val{dims}, elems...) where dims
-    SArray{Tuple{dims...}}(elems)
+@inline function create_array(::Type{<:SArray}, ::Nothing, nd::Val, ::Val{dims}, elems...) where {dims}
+    return SArray{Tuple{dims...}}(elems)
 end
 
-@inline function create_array(::Type{<:SArray}, T, nd::Val, ::Val{dims}, elems...) where dims
-    SArray{Tuple{dims...}, T}(elems)
+@inline function create_array(::Type{<:SArray}, T, nd::Val, ::Val{dims}, elems...) where {dims}
+    return SArray{Tuple{dims...}, T}(elems)
 end
 
 ## MArray
-@inline function create_array(::Type{<:MArray}, ::Nothing, nd::Val, ::Val{dims}, elems...) where dims
-    MArray{Tuple{dims...}}(elems)
+@inline function create_array(::Type{<:MArray}, ::Nothing, nd::Val, ::Val{dims}, elems...) where {dims}
+    return MArray{Tuple{dims...}}(elems)
 end
 
-@inline function create_array(::Type{<:MArray}, T, nd::Val, ::Val{dims}, elems...) where dims
-    MArray{Tuple{dims...}, T}(elems)
+@inline function create_array(::Type{<:MArray}, T, nd::Val, ::Val{dims}, elems...) where {dims}
+    return MArray{Tuple{dims...}, T}(elems)
 end
 
 ## We use a separate type for Sparse Arrays to sidestep the need for
 ## iszero to be defined on the expression type
-@matchable struct MakeSparseArray{S<:AbstractSparseArray} <: CodegenPrimitive
+@matchable struct MakeSparseArray{S <: AbstractSparseArray} <: CodegenPrimitive
     array::S
 end
 
 function search_variables!(buffer, msa::MakeSparseArray; kw...)
-    search_variables!(buffer, msa.array; kw...)
+    return search_variables!(buffer, msa.array; kw...)
 end
 
 """
@@ -1525,16 +1536,24 @@ MakeSparseArray
 
 function toexpr(a::MakeSparseArray{<:SparseMatrixCSC}, st)
     sp = a.array
-    :(SparseMatrixCSC($(sp.m), $(sp.n),
-                      $(copy(sp.colptr)), $(copy(sp.rowval)),
-                      [$(toexpr.(sp.nzval, (st,))...)]))
+    return :(
+        SparseMatrixCSC(
+            $(sp.m), $(sp.n),
+            $(copy(sp.colptr)), $(copy(sp.rowval)),
+            [$(toexpr.(sp.nzval, (st,))...)]
+        )
+    )
 end
 
 function toexpr(a::MakeSparseArray{<:SparseVector}, st)
     sp = a.array
-    :(SparseVector($(sp.n),
-                   $(copy(sp.nzind)),
-                   [$(toexpr.(sp.nzval, (st,))...)]))
+    return :(
+        SparseVector(
+            $(sp.n),
+            $(copy(sp.nzind)),
+            [$(toexpr.(sp.nzval, (st,))...)]
+        )
+    )
 end
 
 @matchable struct MakeTuple <: CodegenPrimitive
@@ -1551,7 +1570,7 @@ Make a Tuple from a tuple of expressions.
 MakeTuple
 
 function toexpr(a::MakeTuple, st)
-    :(($(toexpr.(a.elems, (st,))...),))
+    return :(($(toexpr.(a.elems, (st,))...),))
 end
 
 """
@@ -1594,7 +1613,7 @@ end
 
 function search_variables!(buffer, sf::SpawnFetch; kw...)
     search_variables!(buffer, sf.exprs)
-    search_variables!(buffer, sf.args)
+    return search_variables!(buffer, sf.args)
 end
 
 (::Type{SpawnFetch{T}})(exprs, combine) where {T} = SpawnFetch{T}(exprs, nothing, combine)
@@ -1604,7 +1623,7 @@ function toexpr(p::SpawnFetch{Multithreaded}, st)
     spawns = map(p.exprs, args) do thunk, xs
         :(Base.Threads.@spawn $(toexpr(thunk, st))($(toexpr.(xs, (st,))...)))
     end
-    quote
+    return quote
         $(toexpr(p.combine, st))(map(fetch, ($(spawns...),))...)
     end
 end
@@ -1623,7 +1642,7 @@ recurse_expr(ex::Expr, st) = Expr(ex.head, recurse_expr.(ex.args, (st,))...)
 recurse_expr(ex, st) = toexpr(ex, st)
 
 function toexpr(exp::LiteralExpr, st)
-    recurse_expr(exp.ex, st)
+    return recurse_expr(exp.ex, st)
 end
 
 """
@@ -1669,7 +1688,7 @@ function search_variables!(buffer, fl::ForLoop; kw...)
         search_variables!(buffer, range; kw...)
     end
 
-    if body isa BasicSymbolic{SymReal}
+    return if body isa BasicSymbolic{SymReal}
         search_variables!(buffer, body; kw...)
     elseif body isa BasicSymbolic{SafeReal}
         search_variables!(buffer, body; kw...)
@@ -1682,9 +1701,11 @@ function search_variables!(buffer, fl::ForLoop; kw...)
 end
 
 function toexpr(f::ForLoop, st)
-    :(for $(toexpr(f.itervar, st)) in $(toexpr(f.range, st))
-        $(toexpr(f.body, st))
-    end)
+    return :(
+        for $(toexpr(f.itervar, st)) in $(toexpr(f.range, st))
+            $(toexpr(f.body, st))
+        end
+    )
 end
 
 include("faster_code.jl")
@@ -1693,7 +1714,10 @@ include("faster_code.jl")
 
 ### Common subexprssion evaluation
 
+# A CSE-generated Let can itself be lowered by fast_toexpr. Its bindings must
+# remain distinct from the fast emitter's numbered locals.
 const CSE_PREFIX = Vector{UInt8}("##cse#")
+const CSE_BINDING_PREFIX = Vector{UInt8}("##cse_binding#")
 const IDXS_SYM_PREFIX = Vector{UInt8}("_")
 
 function get_numbered_symbol_with_prefix(prefix::Vector{UInt8}, idx)
@@ -1728,9 +1752,14 @@ Generates new symbol of type `T` with unique name in `state`.
     @nospecialize symtype sh
 
     idx = state.varid[]
-    state.varid[] += 1
-    name = get_cse_name(idx)
-    Sym{T}(name; type = symtype, shape = sh)
+    name = get_numbered_symbol_with_prefix(CSE_BINDING_PREFIX, idx)
+    while name in state.reserved
+        idx += 1
+        name = get_numbered_symbol_with_prefix(CSE_BINDING_PREFIX, idx)
+    end
+    state.varid[] = idx + 1
+    push!(state.reserved, name)
+    return Sym{T}(name; type = symtype, shape = sh)
 end
 
 """
@@ -1786,12 +1815,20 @@ struct CSEState
     Integer counter, used to generate unique names for intermediate variables.
     """
     varid::Ref{Int}
+    """
+    Julia identifiers already used by the input, or by a binding generated in
+    this state. `newsym!` never generates a name in this set, so a CSE binding
+    cannot overwrite a caller argument or an explicit binding that lowers to
+    the same identifier. Shared across nested scopes.
+    """
+    reserved::Set{Symbol}
 end
 
-CSEState() = CSEState(Union{Assignment, DestructuredArgs}[], IdDict(), Ref(1))
+CSEState() = CSEState(Union{Assignment, DestructuredArgs}[], IdDict(), Ref(1), Set{Symbol}())
+CSEState(sorted_exprs, visited, varid) = CSEState(sorted_exprs, visited, varid, Set{Symbol}())
 
-# the copy still references the same `varid` Ref to work in nested scopes
-Base.copy(x::CSEState) = CSEState(copy(x.sorted_exprs), copy(x.visited), x.varid)
+# the copy still references the same `varid` Ref and `reserved` set to work in nested scopes
+Base.copy(x::CSEState) = CSEState(copy(x.sorted_exprs), copy(x.visited), x.varid, x.reserved)
 
 """
     $(TYPEDSIGNATURES)
@@ -1805,6 +1842,155 @@ function new_scope(state::CSEState)
     state = copy(state)
     empty!(state.sorted_exprs)
     return state
+end
+
+function reserve_names!(state::CSEState, expr)
+    _collect_reserved_names!(state.reserved, expr, Set{UInt}())
+    return nothing
+end
+
+function _collect_reserved_names!(reserved::Set{Symbol}, @nospecialize(x), seen::Set{UInt})
+    ux = unwrap(x)
+    ux === x || return _collect_reserved_names!(reserved, ux, seen)
+    return nothing
+end
+_collect_reserved_names!(reserved::Set{Symbol}, x::Symbol, ::Set{UInt}) = (push!(reserved, x); nothing)
+function _collect_reserved_names!(reserved::Set{Symbol}, x::Union{Tuple, NamedTuple}, seen::Set{UInt})
+    for el in x
+        _collect_reserved_names!(reserved, el, seen)
+    end
+    return nothing
+end
+function _collect_reserved_names!(reserved::Set{Symbol}, x::AbstractArray, seen::Set{UInt})
+    ux = unwrap(x)
+    ux === x || return _collect_reserved_names!(reserved, ux, seen)
+    for el in x
+        _collect_reserved_names!(reserved, el, seen)
+    end
+    return nothing
+end
+function _collect_reserved_names!(reserved::Set{Symbol}, x::AbstractSparseArray, seen::Set{UInt})
+    for el in SparseArrays.nonzeros(x)
+        _collect_reserved_names!(reserved, el, seen)
+    end
+    return nothing
+end
+function _collect_reserved_names!(reserved::Set{Symbol}, x::Pair, seen::Set{UInt})
+    _collect_reserved_names!(reserved, x.first, seen)
+    _collect_reserved_names!(reserved, x.second, seen)
+    return nothing
+end
+function _collect_reserved_names!(reserved::Set{Symbol}, x::AbstractDict, seen::Set{UInt})
+    for (k, v) in x
+        _collect_reserved_names!(reserved, k, seen)
+        _collect_reserved_names!(reserved, v, seen)
+    end
+    return nothing
+end
+function _collect_reserved_names!(reserved::Set{Symbol}, x::Expr, seen::Set{UInt})
+    for el in x.args
+        _collect_reserved_names!(reserved, el, seen)
+    end
+    return nothing
+end
+function _collect_reserved_names!(reserved::Set{Symbol}, expr::BasicSymbolic{T}, seen::Set{UInt}) where {T}
+    id = objectid(expr)
+    id in seen && return nothing
+    push!(seen, id)
+    @match expr begin
+        BSImpl.Sym(; name) => push!(reserved, name)
+        BSImpl.Const(; val) => _collect_reserved_names!(reserved, val, seen)
+        BSImpl.Term(; f, args) => begin
+            if f isa BasicSymbolic{T}
+                _collect_reserved_names!(reserved, f, seen)
+            end
+            for arg in args
+                _collect_reserved_names!(reserved, arg, seen)
+            end
+        end
+        BSImpl.AddMul(; coeff, dict) => begin
+            _collect_reserved_names!(reserved, coeff, seen)
+            for k in keys(dict)
+                _collect_reserved_names!(reserved, k, seen)
+            end
+        end
+        BSImpl.Div(; num, den) => begin
+            _collect_reserved_names!(reserved, num, seen)
+            _collect_reserved_names!(reserved, den, seen)
+        end
+        BSImpl.ArrayOp(; output_idx, expr = inner, term) => begin
+            for idx in output_idx
+                _collect_reserved_names!(reserved, idx, seen)
+            end
+            _collect_reserved_names!(reserved, @something(term, inner), seen)
+        end
+        BSImpl.ArrayMaker(; values) => begin
+            for val in values
+                _collect_reserved_names!(reserved, val, seen)
+            end
+        end
+    end
+    return nothing
+end
+function _collect_reserved_names!(reserved::Set{Symbol}, x::Assignment, seen::Set{UInt})
+    _collect_reserved_names!(reserved, x.lhs, seen)
+    _collect_reserved_names!(reserved, x.rhs, seen)
+    return nothing
+end
+function _collect_reserved_names!(reserved::Set{Symbol}, x::DestructuredArgs, seen::Set{UInt})
+    _collect_reserved_names!(reserved, x.elems, seen)
+    _collect_reserved_names!(reserved, x.name, seen)
+    return nothing
+end
+function _collect_reserved_names!(reserved::Set{Symbol}, x::Let, seen::Set{UInt})
+    _collect_reserved_names!(reserved, x.pairs, seen)
+    _collect_reserved_names!(reserved, x.body, seen)
+    return nothing
+end
+function _collect_reserved_names!(reserved::Set{Symbol}, x::Func, seen::Set{UInt})
+    _collect_reserved_names!(reserved, x.args, seen)
+    _collect_reserved_names!(reserved, x.kwargs, seen)
+    _collect_reserved_names!(reserved, x.body, seen)
+    _collect_reserved_names!(reserved, x.pre, seen)
+    return nothing
+end
+function _collect_reserved_names!(reserved::Set{Symbol}, x::SetArray, seen::Set{UInt})
+    _collect_reserved_names!(reserved, x.arr, seen)
+    _collect_reserved_names!(reserved, x.elems, seen)
+    return nothing
+end
+function _collect_reserved_names!(reserved::Set{Symbol}, x::AtIndex, seen::Set{UInt})
+    _collect_reserved_names!(reserved, x.i, seen)
+    _collect_reserved_names!(reserved, x.elem, seen)
+    return nothing
+end
+function _collect_reserved_names!(reserved::Set{Symbol}, x::MakeArray, seen::Set{UInt})
+    _collect_reserved_names!(reserved, x.elems, seen)
+    _collect_reserved_names!(reserved, x.similarto, seen)
+    return nothing
+end
+function _collect_reserved_names!(reserved::Set{Symbol}, x::MakeSparseArray, seen::Set{UInt})
+    _collect_reserved_names!(reserved, x.array, seen)
+    return nothing
+end
+function _collect_reserved_names!(reserved::Set{Symbol}, x::MakeTuple, seen::Set{UInt})
+    _collect_reserved_names!(reserved, x.elems, seen)
+    return nothing
+end
+function _collect_reserved_names!(reserved::Set{Symbol}, x::SpawnFetch, seen::Set{UInt})
+    _collect_reserved_names!(reserved, x.exprs, seen)
+    _collect_reserved_names!(reserved, x.args, seen)
+    return nothing
+end
+function _collect_reserved_names!(reserved::Set{Symbol}, x::LiteralExpr, seen::Set{UInt})
+    _collect_reserved_names!(reserved, x.ex, seen)
+    return nothing
+end
+function _collect_reserved_names!(reserved::Set{Symbol}, x::ForLoop, seen::Set{UInt})
+    _collect_reserved_names!(reserved, x.itervar, seen)
+    _collect_reserved_names!(reserved, x.range, seen)
+    _collect_reserved_names!(reserved, x.body, seen)
+    return nothing
 end
 
 """
@@ -1824,6 +2010,7 @@ the same object in memory. This allows for efficient equality checks using `IdDi
 """
 function topological_sort(graph)
     state = CSEState()
+    reserve_names!(state, graph)
     cse!(graph, state)
     return state.sorted_exprs
 end
@@ -1850,6 +2037,7 @@ julia> cse(expr)  # sin(x) is computed only once
 """
 function cse(expr)
     state = CSEState()
+    reserve_names!(state, expr)
     newexpr = cse!(expr, state)
     return apply_cse(newexpr, state)
 end
@@ -1888,7 +2076,7 @@ function cse!(expr::BasicSymbolic{T}, state::CSEState) where {T}
 end
 
 function _cse_compute(expr::BasicSymbolic{T}, state::CSEState) where {T}
-    @match expr begin
+    return @match expr begin
         BSImpl.Const(; val) => begin
             # Scalar numbers stay literal: a hoisted exponent would hide it from `^`
             # lowering, which needs a literal to emit `Base.literal_pow`.
@@ -1898,7 +2086,7 @@ function _cse_compute(expr::BasicSymbolic{T}, state::CSEState) where {T}
             push!(state.sorted_exprs, sym ← new_expr)
             return sym
         end
-        BSImpl.Sym(;) => return expr
+        BSImpl.Sym() => return expr
         BSImpl.ArrayOp(; term) => if term === nothing
             sym = newsym!(state, T, symtype(expr), shape(expr))
             push!(state.sorted_exprs, sym ← expr)
@@ -1932,7 +2120,7 @@ function _cse_compute(expr::BasicSymbolic{T}, state::CSEState) where {T}
                     end
                     BSImpl.Term{T}(finner, argsinner; type, shape)
                 end
-                BSImpl.ArrayOp(;) => args[2]
+                BSImpl.ArrayOp() => args[2]
                 BSImpl.ArrayMaker(; regions, values, type, shape) => begin
                     values = copy(parent(values))
                     for i in eachindex(values)
@@ -2081,6 +2269,7 @@ function cse!(x::DestructuredArgs, state::CSEState)
 end
 
 function cse!(x::Let, state::CSEState)
+    reserve_names!(state, x)
     state = new_scope(state)
     # `Let` introduces a new scope. For each assignment `p` in `x.pairs`, we CSE it
     # and then append it to the new assignments from CSE. This is because the assignments
@@ -2124,6 +2313,7 @@ function cse!(x::Let, state::CSEState)
 end
 
 function cse!(x::Func, state::CSEState)
+    reserve_names!(state, x)
     state = new_scope(state)
     body = x.body
     if body isa BasicSymbolic{SymReal}
@@ -2168,6 +2358,7 @@ function cse!(x::SpawnFetch{T}, state::CSEState) where {T}
 end
 
 function cse!(x::ForLoop, state::CSEState)
+    reserve_names!(state, x)
     # cse the range with current scope, CSE the body with a new scope
     new_state = new_scope(state)
     return ForLoop(x.itervar, cse!(x.range, state), apply_cse(cse!(x.body, new_state), new_state))
@@ -2207,7 +2398,7 @@ struct OptimizationRule{D, T, O}
 end
 
 function OptimizationRule(name, detector, transformer, priority)
-    OptimizationRule(name, detector, transformer, priority, nothing)
+    return OptimizationRule(name, detector, transformer, priority, nothing)
 end
 
 """
@@ -2216,7 +2407,7 @@ end
 Return `rule` with its options replaced by `options`.
 """
 function with_options(rule::OptimizationRule, options)
-    OptimizationRule(rule.name, rule.detector, rule.transformer, rule.priority, options)
+    return OptimizationRule(rule.name, rule.detector, rule.transformer, rule.priority, options)
 end
 
 run_detector(rule::OptimizationRule{D, T, Nothing}, args...) where {D, T} = rule.detector(args...)
@@ -2228,15 +2419,15 @@ run_transformer(rule::OptimizationRule, args...) = rule.transformer(args..., rul
 abstract type AbstractMatched end
 
 function apply_substitution_map(expr::Code.Let, substitution_map::Dict)
-    substitute_in_ir(expr, substitution_map)
+    return substitute_in_ir(expr, substitution_map)
 end
 
 function substitute_in_ir(s::Symbol, substitution_map::Dict)
-    get(substitution_map, s, s)
+    return get(substitution_map, s, s)
 end
 
 function substitute_in_ir_base(s, substitution_map::Dict)
-    if haskey(substitution_map, s)
+    return if haskey(substitution_map, s)
         v = substitution_map[s]
         if issym(v)
             v
@@ -2296,9 +2487,11 @@ end
 apply_optimization_rule(expr::Code.Let, state::Union{Code.CSEState, Code.LazyState}, rules::Nothing) = expr
 
 function apply_optimization_rule(func::Code.Func, state, rule)
-    Func(func.args, func.kwargs,
-         apply_optimization_rule(func.body, state, rule),
-         func.pre)
+    return Func(
+        func.args, func.kwargs,
+        apply_optimization_rule(func.body, state, rule),
+        func.pre
+    )
 end
 
 apply_optimization_rules(expr, state, ::Nothing) = expr
@@ -2310,7 +2503,7 @@ function apply_optimization_rules(expr, state, rules)
         expr = expr_new
     end
 
-    expr
+    return expr
 end
 
 apply_optimization_rules(ir::IRStructure, expr::Any, ::Nothing) = ir, expr
@@ -2333,7 +2526,7 @@ function apply_optimization_rules(ir::IRStructure, expr, rules)
         ir = ir_new
     end
 
-    ir, expr
+    return ir, expr
 end
 
 @public LazyState, create_array, cse_inside_expr, fast_toexpr, function_to_expr, get_rewrites

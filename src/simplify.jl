@@ -45,17 +45,21 @@ See also [`trig_reduce`](@ref) for a standalone convenience function.
 By default, simplify will assume denominators are not zero and allow cancellation in fractions.
 Pass `simplify_fractions=false` to prevent this.
 """
-@inline function simplify(x;
-                  expand=false,
-                  polynorm=nothing,
-                  threaded=false,
-                  trig_reduce=false,
-                  simplify_fractions=true,
-                  thread_subtree_cutoff=100,
-                  rewriter=nothing)
+@inline function simplify(
+        x;
+        expand = false,
+        polynorm = nothing,
+        threaded = false,
+        trig_reduce = false,
+        simplify_fractions = true,
+        thread_subtree_cutoff = 100,
+        rewriter = nothing
+    )
     if polynorm !== nothing
-        Base.depwarn("simplify(..; polynorm=$polynorm) is deprecated, use simplify(..; expand=$polynorm) instead",
-                        :simplify)
+        Base.depwarn(
+            "simplify(..; polynorm=$polynorm) is deprecated, use simplify(..; expand=$polynorm) instead",
+            :simplify
+        )
         expand = polynorm  # Use polynorm value as expand for backward compatibility
     end
 
@@ -72,7 +76,7 @@ Pass `simplify_fractions=false` to prevent this.
     # If vars are specified, delegate to the standalone trig_reduce function
     # which handles variable targeting with bounded iteration
     if _trig_reduce_active && _trig_reduce_vars !== nothing
-        x = SymbolicUtils.trig_reduce(x; vars=_trig_reduce_vars)
+        x = SymbolicUtils.trig_reduce(x; vars = _trig_reduce_vars)
         return simplify_fractions && query(isdiv, x) ?
             SymbolicUtils.simplify_fractions(x) : x
     elseif _trig_reduce_active
@@ -83,7 +87,7 @@ Pass `simplify_fractions=false` to prevent this.
 
     f = if rewriter === nothing
         if threaded
-            threaded_simplifier(thread_subtree_cutoff; trig_reduce=_trig_reduce_active)
+            threaded_simplifier(thread_subtree_cutoff; trig_reduce = _trig_reduce_active)
         elseif _trig_reduce_active
             serial_trig_reduce_simplifier
         elseif expand
@@ -97,7 +101,7 @@ Pass `simplify_fractions=false` to prevent this.
 
     x = _normalize_integral_rationals(x)
     x = PassThrough(f)(x)
-    simplify_fractions && query(isdiv, x) ?
+    return simplify_fractions && query(isdiv, x) ?
         SymbolicUtils.simplify_fractions(x) : x
 end
 
@@ -143,12 +147,12 @@ trig_reduce(cos(x)*cos(y); vars=[x])      # only reduces if argument involves x
 
 See also: [`simplify`](@ref), [`expand`](@ref).
 """
-function trig_reduce(x; vars=nothing, maxiters::Int=50)
+function trig_reduce(x; vars = nothing, maxiters::Int = 50)
     rw = if vars === nothing
-        get_default_simplifier(trig_reduce=true)
+        get_default_simplifier(trig_reduce = true)
     else
         target = vars isa AbstractVector ? vars : [vars]
-        get_default_simplifier(trig_reduce=true, trig_reduce_vars=target)
+        get_default_simplifier(trig_reduce = true, trig_reduce_vars = target)
     end
     current = x
     for _ in 1:maxiters
@@ -162,4 +166,4 @@ function trig_reduce(x; vars=nothing, maxiters::Int=50)
     return current
 end
 
-Base.@deprecate simplify(x, ctx; kwargs...)  simplify(x; rewriter=ctx, kwargs...)
+Base.@deprecate simplify(x, ctx; kwargs...)  simplify(x; rewriter = ctx, kwargs...)

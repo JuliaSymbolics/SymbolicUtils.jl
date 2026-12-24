@@ -80,6 +80,81 @@ const POW_RULES = (
 # Unary minus canonicalizes to *(-1, x), so abs(-x) is abs(*(-1, x)).
 _is_neg_literal(x) = _isnegative(unwrap_const(x))
 
+_is_scalar_symreal(x) = x isa BasicSymbolic{SymReal} && !is_array_shape(shape(x))
+_is_scalar_symreal_add(x) = _is_scalar_symreal(x) && isadd(x)
+_is_scalar_symreal_mul(x) = _is_scalar_symreal(x) && ismul(x)
+_is_scalar_symreal_div(x) = _is_scalar_symreal(x) && isdiv(x)
+_is_scalar_symreal_real(x) = x isa BasicSymbolic && !is_array_shape(shape(x)) && symtype(x) <: Real
+_is_int_or_const_int(x) = _isinteger(x) || (x isa BasicSymbolic && isconst(x) && safe_isinteger(unwrap_const(x)))
+
+function _linear_proj_add(f, x::BasicSymbolic{SymReal})
+    coeff = x.coeff
+    dict = x.dict
+    terms = ArgsT{SymReal}()
+    c_proj = f(coeff)
+    if !_iszero(c_proj)
+        push!(terms, Const{SymReal}(c_proj))
+    end
+    for (k, v) in dict
+        term_val = _isone(v) ? k : v * k
+        p = f(term_val)
+        _iszero(p) && continue
+        push!(terms, Const{SymReal}(p))
+    end
+    isempty(terms) && return zero_of_vartype(SymReal)
+    length(terms) == 1 && return terms[1]
+    return add_worker(SymReal, terms)
+end
+
+function _real_factor_proj_mul(f, x::BasicSymbolic{SymReal})
+    coeff = x.coeff
+    dict = x.dict
+    real_factors = ArgsT{SymReal}()
+    complex_factors = ArgsT{SymReal}()
+    if coeff isa Real
+        !_isone(coeff) && push!(real_factors, Const{SymReal}(coeff))
+    else
+        push!(complex_factors, Const{SymReal}(coeff))
+    end
+    for (k, v) in dict
+        fac = _isone(v) ? k : k^v
+        if symtype(k) <: Real && v isa Real
+            push!(real_factors, fac)
+        else
+            push!(complex_factors, fac)
+        end
+    end
+    isempty(real_factors) && return nothing
+    if isempty(complex_factors)
+        prod_r = length(real_factors) == 1 ? real_factors[1] : mul_worker(SymReal, real_factors)
+        return f === real ? prod_r : zero_of_vartype(SymReal)
+    end
+    prod_c = length(complex_factors) == 1 ? complex_factors[1] : mul_worker(SymReal, complex_factors)
+    # Only factor real multipliers out of strictly Complex products (never Number,
+    # where `Inf * 0.0` would introduce `NaN` on real runtime inputs).
+    symtype(prod_c) <: Complex || return nothing
+    prod_r = length(real_factors) == 1 ? real_factors[1] : mul_worker(SymReal, real_factors)
+    return prod_r * f(prod_c)
+end
+
+function _conj_mul(x::BasicSymbolic{SymReal})
+    factors = ArgsT{SymReal}()
+    c = conj(x.coeff)
+    !_isone(c) && push!(factors, Const{SymReal}(c))
+    for (k, v) in x.dict
+        if _isone(v)
+            push!(factors, conj(k))
+        elseif safe_isinteger(v)
+            push!(factors, conj(k)^v)
+        else
+            push!(factors, conj(k^v))
+        end
+    end
+    isempty(factors) && return one_of_vartype(SymReal)
+    length(factors) == 1 && return factors[1]
+    return mul_worker(SymReal, factors)
+end
+
 const ASSORTED_RULES = (
     @rule(sqrt(~x::is_literal_number) => _extract_perfect_square(~x, vartype(~MATCH))),
     @rule(identity(~x) => ~x),
@@ -90,8 +165,31 @@ const ASSORTED_RULES = (
     @rule(one(~x) => one(symtype(~x))),
     @rule(zero(~x) => zero(symtype(~x))),
     @rule(conj(~x::_isreal) => ~x),
+    @rule(conj(conj(~x)) => ~x),
+    @rule(conj(complex(~a::_isreal, ~b::_isreal)) => complex(~a, -(~b))),
+    @rule(conj(~x::_is_scalar_symreal_add) => _linear_proj_add(conj, ~x)),
+    @rule(conj(~x::_is_scalar_symreal_mul) => _conj_mul(~x)),
+    @rule(conj(~x::_is_scalar_symreal_div) => conj((~x).num) / conj((~x).den)),
+    @rule(conj((~x::_is_scalar_symreal)^(~n::_is_int_or_const_int)) => conj(~x)^(~n)),
+    @rule(conj(exp(~x::_is_scalar_symreal)) => exp(conj(~x))),
+    @rule(conj(sin(~x::_is_scalar_symreal)) => sin(conj(~x))),
+    @rule(conj(cos(~x::_is_scalar_symreal)) => cos(conj(~x))),
+    @rule(conj(tan(~x::_is_scalar_symreal)) => tan(conj(~x))),
+    @rule(conj(sinh(~x::_is_scalar_symreal)) => sinh(conj(~x))),
+    @rule(conj(cosh(~x::_is_scalar_symreal)) => cosh(conj(~x))),
+    @rule(conj(tanh(~x::_is_scalar_symreal)) => tanh(conj(~x))),
     @rule(real(~x::_isreal) => ~x),
-    @rule(imag(~x::_isreal) => zero(symtype(~x))),
+    @rule(real(conj(~x)) => real(~x)),
+    @rule(real(complex(~a::_isreal, ~b::_isreal)) => ~a),
+    @rule(real(~x::_is_scalar_symreal_add) => _linear_proj_add(real, ~x)),
+    @rule(real(~x::_is_scalar_symreal_mul) => _real_factor_proj_mul(real, ~x)),
+    @rule(imag(~x::_isreal) => ~x isa BasicSymbolic ? zero_of_vartype(vartype(~x)) : zero(symtype(~x))),
+    @rule(imag(conj(~x)) => -imag(~x)),
+    @rule(imag(complex(~a::_isreal, ~b::_isreal)) => ~b),
+    @rule(imag(~x::_is_scalar_symreal_add) => _linear_proj_add(imag, ~x)),
+    @rule(imag(~x::_is_scalar_symreal_mul) => _real_factor_proj_mul(imag, ~x)),
+    @rule(abs(conj(~x)) => abs(~x)),
+    @rule(abs2(conj(~x)) => abs2(~x)),
     # log∘exp is identity on reals; complex branch cuts differ by 2πi
     @rule(log(exp(~x::_isreal)) => ~x),
     # exp∘log is identity wherever log is defined
@@ -227,7 +325,7 @@ const TRIG_EXP_RULES = (
     @acrule(cosh(~x) * sinh(~x) => sinh(2 * ~x) / 2),
 
     @acrule(exp(~x) * exp(~y) => _iszero(~x + ~y) ? 1 : exp(~x + ~y)),
-    @rule(exp(~x)^(~y) => exp(~x * ~y)),
+    @rule(exp(~x)^(~y) => (_isreal(~x) || _is_int_or_const_int(~y)) ? exp(~x * ~y) : nothing),
 )
 
 const BOOLEAN_RULES = (
@@ -582,7 +680,7 @@ const TRIG_REDUCE_RULES = (
 
     # ── Exponential product/power rules (kept from TRIG_EXP_RULES) ──
     @acrule(exp(~x) * exp(~y) => _iszero(~x + ~y) ? 1 : exp(~x + ~y)),
-    @rule(exp(~x)^(~y) => exp(~x * ~y)),
+    @rule(exp(~x)^(~y) => (_isreal(~x) || _is_int_or_const_int(~y)) ? exp(~x * ~y) : nothing),
 
     # ── Conditional fallback: convert tan/cot/sec/csc to sin/cos ONLY ──
     # when they appear in a product with another trig expression.
@@ -706,7 +804,7 @@ function _build_filtered_trig_reduce(target_vars)
 
         # ── Exponential (always applies) ──
         @acrule(exp(~x) * exp(~y) => _iszero(~x + ~y) ? 1 : exp(~x + ~y)),
-        @rule(exp(~x)^(~y) => exp(~x * ~y)),
+        @rule(exp(~x)^(~y) => (_isreal(~x) || _is_int_or_const_int(~y)) ? exp(~x * ~y) : nothing),
 
         # ── Conditional fallback (guarded) ──
         @acrule(tan(~x) * ~~y => (sp(~x) && _any_trig(~~y...)) ? sin(~x) / cos(~x) * *(~~y...) : nothing),

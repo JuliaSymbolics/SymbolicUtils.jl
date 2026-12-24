@@ -532,14 +532,20 @@ function (mwb::MulWorkerBuffer{T})(terms) where {T}
                 if matchj != 0
                     numexp = nv[i]
                     denexp = dv[matchj]
-                    if (numexp >= denexp)::Bool
-                        nv[i] = numexp - denexp
-                        dv[matchj] = 0
-                    else
+                    if numexp == denexp
                         nv[i] = 0
-                        dv[matchj] = denexp - numexp
+                        dv[matchj] = 0
+                        anycancelled = true
+                    elseif numexp isa Real && denexp isa Real
+                        if (numexp >= denexp)::Bool
+                            nv[i] = numexp - denexp
+                            dv[matchj] = 0
+                        else
+                            nv[i] = 0
+                            dv[matchj] = denexp - numexp
+                        end
+                        anycancelled = true
                     end
-                    anycancelled = true
                 end
                 # den keys in this tie run that matched nothing are passed over
                 # naturally once the numerator hash moves past them; matched keys
@@ -671,6 +677,16 @@ only for symbolic expressions with numeric or array of numeric symtype.
 """
 mul_worker(::Type{SymReal}, terms) = _run_mulbuffer(SYMREAL_MULBUFFER[], terms)
 mul_worker(::Type{SafeReal}, terms) = _run_mulbuffer(SAFEREAL_MULBUFFER[], terms)
+function mul_worker(::Type{TreeReal}, terms)
+    acc = nothing
+    for t in terms
+        _iszero(t) && return zero_of_vartype(TreeReal)
+        _isone(t) && continue
+        c = Const{TreeReal}(t)
+        acc = acc === nothing ? c : (acc * c)
+    end
+    return acc === nothing ? one_of_vartype(TreeReal) : acc
+end
 
 function *(x::T, args::Union{Number, T, AbstractArray{<:Number}, AbstractArray{T}}...) where {T <: NonTreeSym}
     length(args) == 1 && args[1] isa Number && _isone(args[1]) && return x

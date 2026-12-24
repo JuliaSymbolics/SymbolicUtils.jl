@@ -1261,8 +1261,11 @@ end
 
 function codegen_function!(op::typeof(^), cs::CodegenState{T}, expr::BasicSymbolic{T}, expr_idx::Integer) where {T}
     base_idx, exp_idx = Graphs.outneighbors(cs.ir.dependency_graph, expr_idx)
-    base_sym = cs(cs.ir[base_idx])
+    base_node = cs.ir[base_idx]
+    base_sym = cs(base_node)
     exp = cs.ir[exp_idx]
+    use_nanmath = get(cs.rewrites, :nanmath, false)::Bool &&
+        !(symtype(expr) <: Complex || symtype(base_node) <: Complex || symtype(exp) <: Complex)
     return @match exp begin
         BSImpl.Const(; val) => begin
             if val isa Real
@@ -1278,16 +1281,15 @@ function codegen_function!(op::typeof(^), cs::CodegenState{T}, expr::BasicSymbol
                         return codegen!(cs, expr_idx, Expr(:call, Base.literal_pow, ^, base_sym, p))
                     end
                 end
-                if !(val isa Integer) && get(cs.rewrites, :nanmath, false)::Bool
+                if !(val isa Integer) && use_nanmath
                     op = NaNMath.pow
                 end
             end
             return codegen!(cs, expr_idx, Expr(:call, op, base_sym, val))
         end
         _ => begin
-            sT = symtype(exp)
             exp_sym = cs(exp)
-            if get(cs.rewrites, :nanmath, false)::Bool
+            if use_nanmath
                 return codegen!(cs, expr_idx, Expr(:call, NaNMath.pow, base_sym, exp_sym))
             else
                 return codegen!(cs, expr_idx, Expr(:call, ^, base_sym, exp_sym))
@@ -1377,6 +1379,14 @@ function codegen_function_no_nanmath!(@nospecialize(op), cs::CodegenState{T}, ex
     return codegen!(cs, expr_idx, result)
 end
 
+@inline function _ir_has_complex_symtype(cs::CodegenState{T}, expr::BasicSymbolic{T}, expr_idx::Integer) where {T}
+    symtype(expr) <: Complex && return true
+    for nbor in Graphs.outneighbors(cs.ir.dependency_graph, expr_idx)
+        symtype(cs.ir[nbor]) <: Complex && return true
+    end
+    return false
+end
+
 function codegen_function!(@nospecialize(op), cs::CodegenState{T}, expr::BasicSymbolic{T}, expr_idx::Integer) where {T}
     # A wrapper of `broadcast` (see `is_elementwise_call`) fuses like `broadcast` itself.
     if get(cs.rewrites, FUSE_BROADCASTS_KEY, false)::Bool && is_elementwise_call(op)::Bool &&
@@ -1385,7 +1395,7 @@ function codegen_function!(@nospecialize(op), cs::CodegenState{T}, expr::BasicSy
     end
     # Avoid using `op in NaNMathFuns` since that is dynamic dispatch.
     # Also avoid using `nameof(op)` for the same reason.
-    if !get(cs.rewrites, :nanmath, false)::Bool
+    if !get(cs.rewrites, :nanmath, false)::Bool || _ir_has_complex_symtype(cs, expr, expr_idx)
         return codegen_function_no_nanmath!(op, cs, expr, expr_idx)
     elseif op === sin
         name = :sin

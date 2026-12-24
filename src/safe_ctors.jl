@@ -246,16 +246,16 @@ function Div{T}(n, d, simplified; type = promote_symtype(/, symtype(n), symtype(
 
     @match (n, d) begin
         (BSImpl.Const(; val = v1), BSImpl.Const(; val = v2)) => Const{T}(safe_div(v1, v2))
-        (BSImpl.Const(; val = c1), BSImpl.AddMul(; coeff = c2, dict, type, shape, variant)) && if variant == AddMulVariant.MUL end => begin
+        (BSImpl.Const(; val = c1), BSImpl.AddMul(; coeff = c2, dict, type = t2, shape, variant)) && if variant == AddMulVariant.MUL end => begin
             if c1 isa Rat && c2 isa Rat
                 tmp = c1 // c2
                 c1 = tmp.num
                 c2 = tmp.den
             end
             n = Const{T}(c1)
-            d = Mul{T}(c2, dict, ; type, shape)
+            d = Mul{T}(c2, dict, ; type = t2, shape)
         end
-        (BSImpl.AddMul(; coeff, dict, type, shape, variant), BSImpl.Const(; val)) && if variant == AddMulVariant.MUL end => begin
+        (BSImpl.AddMul(; coeff, dict, shape, variant), BSImpl.Const(; val)) && if variant == AddMulVariant.MUL end => begin
             return Mul{T}(safe_div(coeff, val), dict, ; type, shape)
         end
         (

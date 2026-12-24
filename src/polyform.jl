@@ -297,12 +297,24 @@ function _canonicalize_poly(p::MP.AbstractPolynomial)
 end
 _canonicalize_poly(x) = x
 
+function _real_if_zero_imag(c)
+    return c isa Complex && iszero(imag(c)) ? real(c) : c
+end
+
 function poly_to_gcd_form(p::PolynomialT)
     all_safe_int = true
     all_integer = true
     all_rat = true
     any_complex = false
-    for c in MP.coefficients(p)
+    for raw_c in MP.coefficients(p)
+        c = _real_if_zero_imag(raw_c)
+        if c isa Complex
+            all_safe_int = false
+            all_integer = false
+            all_rat = false
+            any_complex = true
+            break
+        end
         is_safe = safe_isinteger(c)
         # Exact `Integer`s (including BigInt ≥ typemax(Int)) stay on the integer
         # path; `safe_isinteger` alone would demote them to Float64 and lose gcd.
@@ -310,8 +322,6 @@ function poly_to_gcd_form(p::PolynomialT)
         all_safe_int &= is_safe
         all_integer &= is_int
         all_rat &= is_int || c isa Rational
-        any_complex |= c isa Complex
-        all_integer || all_rat || break
     end
     # Always widen integer/rational coefficients to Int64 / Rational{Int64}.
     # On 32-bit Julia, `Int` is Int32; homogeneous `Integer.(::Vector{Int32})`
@@ -322,12 +332,12 @@ function poly_to_gcd_form(p::PolynomialT)
     # integers (and arbitrarily large `Rational`s) use promote_type with an
     # Int64 / Rational{Int64} floor instead of demoting to Float64.
     cs = if all_safe_int
-        Int64.(MP.coefficients(p))
+        Int64.(_real_if_zero_imag.(MP.coefficients(p)))
     elseif all_integer
-        is = map(c -> c isa Integer ? c : Int64(c), MP.coefficients(p))
+        is = map(c -> (r = _real_if_zero_imag(c); r isa Integer ? r : Int64(r)), MP.coefficients(p))
         convert(Vector{mapreduce(typeof, promote_type, is; init = Int64)}, is)
     elseif all_rat
-        rs = map(c -> c isa Rational ? c : rationalize(c), MP.coefficients(p))
+        rs = map(c -> (r = _real_if_zero_imag(c); r isa Rational ? r : rationalize(r)), MP.coefficients(p))
         convert(Vector{mapreduce(typeof, promote_type, rs; init = Rational{Int64})}, rs)
     elseif any_complex
         (complex ∘ float).(MP.coefficients(p))
@@ -523,7 +533,7 @@ end
 function quick_pow(x::S, y::S)::Tuple{S, S} where {T <: SymVariant, S <: BasicSymbolic{T}}
     base, exp = arguments(x)
     exp = unwrap_const(exp)
-    exp isa Number || return (x, y)
+    exp isa Real || return (x, y)
     return isequal(base, y) && exp >= 1 ? (base^(exp - 1), one_of_vartype(T)) : (x, y)
 end
 
@@ -535,10 +545,12 @@ function quick_powpow(x::S, y::S)::Tuple{S, S} where {T <: SymVariant, S <: Basi
     exp1 = unwrap_const(exp1)
     exp2 = unwrap_const(exp2)
     !(exp1 isa Number && exp2 isa Number) && return (x, y)
-    if exp1 > exp2
-        return base1^(exp1 - exp2), one_of_vartype(T)
-    elseif exp1 == exp2
+    if exp1 == exp2
         return one_of_vartype(T), one_of_vartype(T)
+    elseif !(exp1 isa Real && exp2 isa Real)
+        return (x, y)
+    elseif exp1 > exp2
+        return base1^(exp1 - exp2), one_of_vartype(T)
     else # exp1 < exp2
         return one_of_vartype(T), base2^(exp2 - exp1)
     end
@@ -578,13 +590,16 @@ function quick_mulpow(x::S, y::S)::Tuple{S, S} where {T <: SymVariant, S <: Basi
     iszero(idx) && return x, y
     argexp = unwrap_const(argexp)
     argexp isa Number || return x, y
+    if argexp != exp && !(argexp isa Real && exp isa Real)
+        return x, y
+    end
     # cheat by mutating `args` to avoid allocating
     oldval = args[idx]
-    if argexp > exp
-        args[idx] = argbase^(argexp - exp)
-        result = mul_worker(T, args), one_of_vartype(T)
-    elseif argexp == exp
+    if argexp == exp
         args[idx] = one_of_vartype(T)
+        result = mul_worker(T, args), one_of_vartype(T)
+    elseif argexp > exp
+        args[idx] = argbase^(argexp - exp)
         result = mul_worker(T, args), one_of_vartype(T)
     else
         args[idx] = one_of_vartype(T)
@@ -655,19 +670,32 @@ function _mul_cancel_scan(d1::ACDict{T}, d2::ACDict{T}) where {T}
                 ka = ak[i]
                 kb = bk[jstart]
                 if ka === kb || _vecdict_isequal(ka, kb)
-                    shared = true
                     va = av[i]
                     vb = bv[jstart]
-                    if (va > vb)::Bool
+                    if va == vb
+                        shared = true
+                    elseif va isa Real && vb isa Real
+                        shared = true
+                        if (va > vb)::Bool
+                            o1 += 1
+                            h1[o1] = h
+                            k1[o1] = ka
+                            v1[o1] = va - vb
+                        elseif (vb > va)::Bool
+                            o2 += 1
+                            h2[o2] = h
+                            k2[o2] = kb
+                            v2[o2] = vb - va
+                        end
+                    else
                         o1 += 1
                         h1[o1] = h
                         k1[o1] = ka
-                        v1[o1] = va - vb
-                    elseif (vb > va)::Bool
+                        v1[o1] = va
                         o2 += 1
                         h2[o2] = h
                         k2[o2] = kb
-                        v2[o2] = vb - va
+                        v2[o2] = vb
                     end
                 else
                     # distinct keys sharing a hash: neither cancels
@@ -699,18 +727,31 @@ function _mul_cancel_scan(d1::ACDict{T}, d2::ACDict{T}) where {T}
                 end
                 if matchj != 0
                     bmatched[matchj - jstart + 1] = true
-                    shared = true
                     vb = bv[matchj]
-                    if (va > vb)::Bool
+                    if va == vb
+                        shared = true
+                    elseif va isa Real && vb isa Real
+                        shared = true
+                        if (va > vb)::Bool
+                            o1 += 1
+                            h1[o1] = h
+                            k1[o1] = ka
+                            v1[o1] = va - vb
+                        elseif (vb > va)::Bool
+                            o2 += 1
+                            h2[o2] = h
+                            k2[o2] = ka
+                            v2[o2] = vb - va
+                        end
+                    else
                         o1 += 1
                         h1[o1] = h
                         k1[o1] = ka
-                        v1[o1] = va - vb
-                    elseif (vb > va)::Bool
+                        v1[o1] = va
                         o2 += 1
                         h2[o2] = h
-                        k2[o2] = ka
-                        v2[o2] = vb - va
+                        k2[o2] = bk[matchj]
+                        v2[o2] = vb
                     end
                 else
                     o1 += 1

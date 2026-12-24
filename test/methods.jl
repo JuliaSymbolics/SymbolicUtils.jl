@@ -248,7 +248,7 @@ end
 @testset "real on symbolic" begin
     @syms z::Complex{Float64}
     r = real(z)
-    @test symtype(r) == Real
+    @test symtype(r) == Float64
 
     @syms x::Real
     @test real(x) === x

@@ -356,10 +356,19 @@ end
     state; custom operation handlers should preserve the expression and state
     invariants expected by the surrounding generator.
 """
+@inline function _has_complex_symtype(O)
+    O isa BasicSymbolic || return false
+    symtype(O) <: Complex && return true
+    for arg in arguments(O)
+        symtype(arg) <: Complex && return true
+    end
+    return false
+end
+
 function function_to_expr(@nospecialize(op), O, st)
     # Avoid using `op in NaNMathFuns` since that is dynamic dispatch.
     # Also avoid using `nameof(op)` for the same reason.
-    if !get(st.rewrites, :nanmath, false)::Bool
+    if !get(st.rewrites, :nanmath, false)::Bool || _has_complex_symtype(O)
         return function_to_expr_no_nanmath(op, O, st)
     elseif op === sin
         name = :sin
@@ -662,8 +671,10 @@ const USE_LITERAL_POW_KEY = :use_literal_pow
 @inline use_literal_pow(rewrites::Dict{Any, Any}) = get(rewrites, USE_LITERAL_POW_KEY, true)::Bool
 
 function function_to_expr(op::typeof(^), O::BasicSymbolic{T}, st) where {T}
-    base, exp = arguments(O)
-    base = toexpr(base, st)
+    base_arg, exp = arguments(O)
+    base = toexpr(base_arg, st)
+    use_nanmath = get(st.rewrites, :nanmath, false)::Bool &&
+        !(symtype(O) <: Complex || symtype(base_arg) <: Complex || symtype(exp) <: Complex)
     return @match exp begin
         BSImpl.Const(; val) => begin
             if val isa Real
@@ -683,15 +694,14 @@ function function_to_expr(op::typeof(^), O::BasicSymbolic{T}, st) where {T}
                         return Expr(:call, Base.literal_pow, ^, base, p)
                     end
                 end
-                if !(val isa Integer) && get(st.rewrites, :nanmath, false)::Bool
+                if !(val isa Integer) && use_nanmath
                     op = NaNMath.pow
                 end
             end
             return Expr(:call, op, base, val)
         end
         _ => begin
-            sT = symtype(exp)
-            if get(st.rewrites, :nanmath, false)::Bool
+            if use_nanmath
                 return Expr(:call, NaNMath.pow, base, toexpr(exp, st))
             else
                 return Expr(:call, ^, base, toexpr(exp, st))

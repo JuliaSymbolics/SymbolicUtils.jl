@@ -392,6 +392,7 @@ The `unsafe` keyword argument (default: `false`) can be used to skip hash consin
 performance in internal operations.
 """
 @inline function BSImpl.Sym{T}(name::Symbol; metadata = nothing, type, shape = default_shape(type), unsafe = false) where {T}
+    type = type === Complex ? Complex{Real} : type
     metadata = parse_metadata(metadata)
     shape = parse_shape(shape)
     props = ordered_override_properties(BSImpl.Sym)
@@ -429,6 +430,7 @@ The `unsafe` keyword argument (default: `false`) can be used to skip hash consin
 performance in internal operations.
 """
 @inline function BSImpl.Term{T}(@nospecialize(f), args; metadata = nothing, type, shape = default_shape(type), unsafe = false) where {T}
+    type = type === Complex ? Complex{Real} : type
     metadata = parse_metadata(metadata)
     shape = parse_shape(shape)
     args = parse_args(T, args)

@@ -146,7 +146,7 @@ function ^(a::BasicSymbolic{T}, b::Union{AbstractArray{<:Number}, Number, BasicS
     if b isa Real && b < 0
         return Div{T}(1, a^(-b), false; type)::BasicSymbolic{T}
     end
-    if b isa Number
+    if b isa Real
         @match a begin
             BSImpl.Term(; f, args) && if f === (^) && isconst(args[2]) && symtype(args[2]) <: Number && safe_isinteger(b) end => begin
                 base, exp = args
@@ -170,15 +170,21 @@ function ^(a::BasicSymbolic{T}, b::Union{AbstractArray{<:Number}, Number, BasicS
             _ => nothing
         end
     end
-    if b isa Number
+    if b isa Real
         @match a begin
-            BSImpl.AddMul(; coeff, dict, variant, shape, type) && if variant == AddMulVariant.MUL end => begin
+            BSImpl.AddMul(; coeff, dict, variant, shape, type = atype) && if variant == AddMulVariant.MUL end => begin
                 # Full structural equality distinguishes the exponent types stored in the factors.
                 coeff_exp = b isa Rational && isinteger(b) ? numerator(b) : b
-                # Only a positive scale can leave the power without a branch choice.
-                if _is_fractional_rational(b) && coeff isa Real && coeff > 0 && isfinite(coeff) && !_isone(coeff)
+                if coeff_exp isa Integer || safe_isinteger(b)
+                    coeff = _exact_coeff_pow(coeff, coeff_exp)
+                    dict = copy(dict)
+                    map!(Base.Fix1(*, b), dict.vals, dict.vals)
+                    return BSImpl.AddMul{T}(coeff, dict, variant; shape, type)
+                elseif !(atype <: Real)
+                    nothing
+                elseif _is_fractional_rational(b) && coeff isa Real && coeff > 0 && isfinite(coeff) && !_isone(coeff)
                     scale = _constant_rational_power(T, coeff, b)
-                    length(dict) == 1 || return scale * (Mul{T}(1, dict; shape, type)^b)
+                    length(dict) == 1 || return (scale * (Mul{T}(1, dict; shape, type = atype)^b)::BasicSymbolic{T})::BasicSymbolic{T}
                     factor, n = only(dict)
                     # Rebuilding `factor^n` first would overflow machine integers on evaluation.
                     if _isreal(factor) && n isa Real && iszero(mod(n, 2)) &&
@@ -186,17 +192,15 @@ function ^(a::BasicSymbolic{T}, b::Union{AbstractArray{<:Number}, Number, BasicS
                         factor = term(abs, factor; vartype = T)
                     end
                     # `n` is an abstract `Number`; the assertion keeps `^` type stable.
-                    return scale * (factor^(n * b))::BasicSymbolic{T}
-                elseif coeff isa Real && coeff < 0 && !(coeff_exp isa Integer || safe_isinteger(b))
+                    return (scale * (factor^(n * b))::BasicSymbolic{T})::BasicSymbolic{T}
+                elseif coeff isa Real && coeff < 0
                     coeff = (-coeff)^b
-                    newmul = BSImpl.AddMul{T}(-1, dict, variant; shape, type)
-                    # newpow = Term{T}(^, ArgsT{T}((newmul, b)); shape, type)
+                    newmul = BSImpl.AddMul{T}(-1, dict, variant; shape, type = atype)
                     if _isone(coeff)
-                        return Term{T}(^, ArgsT{T}((newmul, b)); shape, type)
+                        return Term{T}(^, ArgsT{T}((newmul, Const{T}(b))); shape, type)
                     else
                         return BSImpl.AddMul{T}(coeff, ACDict{T}(newmul => b), AddMulVariant.MUL; shape, type)
                     end
-                    # return mul_worker(T, (coeff, newpow))
                 else
                     coeff = _exact_coeff_pow(coeff, coeff_exp)
                     dict = copy(dict)

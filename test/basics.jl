@@ -1265,6 +1265,26 @@ end
         @test typeof(sin(x)) === BasicSymbolic{TreeReal}
     end
     @test repr(sin(x) + sin(x)) == "sin(x) + sin(x)"
+
+    # add_worker / mul_worker for TreeReal
+    @test SymbolicUtils.add_worker(TreeReal, ()) === SymbolicUtils.zero_of_vartype(TreeReal)
+    @test SymbolicUtils.add_worker(TreeReal, (0, x)) === x
+    @test isequal(SymbolicUtils.add_worker(TreeReal, (x, y)), x + y)
+    aw_neg0 = SymbolicUtils.add_worker(
+        TreeReal, (SymbolicUtils.Const{TreeReal}(-0.0), SymbolicUtils.Const{TreeReal}(-0.0))
+    )
+    @test iscall(aw_neg0) && operation(aw_neg0) === (+) && length(arguments(aw_neg0)) == 2
+    @test all(a -> isequal(unwrap_const(a), -0.0), arguments(aw_neg0))
+
+    @test SymbolicUtils.mul_worker(TreeReal, ()) === SymbolicUtils.one_of_vartype(TreeReal)
+    @test SymbolicUtils.mul_worker(TreeReal, (1, x)) === x
+    @test isequal(SymbolicUtils.mul_worker(TreeReal, (x, y)), x * y)
+    @syms xr::Real vartype = TreeReal
+    mw_cplx = SymbolicUtils.mul_worker(TreeReal, (1 + 0im, xr))
+    @test iscall(mw_cplx) && operation(mw_cplx) === (*) && symtype(mw_cplx) <: Complex
+
+    @test isequal(expand(x + y), x + y)
+    @test unwrap_const(substitute(expand((x + y) * z), Dict(x => 2, y => 3, z => 4); fold = Val(true))) == 20
 end
 
 @testset "Adjoint" begin

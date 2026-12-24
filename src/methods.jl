@@ -56,11 +56,9 @@ end
     end
 end
 
-assert_like(@nospecialize(f), @nospecialize(T)) = nothing
-# a and b are objects, arguments gets recursively checked
-function assert_like(f, T, a, b...)
-    @nospecialize f T a b
-    islike(a, T) || throw(
+@noinline function __assert_like_err(f, T, a)
+    @nospecialize f T a
+    throw(
         ArgumentError(
             LazyString(
                 "The function ", f, " cannot be applied to ", a,
@@ -70,10 +68,17 @@ function assert_like(f, T, a, b...)
             )
         )
     )
+end
+
+@inline assert_like(@nospecialize(f), @nospecialize(T)) = nothing
+# a and b are objects, arguments gets recursively checked
+@inline function assert_like(f, T, a, b...)
+    @nospecialize f T
+    islike(a, T) || __assert_like_err(f, T, a)
     return assert_like(f, T, b...)
 end
 
-islike(a, T) = symtype(a) <: T
+islike(a, T) = symtype(unwrap(a)) <: T
 
 # TODO: keep domains tighter than this
 """

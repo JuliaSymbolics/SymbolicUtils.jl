@@ -640,19 +640,17 @@ function Base.real(s::BasicSymbolic{T}) where {T}
         return s
     end
     rtype = promote_symtype(real, st)
-    if T !== TreeReal
-        @match s begin
-            BSImpl.Term(; f, args) && if f === complex && length(args) == 2 && symtype(args[1]) <: Real && symtype(args[2]) <: Real end => return args[1]
-            BSImpl.Term(; f, args) && if f === conj && length(args) == 1 end => return real(args[1])
-            BSImpl.AddMul(; coeff, dict, variant) && if (T === SymReal || T === SafeReal) && !is_array_shape(sh) end => begin
-                if variant == AddMulVariant.MUL && _all_real_mul_factors(dict)
-                    return Mul{T}(real(coeff), dict; type = rtype, shape = sh)
-                elseif variant == AddMulVariant.ADD && _all_real_add_keys(dict)
-                    return _project_real_basis_add(T, real, coeff, dict, rtype, sh)
-                end
+    @match s begin
+        BSImpl.Term(; f, args) && if f === complex && length(args) == 2 && symtype(args[1]) <: Real && symtype(args[2]) <: Real end => return args[1]
+        BSImpl.Term(; f, args) && if f === conj && length(args) == 1 end => return real(args[1])
+        BSImpl.AddMul(; coeff, dict, variant) && if (T === SymReal || T === SafeReal) && !is_array_shape(sh) end => begin
+            if variant == AddMulVariant.MUL && _all_real_mul_factors(dict)
+                return Mul{T}(real(coeff), dict; type = rtype, shape = sh)
+            elseif variant == AddMulVariant.ADD && _all_real_add_keys(dict)
+                return _project_real_basis_add(T, real, coeff, dict, rtype, sh)
             end
-            _ => nothing
         end
+        _ => nothing
     end
     return Term{T}(real, ArgsT{T}((s,)); type = rtype, shape = sh)
 end
@@ -666,9 +664,6 @@ function Base.conj(s::BasicSymbolic{T}) where {T}
     sh = shape(s)
     st = symtype(s)
     safe_eltype(st) <: Real && return s
-    if T === TreeReal
-        return Term{T}(conj, ArgsT{T}((s,)); type = st, shape = sh)
-    end
     return @match s begin
         BSImpl.Term(; f, args) && if f === conj && length(args) == 1 end => args[1]
         BSImpl.Term(; f, args, type, shape) && if f === complex && length(args) == 2 && symtype(args[1]) <: Real && symtype(args[2]) <: Real end => begin
@@ -698,19 +693,17 @@ function Base.imag(s::BasicSymbolic{T}) where {T}
         return zero_of_vartype(T)
     end
     rtype = promote_symtype(imag, st)
-    if T !== TreeReal
-        @match s begin
-            BSImpl.Term(; f, args) && if f === complex && length(args) == 2 && symtype(args[1]) <: Real && symtype(args[2]) <: Real end => return args[2]
-            BSImpl.Term(; f, args) && if f === conj && length(args) == 1 end => return -imag(args[1])
-            BSImpl.AddMul(; coeff, dict, variant) && if (T === SymReal || T === SafeReal) && !is_array_shape(sh) end => begin
-                if variant == AddMulVariant.MUL && _all_real_mul_factors(dict)
-                    return Mul{T}(imag(coeff), dict; type = rtype, shape = sh)
-                elseif variant == AddMulVariant.ADD && _all_real_add_keys(dict)
-                    return _project_real_basis_add(T, imag, coeff, dict, rtype, sh)
-                end
+    @match s begin
+        BSImpl.Term(; f, args) && if f === complex && length(args) == 2 && symtype(args[1]) <: Real && symtype(args[2]) <: Real end => return args[2]
+        BSImpl.Term(; f, args) && if f === conj && length(args) == 1 end => return -imag(args[1])
+        BSImpl.AddMul(; coeff, dict, variant) && if (T === SymReal || T === SafeReal) && !is_array_shape(sh) end => begin
+            if variant == AddMulVariant.MUL && _all_real_mul_factors(dict)
+                return Mul{T}(imag(coeff), dict; type = rtype, shape = sh)
+            elseif variant == AddMulVariant.ADD && _all_real_add_keys(dict)
+                return _project_real_basis_add(T, imag, coeff, dict, rtype, sh)
             end
-            _ => nothing
         end
+        _ => nothing
     end
     return Term{T}(imag, ArgsT{T}((s,)); type = rtype, shape = sh)
 end

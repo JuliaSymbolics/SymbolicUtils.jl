@@ -1,7 +1,7 @@
 using Test
 using LinearAlgebra: norm
 using SymbolicUtils
-using SymbolicUtils: BasicSymbolic, SymReal, SafeReal, TreeReal, ShapeVecT, Unknown,
+using SymbolicUtils: BasicSymbolic, SymReal, SafeReal, ShapeVecT, Unknown,
     symtype, shape, operation, arguments, iscall, unwrap_const, promote_symtype,
     promote_shape
 using SymbolicUtils.Code: toexpr, fast_toexpr, NameState
@@ -120,12 +120,6 @@ end
         @test isequal(evalat(expand(sqrt(c_pos0)), Dict(a => -4.0)), 0.0 + 2.0im)
         @test isequal(evalat(simplify(sqrt(c_pos0); expand = true), Dict(a => -4.0)), 0.0 + 2.0im)
         @test isequal(evalat(expand(log(c_neg0)), Dict(a => -4.0)), log(ComplexF64(-4.0, -0.0)))
-
-        # TreeReal Cartesian terms stay evaluable under expand.
-        ta = SymbolicUtils.Sym{TreeReal}(:a; type = Float64)
-        tb = SymbolicUtils.Sym{TreeReal}(:b; type = Float64)
-        tc = SymbolicUtils.Term{TreeReal}(complex, [ta, tb]; type = ComplexF64, shape = ShapeVecT())
-        @test evalat(expand(tc), Dict(ta => -4.0, tb => 3.0)) === ComplexF64(-4.0, 3.0)
     end
 
     @testset "real-basis projection and safe simplification" begin
@@ -171,7 +165,7 @@ end
         @test iscall(simplify(real(exp(z1)))) && operation(simplify(real(exp(z1)))) === real
     end
 
-    @testset "IEEE-754 safety for Number products, TreeReal signed zero, and linear code size" begin
+    @testset "IEEE-754 safety for Number products and linear code size" begin
         @syms p::Number q::Number r::Number
         for ex in (imag(n * m), simplify(SymbolicUtils.term(imag, n * m)))
             @test isequal(evalat(ex, Dict(n => Inf, m => 1.0)), imag(Inf * 1.0))
@@ -179,20 +173,15 @@ end
         @test isequal(evalat(imag(p * q * r), Dict(p => 1.0e308, q => 1.0e308, r => 2.0)), 0.0)
         @test isequal(evalat(simplify(SymbolicUtils.term(imag, p * q * r)), Dict(p => 1.0e308, q => 1.0e308, r => 2.0)), 0.0)
 
-        # TreeReal preserves -0.0.
-        tc1 = SymbolicUtils.Const{TreeReal}(ComplexF64(-0.0, 2.0))
-        tc2 = SymbolicUtils.Const{TreeReal}(ComplexF64(-0.0, 3.0))
-        @test isequal(evalat(real(tc1 + tc2), Dict()), -0.0)
-
         # Linear code size for long complex products (no 2^n explosion).
-        for V in (SymReal, TreeReal)
+        for V in (SymReal, SafeReal)
             syms_12 = [SymbolicUtils.Sym{V}(Symbol(:z, i); type = ComplexF64) for i in 1:12]
             prod_12 = foldl(*, syms_12)
             @test count_expr_nodes(toexpr(imag(prod_12))) <= 100
         end
     end
 
-    @testset "projections of real sums and products stay symbolic ($V)" for V in (SymReal, SafeReal, TreeReal)
+    @testset "projections of real sums and products stay symbolic ($V)" for V in (SymReal, SafeReal)
         a = SymbolicUtils.Sym{V}(:a; type = Real)
         b = SymbolicUtils.Sym{V}(:b; type = Real)
         for e in (a + b, a * b)
@@ -280,7 +269,7 @@ end
     @test isempty(SymbolicUtils.MP.coefficients(SymbolicUtils.poly_to_gcd_form(SymbolicUtils.zeropoly())))
 end
 
-@testset "review regressions: Tier 2 conj(complex), SafeReal, UnionAll Complex, TreeReal workers" begin
+@testset "review regressions: Tier 2 conj(complex), SafeReal, UnionAll Complex" begin
     @syms x::Real y::Real z::Complex{Real} w::Complex{Real} n::Number
 
     # Tier 2 conj(complex(x, y)) via substitution / raw Term must not MethodError.
@@ -322,17 +311,6 @@ end
         end
     end
     @test_throws Exception SymbolicUtils.promote_shape(reim, SymbolicUtils.ShapeVecT((1:2,)))
-
-    # TreeReal conj consistency and add_worker/mul_worker semantics.
-    xt = SymbolicUtils.BSImpl.Sym{TreeReal}(:xt; type = Real)
-    zt = SymbolicUtils.BSImpl.Sym{TreeReal}(:zt; type = Complex{Real})
-    @test conj(xt) === xt
-    @test iscall(conj(zt)) && operation(conj(zt)) === conj
-    mw = SymbolicUtils.mul_worker(TreeReal, (1 + 0im, xt))
-    @test symtype(mw) <: Complex
-    aw = SymbolicUtils.add_worker(TreeReal, (SymbolicUtils.BSImpl.Const{TreeReal}(-0.0), SymbolicUtils.BSImpl.Const{TreeReal}(-0.0)))
-    @test iscall(aw) && operation(aw) === (+) && length(arguments(aw)) == 2
-    @test all(a -> isequal(unwrap_const(a), -0.0), arguments(aw))
 end
 
 @testset "nanmath codegen skips Complex expressions" begin

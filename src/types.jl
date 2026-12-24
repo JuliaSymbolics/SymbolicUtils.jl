@@ -365,7 +365,7 @@ Return the Julia type that the given symbolic expression `x` represents.
 Can also be called on non-symbolic values, in which case it is equivalent to
 `typeof`.
 """
-function symtype(x::BasicSymbolic)
+@noinline function symtype(x::BasicSymbolic)
     # use `@match` instead of `x.type` since it is faster
     return @match x begin
         BSImpl.Const(; val) => typeof(val)
@@ -439,7 +439,7 @@ Base.@nospecializeinfer function _shape_notsymbolic(@nospecialize(x))
     @__generate_shape_notsymbolic
 end
 
-function shape(x::BasicSymbolic)
+@noinline function shape(x::BasicSymbolic)
     # use `@match` instead of `x.type` since it is faster
     return @match x begin
         BSImpl.Const(; val) => _shape_notsymbolic(val)::ShapeT

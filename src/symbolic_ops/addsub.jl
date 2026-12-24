@@ -96,6 +96,18 @@ symbolic expressions with numeric or array of numeric symtype.
 """
 add_worker(::Type{SymReal}, terms) = _run_addbuffer(SYMREAL_ADDBUFFER[], terms)
 add_worker(::Type{SafeReal}, terms) = _run_addbuffer(SAFEREAL_ADDBUFFER[], terms)
+function add_worker(::Type{TreeReal}, terms)
+    acc = nothing
+    for t in terms
+        v = unwrap_const(t)
+        if v isa Integer && iszero(v)
+            continue
+        end
+        c = Const{TreeReal}(t)
+        acc = acc === nothing ? c : (acc + c)
+    end
+    return acc === nothing ? zero_of_vartype(TreeReal) : acc
+end
 
 function _added_shape(terms::Tuple)
     return promote_shape(+, ntuple(shape ∘ Base.Fix1(getindex, terms), Val(length(terms)))...)

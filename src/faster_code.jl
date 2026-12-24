@@ -1265,7 +1265,7 @@ function codegen_function!(op::typeof(^), cs::CodegenState{T}, expr::BasicSymbol
     base_sym = cs(base_node)
     exp = cs.ir[exp_idx]
     use_nanmath = get(cs.rewrites, :nanmath, false)::Bool &&
-        !(symtype(expr) <: Complex || symtype(base_node) <: Complex || symtype(exp) <: Complex)
+        !(SymbolicUtils.safe_eltype(symtype(expr)) <: Complex || SymbolicUtils.safe_eltype(symtype(base_node)) <: Complex || SymbolicUtils.safe_eltype(symtype(exp)) <: Complex)
     return @match exp begin
         BSImpl.Const(; val) => begin
             if val isa Real
@@ -1380,9 +1380,9 @@ function codegen_function_no_nanmath!(@nospecialize(op), cs::CodegenState{T}, ex
 end
 
 @inline function _ir_has_complex_symtype(cs::CodegenState{T}, expr::BasicSymbolic{T}, expr_idx::Integer) where {T}
-    symtype(expr) <: Complex && return true
+    SymbolicUtils.safe_eltype(symtype(expr)) <: Complex && return true
     for nbor in Graphs.outneighbors(cs.ir.dependency_graph, expr_idx)
-        symtype(cs.ir[nbor]) <: Complex && return true
+        SymbolicUtils.safe_eltype(symtype(cs.ir[nbor])) <: Complex && return true
     end
     return false
 end

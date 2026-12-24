@@ -99,7 +99,9 @@ add_worker(::Type{SafeReal}, terms) = _run_addbuffer(SAFEREAL_ADDBUFFER[], terms
 function add_worker(::Type{TreeReal}, terms)
     acc = nothing
     for t in terms
-        _iszero(t) && continue
+        if t isa Integer && iszero(t)
+            continue
+        end
         c = Const{TreeReal}(t)
         acc = acc === nothing ? c : (acc + c)
     end

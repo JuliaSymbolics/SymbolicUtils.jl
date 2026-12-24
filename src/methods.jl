@@ -94,6 +94,17 @@ This is a developer macro for symbolic-type implementations. It performs no
 runtime dispatch by itself; it emits methods for the numeric and symbolic
 promotion combinations supported by `T`.
 """
+function _skip_number_method(f, skips)
+    nameof(f) in skips && return true
+    modname = nameof(parentmodule(f))
+    for s in skips
+        if Meta.isexpr(s, :., 2) && s.args[1] === modname && s.args[2] isa QuoteNode && s.args[2].value === nameof(f)
+            return true
+        end
+    end
+    return false
+end
+
 function number_methods(T, rhs1, rhs2, options = nothing)
     exprs = []
 
@@ -105,7 +116,7 @@ function number_methods(T, rhs1, rhs2, options = nothing)
     rhs1 = :($assert_like(f, Number, a); $rhs1)
 
     for f in (skip_basics ? diadic : only_basics ? basic_diadic : vcat(basic_diadic, diadic))
-        nameof(f) in skips && continue
+        _skip_number_method(f, skips) && continue
         for S in previously_declared_for
             push!(
                 exprs, quote
@@ -133,7 +144,7 @@ function number_methods(T, rhs1, rhs2, options = nothing)
     end
 
     for f in (skip_basics ? monadic : only_basics ? basic_monadic : vcat(basic_monadic, monadic))
-        nameof(f) in skips && continue
+        _skip_number_method(f, skips) && continue
         if f === isfinite
             push!(exprs, :((f::$(typeof(f)))(a::$T) = true))
         else
@@ -515,7 +526,7 @@ end
 for f in [abs, abs2, angle, hypot]
     @eval function promote_symtype(::$(typeof(f)), T::TypeT)
         if T <: Complex
-            rT = T.parameters[1]::TypeT
+            rT = Base.real(T)
             return rT <: AbstractFloat ? rT : Real
         elseif T <: AbstractFloat
             return T
@@ -532,7 +543,7 @@ end
 for f in [cis, cispi]
     @eval function promote_symtype(::$(typeof(f)), T::TypeT)
         if T <: Complex
-            rT = T.parameters[1]::TypeT
+            rT = Base.real(T)
             return Complex{rT <: AbstractFloat ? rT : Real}
         elseif T <: AbstractFloat
             return Complex{T}
@@ -580,7 +591,7 @@ for f in [real, imag]
         if T === Number
             return Real
         elseif T <: Complex
-            return T.parameters[1]::TypeT
+            return Base.real(T)
         elseif T <: AbstractArray
             eT = safe_eltype(T)
             rT = promote_symtype($f, eT)
@@ -631,9 +642,9 @@ function Base.real(s::BasicSymbolic{T}) where {T}
     rtype = promote_symtype(real, st)
     if T !== TreeReal
         @match s begin
-            BSImpl.Term(; f, args) && if f === complex && length(args) == 2 end => return args[1]
+            BSImpl.Term(; f, args) && if f === complex && length(args) == 2 && symtype(args[1]) <: Real && symtype(args[2]) <: Real end => return args[1]
             BSImpl.Term(; f, args) && if f === conj && length(args) == 1 end => return real(args[1])
-            BSImpl.AddMul(; coeff, dict, variant) && if T === SymReal && !is_array_shape(sh) end => begin
+            BSImpl.AddMul(; coeff, dict, variant) && if (T === SymReal || T === SafeReal) && !is_array_shape(sh) end => begin
                 if variant == AddMulVariant.MUL && _all_real_mul_factors(dict)
                     return Mul{T}(real(coeff), dict; type = rtype, shape = sh)
                 elseif variant == AddMulVariant.ADD && _all_real_add_keys(dict)
@@ -654,16 +665,16 @@ function Base.conj(s::BasicSymbolic{T}) where {T}
     end
     sh = shape(s)
     st = symtype(s)
+    safe_eltype(st) <: Real && return s
     if T === TreeReal
         return Term{T}(conj, ArgsT{T}((s,)); type = st, shape = sh)
     end
-    safe_eltype(st) <: Real && return s
     return @match s begin
         BSImpl.Term(; f, args) && if f === conj && length(args) == 1 end => args[1]
-        BSImpl.Term(; f, args, type, shape) && if f === complex && length(args) == 2 end => begin
+        BSImpl.Term(; f, args, type, shape) && if f === complex && length(args) == 2 && symtype(args[1]) <: Real && symtype(args[2]) <: Real end => begin
             BSImpl.Term{T}(f, ArgsT{T}((args[1], -args[2])); type, shape)
         end
-        BSImpl.AddMul(; coeff, dict, variant) && if T === SymReal && !is_array_shape(sh) end => begin
+        BSImpl.AddMul(; coeff, dict, variant) && if (T === SymReal || T === SafeReal) && !is_array_shape(sh) end => begin
             if variant == AddMulVariant.MUL && _all_real_mul_factors(dict)
                 Mul{T}(conj(coeff), dict; type = st, shape = sh)
             elseif variant == AddMulVariant.ADD && _all_real_add_keys(dict)
@@ -689,9 +700,9 @@ function Base.imag(s::BasicSymbolic{T}) where {T}
     rtype = promote_symtype(imag, st)
     if T !== TreeReal
         @match s begin
-            BSImpl.Term(; f, args) && if f === complex && length(args) == 2 end => return args[2]
+            BSImpl.Term(; f, args) && if f === complex && length(args) == 2 && symtype(args[1]) <: Real && symtype(args[2]) <: Real end => return args[2]
             BSImpl.Term(; f, args) && if f === conj && length(args) == 1 end => return -imag(args[1])
-            BSImpl.AddMul(; coeff, dict, variant) && if T === SymReal && !is_array_shape(sh) end => begin
+            BSImpl.AddMul(; coeff, dict, variant) && if (T === SymReal || T === SafeReal) && !is_array_shape(sh) end => begin
                 if variant == AddMulVariant.MUL && _all_real_mul_factors(dict)
                     return Mul{T}(imag(coeff), dict; type = rtype, shape = sh)
                 elseif variant == AddMulVariant.ADD && _all_real_add_keys(dict)
@@ -1569,7 +1580,7 @@ function promote_symtype(::typeof(LinearAlgebra.norm), T::TypeT)
     if T <: Real
         return T
     elseif T <: Complex
-        return T.parameters[1]::TypeT
+        return Base.real(T)
     elseif T === Number
         return Real
     elseif T <: AbstractArray

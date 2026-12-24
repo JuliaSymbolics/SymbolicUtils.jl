@@ -136,7 +136,7 @@ function _to_poly!(poly_to_bs::AbstractDict, bs_to_poly::AbstractDict, expr::Bas
                     poly = onepoly()
                     MA.operate!(*, poly, _maybe_widen(MA.copy_if_mutable(coeff), widen))
                     for (k, v) in dict
-                        if safe_isinteger(v)
+                        if v isa Real && safe_isinteger(v) && v >= 0
                             tpoly = _to_poly!(poly_to_bs, bs_to_poly, k, recurse, widen)
                             _isone(v) || (tpoly = tpoly^Int(v))
                         else
@@ -149,7 +149,7 @@ function _to_poly!(poly_to_bs::AbstractDict, bs_to_poly::AbstractDict, expr::Bas
             end
         end
         BSImpl.Term(; f, args, type, shape) => begin
-            if f === (^) && isconst(args[2]) && (exp = unwrap_const(args[2]); exp isa Real) && safe_isinteger(exp)
+            if f === (^) && isconst(args[2]) && (exp = unwrap_const(args[2]); exp isa Real) && safe_isinteger(exp) && exp >= 0
                 base = args[1]
                 poly = _to_poly!(poly_to_bs, bs_to_poly, base, true, widen)
                 if poly isa PolyVarT
@@ -342,7 +342,7 @@ function poly_to_gcd_form(p::PolynomialT)
     elseif any_complex
         (complex ∘ float).(MP.coefficients(p))
     else
-        float.(MP.coefficients(p))
+        float.(_real_if_zero_imag.(MP.coefficients(p)))
     end
     # Broadcast can still leave an abstract eltype for heterogeneous floats;
     # narrow to a concrete eltype when needed (gcd requires it).

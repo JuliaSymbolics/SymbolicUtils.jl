@@ -306,7 +306,7 @@ function _to_ppoly!(tab::PackedPolyTable{T}, expr::BasicSymbolic{T}, recurse::Bo
                 AddMulVariant.MUL => begin
                     poly = pconst(T, _maybe_widen(coeff, widen))
                     for (k, v) in dict
-                        if safe_isinteger(v) && v >= 0
+                        if v isa Real && safe_isinteger(v) && v >= 0
                             tpoly = _to_ppoly!(tab, k, recurse, widen)
                             _isone(v) || (tpoly = ppow(T, tpoly, Int(v)))
                         else

@@ -680,8 +680,9 @@ mul_worker(::Type{SafeReal}, terms) = _run_mulbuffer(SAFEREAL_MULBUFFER[], terms
 function mul_worker(::Type{TreeReal}, terms)
     acc = nothing
     for t in terms
-        _iszero(t) && return zero_of_vartype(TreeReal)
-        _isone(t) && continue
+        if t isa Integer && isone(t)
+            continue
+        end
         c = Const{TreeReal}(t)
         acc = acc === nothing ? c : (acc * c)
     end

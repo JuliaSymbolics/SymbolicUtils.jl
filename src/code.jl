@@ -347,6 +347,15 @@ function function_to_expr_no_nanmath(@nospecialize(op), O::BasicSymbolic{T}, st)
     return expr
 end
 
+@inline function _has_complex_symtype(O)
+    O isa BasicSymbolic || return false
+    SymbolicUtils.safe_eltype(symtype(O)) <: Complex && return true
+    for arg in arguments(O)
+        SymbolicUtils.safe_eltype(symtype(arg)) <: Complex && return true
+    end
+    return false
+end
+
 """
     function_to_expr(op, expr, state)
 
@@ -356,15 +365,6 @@ end
     state; custom operation handlers should preserve the expression and state
     invariants expected by the surrounding generator.
 """
-@inline function _has_complex_symtype(O)
-    O isa BasicSymbolic || return false
-    symtype(O) <: Complex && return true
-    for arg in arguments(O)
-        symtype(arg) <: Complex && return true
-    end
-    return false
-end
-
 function function_to_expr(@nospecialize(op), O, st)
     # Avoid using `op in NaNMathFuns` since that is dynamic dispatch.
     # Also avoid using `nameof(op)` for the same reason.
@@ -674,7 +674,7 @@ function function_to_expr(op::typeof(^), O::BasicSymbolic{T}, st) where {T}
     base_arg, exp = arguments(O)
     base = toexpr(base_arg, st)
     use_nanmath = get(st.rewrites, :nanmath, false)::Bool &&
-        !(symtype(O) <: Complex || symtype(base_arg) <: Complex || symtype(exp) <: Complex)
+        !(SymbolicUtils.safe_eltype(symtype(O)) <: Complex || SymbolicUtils.safe_eltype(symtype(base_arg)) <: Complex || SymbolicUtils.safe_eltype(symtype(exp)) <: Complex)
     return @match exp begin
         BSImpl.Const(; val) => begin
             if val isa Real

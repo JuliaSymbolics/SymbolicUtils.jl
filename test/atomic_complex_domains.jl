@@ -250,36 +250,115 @@ end
     @test isequal(SymbolicUtils.pow(2.0, 1 + im), 2.0^(1 + im))
     @test evalat(((x^(1 + im)) * (1 / x^(2 + im))), Dict(x => 2.0)) ≈ 2.0^(-1.0 + 0.0im)
 
-    # poly_to_gcd_form with zero-imaginary complex coefficients (including rational mix).
+    # Complex integer exponents (2 + 0im, -2 + 0im) must not crash expand / simplify_fractions.
+    @syms y::Real
+    for ex in ((2 * x)^(2 + 0im), (2 * x)^(-2 + 0im), x^(2 + 0im) * y)
+        @test evalat(expand(ex), Dict(x => 3.0, y => 5.0)) ≈ evalat(ex, Dict(x => 3.0, y => 5.0))
+        @test evalat(simplify_fractions(ex / x), Dict(x => 3.0, y => 5.0)) ≈ evalat(ex / x, Dict(x => 3.0, y => 5.0))
+    end
+
+    # Sound fractional powers on Real and Complex.
+    @test evalat(simplify((2 * x^2)^(1 // 2)), Dict(x => -3.0)) ≈ sqrt(18.0)
+    @test evalat((2 * x * y)^0.5, Dict(x => -1.0, y => -1.0)) ≈ sqrt(2.0)
+    @test iscall((-x)^0.5)
+
+    # poly_to_gcd_form coverage across integer, BigInt, rational, float, heterogeneous float, complex, empty.
     @syms u
     sf1 = simplify_fractions(u / ((1 + 0im) * u^2 - (2 + 0im) * u + (1 + 0im)))
     @test evalat(sf1, Dict(u => 3.0)) ≈ 0.75
     sf2 = simplify_fractions(((1 // 2) * u + (1 + 0im)) / ((1 // 2) * u^2 + (1 + 0im) * u))
     @test evalat(sf2, Dict(u => 3.0)) ≈ 1 / 3
+    bigc = big(10)^30
+    sf_big = simplify_fractions(((bigc + 0im) * u + bigc) / ((bigc + 0im) * u^2 + bigc * u))
+    @test evalat(sf_big, Dict(u => 4.0)) ≈ 0.25
+    sf_flt = simplify_fractions(((0.5 + 0.0im) * u + 1.0) / ((0.5 + 0.0im) * u^2 + u))
+    @test evalat(sf_flt, Dict(u => 4.0)) ≈ 0.25
+    sf_het = simplify_fractions((0.5f0 * u + 1.0) / (0.5f0 * u^2 + 1.0 * u))
+    @test evalat(sf_het, Dict(u => 4.0)) ≈ 0.25
+    sf_cplx = simplify_fractions(((1 + im) * u + (1 + im)) / ((1 + im) * u^2 + (1 + im) * u))
+    @test evalat(sf_cplx, Dict(u => 4.0)) ≈ 0.25
+    @test isempty(SymbolicUtils.MP.coefficients(SymbolicUtils.poly_to_gcd_form(SymbolicUtils.zeropoly())))
+end
+
+@testset "review regressions: Tier 2 conj(complex), SafeReal, UnionAll Complex, TreeReal workers" begin
+    @syms x::Real y::Real z::Complex{Real} w::Complex{Real} n::Number
+
+    # Tier 2 conj(complex(x, y)) via substitution / raw Term must not MethodError.
+    cxy = SymbolicUtils.term(complex, x, y; type = Complex{Real})
+    @test isequal(simplify(SymbolicUtils.term(conj, cxy; type = Complex{Real})), SymbolicUtils.term(complex, x, -y; type = Complex{Real}))
+    @test isequal(simplify(substitute(conj(z), Dict(z => cxy))), SymbolicUtils.term(complex, x, -y; type = Complex{Real}))
+    @test isequal(SymbolicUtils.scalarize(cxy), cxy)
+    @test isequal(SymbolicUtils.scalarize(sin(cxy)), sin(cxy))
+    @test isequal(unwrap_const(SymbolicUtils.scalarize(SymbolicUtils.term(complex, 1, 2; type = Complex{Int}))), 1 + 2im)
+
+    # Tier 2 Add/Mul/Conj rule branch coverage.
+    @test isequal(simplify(real(1 + 2im + z)), 1 + real(z))
+    @test isequal(simplify(imag(1 + 2im + z)), 2 + imag(z))
+    @test isequal(simplify(imag(x + z)), imag(z))
+    @test isequal(simplify(real(2 * x * z)), 2 * x * real(z))
+    @test isequal(simplify(imag(2 * x * z)), 2 * x * imag(z))
+    @test isequal(simplify(real(2 * n)), SymbolicUtils.term(real, 2 * n; type = Real))
+    @test isequal(simplify(conj((1 + im) * z^2 * w)), (1 - im) * conj(z)^2 * conj(w))
+    @test isequal(simplify(conj(z^0.3 * w)), conj(z^0.3) * conj(w))
+    @test isequal(simplify(conj(2 * z)), 2 * conj(z))
+    @test isequal(simplify(conj(z^2)), conj(z)^2)
+
+    # SafeReal Tier 1 & Tier 2 parity.
+    xs = SymbolicUtils.BSImpl.Sym{SafeReal}(:xs; type = Real)
+    ys = SymbolicUtils.BSImpl.Sym{SafeReal}(:ys; type = Real)
+    zs = SymbolicUtils.BSImpl.Sym{SafeReal}(:zs; type = Complex{Real})
+    @test isequal(real(xs + im * ys), xs)
+    @test isequal(imag(xs + im * ys), ys)
+    @test isequal(conj(xs + im * ys), xs - im * ys)
+    @test isequal(simplify(real(1 + zs)), 1 + real(zs))
+    @test isequal(simplify(conj(exp(zs))), exp(conj(zs)))
+
+    # UnionAll Complex subtypes normalize cleanly across ctors and promote_symtype.
+    for CT in (Complex, Complex{<:Real}, Complex{<:AbstractFloat})
+        s = SymbolicUtils.BSImpl.Sym{SymReal}(:s_ua; type = CT)
+        @test isconcretetype(symtype(s)) || symtype(s) === Complex{Real} || symtype(s) === Complex{AbstractFloat}
+        for f in (abs, abs2, angle, hypot, cis, cispi, real, imag, norm)
+            @test promote_symtype(f, CT) isa Type
+        end
+    end
+    @test_throws Exception SymbolicUtils.promote_shape(reim, SymbolicUtils.ShapeVecT((1:2,)))
+
+    # TreeReal conj consistency and add_worker/mul_worker semantics.
+    xt = SymbolicUtils.BSImpl.Sym{TreeReal}(:xt; type = Real)
+    zt = SymbolicUtils.BSImpl.Sym{TreeReal}(:zt; type = Complex{Real})
+    @test conj(xt) === xt
+    @test iscall(conj(zt)) && operation(conj(zt)) === conj
+    mw = SymbolicUtils.mul_worker(TreeReal, (1 + 0im, xt))
+    @test symtype(mw) <: Complex
+    aw = SymbolicUtils.add_worker(TreeReal, (SymbolicUtils.BSImpl.Const{TreeReal}(-0.0), SymbolicUtils.BSImpl.Const{TreeReal}(-0.0)))
+    @test iscall(aw) && operation(aw) === (+) && length(arguments(aw)) == 2
+    @test all(a -> isequal(unwrap_const(a), -0.0), arguments(aw))
 end
 
 @testset "nanmath codegen skips Complex expressions" begin
-    @syms z::Complex{Real} x::Real
+    @syms z::Complex{Real} x::Real (A::Matrix{ComplexF64})[1:2, 1:2]
     st = NameState()
     st.rewrites[:nanmath] = true
 
-    for f in (sqrt, log, sin, cos, tan)
+    for f in (sqrt, log, sin, cos, tan, asin, acos, acosh, atanh, log1p, log2, log10)
         ex = toexpr(f(z), st)
         @test !occursin("NaNMath", string(ex))
         f_eval = eval(:(z -> $ex))
-        @test Base.invokelatest(f_eval, 1.0 + 2.0im) ≈ f(1.0 + 2.0im)
+        @test Base.invokelatest(f_eval, 1.5 + 2.0im) ≈ f(1.5 + 2.0im)
 
         ir = SymbolicUtils.IRStructure{SymReal}()
         fex = fast_toexpr(f(z), ir, Dict{Any, Any}(:nanmath => true))
         @test !occursin("NaNMath", string(fex))
         ff_eval = eval(:(z -> $fex))
-        @test Base.invokelatest(ff_eval, 1.0 + 2.0im) ≈ f(1.0 + 2.0im)
+        @test Base.invokelatest(ff_eval, 1.5 + 2.0im) ≈ f(1.5 + 2.0im)
     end
 
-    # Complex power and complex-from-real (sin(im * x)).
+    # Complex power, complex-from-real, and complex arrays must skip NaNMath;
+    # real projections of complex args still use NaNMath.
     for (expr, sym, val, expected) in (
             (z^0.5, :z, 1.0 + 2.0im, (1.0 + 2.0im)^0.5),
             (sin(im * x), :x, 1.0, sin(im)),
+            (sin(1 + im * x), :x, 1.0, sin(1 + im)),
             (sqrt(im * x), :x, 2.0, sqrt(2.0im)),
         )
         ex = toexpr(expr, st)
@@ -291,4 +370,15 @@ end
         @test !occursin("NaNMath", string(fex))
         @test Base.invokelatest(eval(:($sym -> $fex)), val) ≈ expected
     end
+
+    @test occursin("NaNMath", string(toexpr(log(abs(z)), st)))
+    @test occursin("NaNMath", string(toexpr(sqrt(real(z)), st)))
+    logA = term(log, A; type = Matrix{ComplexF64})
+    powA = term(^, A, 0.5; type = Matrix{ComplexF64})
+    @test !occursin("NaNMath", string(toexpr(logA, st)))
+    @test !occursin("NaNMath", string(toexpr(powA, st)))
+    ir_a = SymbolicUtils.IRStructure{SymReal}()
+    @test !occursin("NaNMath", string(fast_toexpr(logA, ir_a, Dict{Any, Any}(:nanmath => true))))
+    ir_p = SymbolicUtils.IRStructure{SymReal}()
+    @test !occursin("NaNMath", string(fast_toexpr(powA, ir_p, Dict{Any, Any}(:nanmath => true))))
 end

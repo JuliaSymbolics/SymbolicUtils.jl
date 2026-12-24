@@ -80,41 +80,40 @@ const POW_RULES = (
 # Unary minus canonicalizes to *(-1, x), so abs(-x) is abs(*(-1, x)).
 _is_neg_literal(x) = _isnegative(unwrap_const(x))
 
-_is_scalar_symreal(x) = x isa BasicSymbolic{SymReal} && !is_array_shape(shape(x))
+_is_scalar_symreal(x) = x isa BasicSymbolic{<:Union{SymReal, SafeReal}} && !is_array_shape(shape(x))
 _is_scalar_symreal_add(x) = _is_scalar_symreal(x) && isadd(x)
 _is_scalar_symreal_mul(x) = _is_scalar_symreal(x) && ismul(x)
 _is_scalar_symreal_div(x) = _is_scalar_symreal(x) && isdiv(x)
-_is_scalar_symreal_real(x) = x isa BasicSymbolic && !is_array_shape(shape(x)) && symtype(x) <: Real
-_is_int_or_const_int(x) = _isinteger(x) || (x isa BasicSymbolic && isconst(x) && safe_isinteger(unwrap_const(x)))
+_is_int_or_const_int(x) = _isinteger(x) || (x isa BasicSymbolic && isconst(x) && (v = unwrap_const(x); v isa Real && safe_isinteger(v)))
 
-function _linear_proj_add(f, x::BasicSymbolic{SymReal})
+function _linear_proj_add(f, x::BasicSymbolic{T}) where {T <: Union{SymReal, SafeReal}}
     coeff = x.coeff
     dict = x.dict
-    terms = ArgsT{SymReal}()
+    terms = ArgsT{T}()
     c_proj = f(coeff)
     if !_iszero(c_proj)
-        push!(terms, Const{SymReal}(c_proj))
+        push!(terms, Const{T}(c_proj))
     end
     for (k, v) in dict
         term_val = _isone(v) ? k : v * k
         p = f(term_val)
         _iszero(p) && continue
-        push!(terms, Const{SymReal}(p))
+        push!(terms, Const{T}(p))
     end
-    isempty(terms) && return zero_of_vartype(SymReal)
+    isempty(terms) && return zero_of_vartype(T)
     length(terms) == 1 && return terms[1]
-    return add_worker(SymReal, terms)
+    return add_worker(T, terms)
 end
 
-function _real_factor_proj_mul(f, x::BasicSymbolic{SymReal})
+function _real_factor_proj_mul(f, x::BasicSymbolic{T}) where {T <: Union{SymReal, SafeReal}}
     coeff = x.coeff
     dict = x.dict
-    real_factors = ArgsT{SymReal}()
-    complex_factors = ArgsT{SymReal}()
+    real_factors = ArgsT{T}()
+    complex_factors = ArgsT{T}()
     if coeff isa Real
-        !_isone(coeff) && push!(real_factors, Const{SymReal}(coeff))
+        !_isone(coeff) && push!(real_factors, Const{T}(coeff))
     else
-        push!(complex_factors, Const{SymReal}(coeff))
+        push!(complex_factors, Const{T}(coeff))
     end
     for (k, v) in dict
         fac = _isone(v) ? k : k^v
@@ -126,33 +125,33 @@ function _real_factor_proj_mul(f, x::BasicSymbolic{SymReal})
     end
     isempty(real_factors) && return nothing
     if isempty(complex_factors)
-        prod_r = length(real_factors) == 1 ? real_factors[1] : mul_worker(SymReal, real_factors)
-        return f === real ? prod_r : zero_of_vartype(SymReal)
+        prod_r = length(real_factors) == 1 ? real_factors[1] : mul_worker(T, real_factors)
+        return f === real ? prod_r : zero_of_vartype(T)
     end
-    prod_c = length(complex_factors) == 1 ? complex_factors[1] : mul_worker(SymReal, complex_factors)
+    prod_c = length(complex_factors) == 1 ? complex_factors[1] : mul_worker(T, complex_factors)
     # Only factor real multipliers out of strictly Complex products (never Number,
     # where `Inf * 0.0` would introduce `NaN` on real runtime inputs).
     symtype(prod_c) <: Complex || return nothing
-    prod_r = length(real_factors) == 1 ? real_factors[1] : mul_worker(SymReal, real_factors)
+    prod_r = length(real_factors) == 1 ? real_factors[1] : mul_worker(T, real_factors)
     return prod_r * f(prod_c)
 end
 
-function _conj_mul(x::BasicSymbolic{SymReal})
-    factors = ArgsT{SymReal}()
+function _conj_mul(x::BasicSymbolic{T}) where {T <: Union{SymReal, SafeReal}}
+    factors = ArgsT{T}()
     c = conj(x.coeff)
-    !_isone(c) && push!(factors, Const{SymReal}(c))
+    !_isone(c) && push!(factors, Const{T}(c))
     for (k, v) in x.dict
         if _isone(v)
             push!(factors, conj(k))
-        elseif safe_isinteger(v)
+        elseif v isa Real && safe_isinteger(v)
             push!(factors, conj(k)^v)
         else
             push!(factors, conj(k^v))
         end
     end
-    isempty(factors) && return one_of_vartype(SymReal)
+    isempty(factors) && return one_of_vartype(T)
     length(factors) == 1 && return factors[1]
-    return mul_worker(SymReal, factors)
+    return mul_worker(T, factors)
 end
 
 const ASSORTED_RULES = (
@@ -166,7 +165,7 @@ const ASSORTED_RULES = (
     @rule(zero(~x) => zero(symtype(~x))),
     @rule(conj(~x::_isreal) => ~x),
     @rule(conj(conj(~x)) => ~x),
-    @rule(conj(complex(~a::_isreal, ~b::_isreal)) => complex(~a, -(~b))),
+    @rule(conj(complex(~a::_isreal, ~b::_isreal)) => term(complex, ~a, -(~b); type = Complex{promote_type(symtype(~a), symtype(~b))})),
     @rule(conj(~x::_is_scalar_symreal_add) => _linear_proj_add(conj, ~x)),
     @rule(conj(~x::_is_scalar_symreal_mul) => _conj_mul(~x)),
     @rule(conj(~x::_is_scalar_symreal_div) => conj((~x).num) / conj((~x).den)),

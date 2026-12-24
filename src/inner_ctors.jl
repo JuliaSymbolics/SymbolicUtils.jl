@@ -391,8 +391,10 @@ that this symbolic variable represents.
 The `unsafe` keyword argument (default: `false`) can be used to skip hash consing for
 performance in internal operations.
 """
+@inline _normalize_complex_type(T) = (T <: Complex && T isa UnionAll) ? Complex{Base.real(T)} : T
+
 @inline function BSImpl.Sym{T}(name::Symbol; metadata = nothing, type, shape = default_shape(type), unsafe = false) where {T}
-    type = type === Complex ? Complex{Real} : type
+    type = _normalize_complex_type(type)
     metadata = parse_metadata(metadata)
     shape = parse_shape(shape)
     props = ordered_override_properties(BSImpl.Sym)
@@ -430,7 +432,7 @@ The `unsafe` keyword argument (default: `false`) can be used to skip hash consin
 performance in internal operations.
 """
 @inline function BSImpl.Term{T}(@nospecialize(f), args; metadata = nothing, type, shape = default_shape(type), unsafe = false) where {T}
-    type = type === Complex ? Complex{Real} : type
+    type = _normalize_complex_type(type)
     metadata = parse_metadata(metadata)
     shape = parse_shape(shape)
     args = parse_args(T, args)
@@ -471,6 +473,7 @@ performance in internal operations.
 """
 @inline function BSImpl.AddMul{T}(coeff, dict, variant::AddMulVariant.T; metadata = nothing, type, shape = default_shape(type), unsafe = false) where {T}
     @nospecialize coeff
+    type = _normalize_complex_type(type)
     metadata = parse_metadata(metadata)
     shape = parse_shape(shape)
     dict = parse_dict(T, dict)
@@ -510,6 +513,7 @@ The `unsafe` keyword argument (default: `false`) can be used to skip hash consin
 performance in internal operations.
 """
 @inline function BSImpl.Div{T}(num, den, simplified::Bool; metadata = nothing, type, shape = default_shape(type), unsafe = false) where {T}
+    type = _normalize_complex_type(type)
     metadata = parse_metadata(metadata)
     shape = parse_shape(shape)
     num = Const{T}(num)

@@ -3,7 +3,7 @@
 
 For instance:
 
-    @syms foo::Real bar baz(x, y::Real)::Complex
+    @syms foo::Real bar baz(x, y::Real)::Complex{Real}
 
 Create one or more variables. `<lhs_expr>` can be just a symbol in which case
 it will be the name of the variable, or a function call in which case a function-like
@@ -17,8 +17,7 @@ can be set using the `::T` syntax.
   variable `foo` of symtype `Number` (the default), `bar` of symtype `Real`
   and `baz` of symtype `Int`
 - `@syms z::Complex` creates `z` of symtype `Complex{Real}`. A bare `Complex` as the type of
-  a variable, the element type of an array variable or the return type of a function
-  defaults to `Complex{Real}`.
+  a scalar variable defaults to `Complex{Real}`.
 - `@syms f(x) g(y::Real, x)::Int h(a::Int, f(b))` creates 1-arg `f` 2-arg `g`
   and 2 arg `h`. The second argument to `h` must be a one argument function-like
   variable. So, `h(1, g)` will fail and `h(1, f)` will work.
@@ -168,19 +167,13 @@ function sym_from_parse_result(result::ParseDictT, vartype; do_esc = true)::Expr
     return :($Sym{$vartype}($(varname); type = $T, shape = $s))
 end
 
-# `Complex` is a `UnionAll`, which cannot be the `symtype` of a variable. Only the value
-# type is defaulted to `Complex{Real}`; argument types of functions are subtype constraints
-# and stay as written.
-function default_complex_symtype(t)
-    t === :Complex && return :($Complex{$Real})
-    Meta.isexpr(t, :curly) || return t
-    if t.args[1] === Array
-        t.args[2] = default_complex_symtype(t.args[2])
-    elseif t.args[1] === FnType
-        t.args[3] = default_complex_symtype(t.args[3])
-    end
-    return t
-end
+# `Complex` is a `UnionAll`, which cannot be the `symtype` of a variable. A bare scalar
+# `::Complex` annotation is defaulted to `Complex{Real}` once the caller's binding of
+# `Complex` has been evaluated. Composite annotations are left as written.
+default_complex_symtype(t) = t === :Complex ? :($complex_symtype_default($t)) : t
+
+complex_symtype_default(::Type{Complex}) = Complex{Real}
+complex_symtype_default(x) = x
 
 """
     $(TYPEDSIGNATURES)

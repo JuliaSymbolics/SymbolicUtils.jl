@@ -41,14 +41,14 @@ julia> 2x^2 - y + x^2
 julia> simplify(f(sin(x)^2 + cos(x)^2) + z)
 f(1) + z
 
-julia> r = @rule sinh(im * ~x) => sin(~x)
-sinh(im * ~x) => sin(~x)
+julia> r = @rule sinh(im * ~x) => im * sin(~x)
+sinh(im * ~x) => im * sin(~x)
 
 julia> r(sinh(im * y))
-sin(y)
+(0 + 1im)*sin(y)
 
-julia> expr = cos(y)^2 + sinh(im*y)^2
-cos(y)^2 + sinh((0 + 1im)*y)^2
+julia> expr = cos(y)^2 - sinh(im*y)^2
+cos(y)^2 - (sinh((0 + 1im)*y)^2)
 
 julia> simplify(Rewriters.Postwalk(r)(expr))
 1

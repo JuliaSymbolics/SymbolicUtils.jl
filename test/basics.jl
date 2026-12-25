@@ -76,14 +76,21 @@ include("utils.jl")
     end
 
     @testset "bare `Complex` defaults to `Complex{Real}`" begin
-        @syms z::Complex w[1:2]::Complex f(::Complex)::Complex g(..)[1:2]::Complex
+        @syms z::Complex
         @test symtype(z) == Complex{Real}
-        @test symtype(w) == Vector{Complex{Real}}
-        @test symtype(w[1]) == Complex{Real}
-        @test symtype(f) == FnType{Tuple{Complex}, Complex{Real}, Nothing}
-        @test symtype(f(z)) == Complex{Real}
-        @test symtype(f(1 + 2im)) == Complex{Real}
-        @test symtype(g) == FnType{Tuple, Vector{Complex{Real}}, Nothing}
+        @syms c64::ComplexF64 c32::ComplexF32 ci::Complex{Int}
+        @test symtype(c64) == ComplexF64
+        @test symtype(c32) == ComplexF32
+        @test symtype(ci) == Complex{Int}
+        let Complex = Float64
+            @syms w::Complex
+            @test symtype(w) == Float64
+        end
+
+        @syms v[1:2]::Complex take(::Vector{Complex})::Real
+        @test symtype(take(v)) === Real
+        @syms h(x)::Complex outer(h1(x)::Complex)::Real
+        @test symtype(outer(h)) === Real
     end
 end
 

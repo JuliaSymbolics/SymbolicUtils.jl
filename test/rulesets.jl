@@ -381,8 +381,9 @@ end
     @syms y::Real
     r = @rule sinh(im * ~x) => im * sin(~x)
     expr = cos(y)^2 - sinh(im * y)^2
-    rewritten = simplify(Rewriters.Postwalk(r)(expr))
-    @test isequal(rewritten, 1)
-    @test substitute(expr, Dict(y => pi / 2)) ≈ 1
-    @test unwrap_const(rewritten) == 1
+    rewritten = Rewriters.Postwalk(r)(expr)
+    at_half_pi = Dict(y => pi / 2)
+    @test unwrap_const(substitute(expr, at_half_pi; fold = Val(true))) ≈ 1
+    @test unwrap_const(substitute(rewritten, at_half_pi; fold = Val(true))) ≈ 1
+    @test unwrap_const(simplify(rewritten)) == 1
 end

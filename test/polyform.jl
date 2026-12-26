@@ -461,3 +461,51 @@ end
     @test isequal(expand((x + y / 2)^2), x^2 + x * y + (1 // 4) * y^2)
     @test isequal(expand((x + y / 2.5)^2), x^2 + 0.8 * x * y + 0.16000000000000003 * y^2)
 end
+
+@testset "expand and simplify_fractions with complex(re, im) terms (#921)" begin
+    @syms a::Real b::Real
+    c2 = Term{SymReal}(complex, SymbolicUtils.ArgsT{SymReal}((a, b)); type = Complex{Real})
+    @test isequal(expand(c2), a + im * b)
+    @test unwrap_const(simplify(c2 - (a + im * b); expand = true)) == 0
+    @test isequal(simplify(c2), c2)
+    @test isequal(real(c2), a)
+    @test isequal(imag(c2), b)
+
+    # Nested algebraic arguments and recurse = false
+    c_nested = Term{SymReal}(complex, SymbolicUtils.ArgsT{SymReal}((a * (b + 1), b * (a - 1))); type = Complex{Real})
+    @test unwrap_const(simplify(c_nested - (a * b + a + im * a * b - im * b); expand = true)) == 0
+    c_rec = Term{SymReal}(complex, SymbolicUtils.ArgsT{SymReal}((sin(a * (b + 1)), b)); type = Complex{Real})
+    @test isequal(expand(c_rec, false), sin(a * (b + 1)) + im * b)
+    @test isequal(expand(c_rec, true), sin(a * b + a) + im * b)
+
+    # Unary complex remains opaque
+    c1 = Term{SymReal}(complex, SymbolicUtils.ArgsT{SymReal}((a,)); type = Complex{Real})
+    @test isequal(expand(c1), c1)
+
+    # Strong imaginary unit preserves Inf without introducing NaN
+    c_inf = Term{SymReal}(
+        complex,
+        SymbolicUtils.ArgsT{SymReal}((SymbolicUtils.Const{SymReal}(0.0), SymbolicUtils.Const{SymReal}(Inf)));
+        type = Complex{Float64},
+    )
+    @test unwrap_const(expand(c_inf)) === ComplexF64(0.0, Inf)
+
+    # Widening path on exact rational overflow
+    big_den = 1_000_000_000_000
+    c_rat = Term{SymReal}(complex, SymbolicUtils.ArgsT{SymReal}(((1 // 3) * a, (1 // big_den) * b)); type = Complex{Real})
+    @test isequal(
+        expand(c_rat^2),
+        (1 // 9) * a^2 + (2im // (3 * big_den)) * a * b - (1 // big(big_den)^2) * b^2,
+    )
+
+    # SafeReal variant
+    xs = SymbolicUtils.Sym{SafeReal}(:x; type = Real)
+    ys = SymbolicUtils.Sym{SafeReal}(:y; type = Real)
+    cs = Term{SafeReal}(complex, SymbolicUtils.ArgsT{SafeReal}((xs, ys)); type = Complex{Real})
+    @test isequal(expand(cs), xs + im * ys)
+    @test unwrap_const(simplify(cs - (xs + im * ys); expand = true)) == 0
+
+    # _to_poly! / simplify_fractions consistency
+    @test unwrap_const(simplify_fractions((c2 - (a + im * b)) / a)) == 0
+    @test isequal(simplify_fractions((c2 * (a + b)) / (a + im * b)), a + b)
+end

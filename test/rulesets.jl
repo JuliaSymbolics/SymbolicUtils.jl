@@ -175,6 +175,18 @@ end
     @eqtest simplify(Term{SymReal}(real, [x]; type = Real)) == x
     @eqtest unwrap_const(simplify(Term{SymReal}(imag, [x]; type = Real))) == 0
     @eqtest simplify(Term{SymReal}(imag, [y]; type = Real)) == imag(y)
+    # Issue #921: literal complex(re, im) terms expand under expand = true while
+    # non-expanding simplify preserves the literal form.
+    c_zero = Term{SymReal}(
+        complex,
+        SymbolicUtils.ArgsT{SymReal}((Term{SymReal}(zero, SymbolicUtils.ArgsT{SymReal}((x,)); type = Real), x));
+        type = Complex{Real},
+    )
+    @eqtest simplify(c_zero) == Term{SymReal}(complex, SymbolicUtils.ArgsT{SymReal}((Const{SymReal}(0), x)); type = Complex{Real})
+    @eqtest unwrap_const(simplify(c_zero - 1im * x; expand = true)) == 0
+    c_pair = Term{SymReal}(complex, SymbolicUtils.ArgsT{SymReal}((b, x)); type = Complex{Real})
+    @eqtest simplify(c_pair) == c_pair
+    @eqtest unwrap_const(simplify(c_pair - (b + im * x); expand = true)) == 0
     @eqtest simplify(x - y) == x + -1 * y
     @eqtest simplify(x - sin(y)) == x + -1 * sin(y)
     @eqtest simplify(-sin(x)) == -1 * sin(x)

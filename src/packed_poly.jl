@@ -379,6 +379,10 @@ function _to_ppoly!(tab::PackedPolyTable{T}, expr::BasicSymbolic{T}, recurse::Bo
                     poly = f === (*) ? pmul(T, poly, argpoly) : padd(T, poly, argpoly)
                 end
                 return poly
+            elseif f === complex && length(args) == 2
+                re = _to_ppoly!(tab, args[1], recurse, widen)
+                im_part = pscale(T, _to_ppoly!(tab, args[2], recurse, widen), _maybe_widen(im, widen))
+                return padd(T, re, im_part)
             else
                 if recurse
                     expr = BSImpl.Term{T}(f, map(expand, args); type, shape)

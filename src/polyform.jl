@@ -178,6 +178,22 @@ function _to_poly!(poly_to_bs::AbstractDict, bs_to_poly::AbstractDict, expr::Bas
                     MA.operate!(f, poly, argpoly)
                 end
                 return poly
+            elseif f === complex && length(args) == 2
+                re = _to_poly!(poly_to_bs, bs_to_poly, args[1], recurse, widen)
+                im_part = _to_poly!(poly_to_bs, bs_to_poly, args[2], recurse, widen)
+                im_coeff = _maybe_widen(im, widen)
+                if im_part isa PolyVarT
+                    im_part = im_part * im_coeff
+                else
+                    MA.operate!(*, im_part, im_coeff)
+                end
+                if !(re isa PolynomialT)
+                    poly = zeropoly()
+                    MA.operate!(+, poly, re)
+                    re = poly
+                end
+                MA.operate!(+, re, im_part)
+                return re
             else
                 if recurse
                     expr = BSImpl.Term{T}(f, map(expand, args); type, shape)

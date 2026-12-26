@@ -259,8 +259,8 @@ let
     # per-term allocation of the polynomial backend dominates. ~11k output
     # terms.
     @syms _ex_y::Real _ex_z::Real _ex_w::Real
-    deg8_expr = (x^2 + 2*_ex_y + 3*_ex_z + _ex_y*_ex_z + x*_ex_y*_ex_z - x^2*_ex_z + x*_ex_w + a + b + 1)^8
-    arith["expand_deg8_dense"] = @benchmarkable SymbolicUtils.expand($deg8_expr) evals=1
+    deg8_expr = (x^2 + 2 * _ex_y + 3 * _ex_z + _ex_y * _ex_z + x * _ex_y * _ex_z - x^2 * _ex_z + x * _ex_w + a + b + 1)^8
+    arith["expand_deg8_dense"] = @benchmarkable SymbolicUtils.expand($deg8_expr) evals = 1
 
     # scalarize caches its result, so each sample starts from an empty cache
     @syms _mv_L[1:512, 1:512]::Real _mv_u[1:512]::Real

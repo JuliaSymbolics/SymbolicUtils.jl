@@ -56,11 +56,9 @@ end
     end
 end
 
-assert_like(@nospecialize(f), @nospecialize(T)) = nothing
-# a and b are objects, arguments gets recursively checked
-function assert_like(f, T, a, b...)
-    @nospecialize f T a b
-    islike(a, T) || throw(
+@noinline function __assert_like_err(f, T, a)
+    @nospecialize f T a
+    throw(
         ArgumentError(
             LazyString(
                 "The function ", f, " cannot be applied to ", a,
@@ -70,10 +68,17 @@ function assert_like(f, T, a, b...)
             )
         )
     )
+end
+
+@inline assert_like(@nospecialize(f), @nospecialize(T)) = nothing
+# a and b are objects, arguments gets recursively checked
+@inline function assert_like(f, T, a, b...)
+    @nospecialize f T
+    islike(a, T) || __assert_like_err(f, T, a)
     return assert_like(f, T, b...)
 end
 
-islike(a, T) = symtype(a) <: T
+islike(a, T) = symtype(unwrap(a)) <: T
 
 # TODO: keep domains tighter than this
 """
@@ -2196,7 +2201,7 @@ function promote_symtype(::typeof(reshape), Tarr::TypeT, Tidxs::TypeT...)
     return Array{safe_eltype(Tarr), length(Tidxs)}
 end
 
-function _extract_perfect_square(x)
+function _extract_perfect_square(x, variant)
     val = unwrap_const(x)
     (val isa Integer || val isa Rational) || return nothing
     val < 0 && return nothing
@@ -2209,7 +2214,7 @@ function _extract_perfect_square(x)
     r_narrow = _narrow(r)
     (isone(c) && r_narrow == val) && return nothing
     isone(r_narrow) && return c
-    radical = term(sqrt, r_narrow)
+    radical = term(sqrt, r_narrow; vartype = variant)
     return isone(c) ? radical : c * radical
 end
 

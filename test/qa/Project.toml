@@ -8,7 +8,8 @@ Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 
 [compat]
 Aqua = "0.8"
-JET = "0.9, 0.10, 0.11, 0.12"
+Graphs = "1.15.0"
+JET = "0.9, 0.10, 0.11, 0.12, 0.13"
 SciMLTesting = "2.4"
 SymbolicUtils = "4"
 Test = "1"

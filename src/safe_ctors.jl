@@ -181,7 +181,12 @@ function safe_div(a::Number, b::Number)::Number
         return a // b
     end
     if a isa _ExactNumber && b isa _ExactNumber && isfinite(a) && isfinite(b) && !iszero(b)
-        return _exact_op(/, a, b)
+        return try
+            a / b
+        catch e
+            e isa OverflowError || rethrow()
+            _widen_coeff(a) / _widen_coeff(b)
+        end
     end
     return a / b
 end
@@ -234,7 +239,7 @@ function Div{T}(n, d, simplified; type = promote_symtype(/, symtype(n), symtype(
             factors = ArgsT{T}()
             push!(factors, n)
             for (k, v) in dict
-                isconst(k) && push!(factors, k ^ (-v))
+                isconst(k) && push!(factors, k^(-v))
             end
             rest = Mul{T}(coeff, filter(kvp -> !isconst(kvp[1]), dict); type = dtype, shape = dshape)
             return Div{T}(mul_worker(T, factors), rest, simplified; type, kw...)

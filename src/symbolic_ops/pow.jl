@@ -76,12 +76,25 @@ const _ExactNumber = Union{Integer, Rational, Complex{<:Union{Integer, Rational}
 # `op(a, b)` for the coefficients and exponents of numeric radicals. Exact values are combined
 # in `BigInt` arithmetic and narrowed when they fit.
 function _exact_op(op, @nospecialize(a), @nospecialize(b))
-    if op === (*) && a isa Int && b isa Int
-        prod, overflow = Base.Checked.mul_with_overflow(a, b)
-        return overflow ? widemul(a, b) : prod
-    end
     a isa _ExactNumber && b isa _ExactNumber || return op(a, b)
     return _narrow_coeff(op(_widen_coeff(a), _widen_coeff(b)), false)
+end
+
+# Multiply exact numbers without silently wrapping or narrowing `BigInt`/`Rational` inputs.
+function _checked_exact_mul(@nospecialize(a), @nospecialize(b))
+    if a isa Integer && b isa Integer && !(a isa BigInt) && !(b isa BigInt)
+        p, q = promote(a, b)
+        prod, overflow = Base.Checked.mul_with_overflow(p, q)
+        return overflow ? _widen_coeff(a) * _widen_coeff(b) : prod
+    elseif a isa _ExactNumber && b isa _ExactNumber
+        return try
+            a * b
+        catch e
+            e isa OverflowError || rethrow()
+            _widen_coeff(a) * _widen_coeff(b)
+        end
+    end
+    return a * b
 end
 
 # A numeric radical whose whole power may take more bits than this is left unevaluated.
@@ -156,7 +169,7 @@ function _const_pow(::Type{T}, n::Union{Integer, Rational}, b::Rational, type::T
     @nospecialize n b
     iszero(n)::Bool && return Const{T}((b > 0)::Bool ? 0 : n ^ b)
     if !isfinite(n)::Bool
-        return (n > 0)::Bool ? Const{T}(n ^ b) :
+        return (n > 0)::Bool ? Const{T}(n^b) :
             BSImpl.Term{T}(^, ArgsT{T}((Const{T}(n), Const{T}(b))); type)
     end
     # a negative base is left unevaluated rather than throwing a `DomainError`, as is a

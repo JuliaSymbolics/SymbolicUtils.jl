@@ -368,7 +368,7 @@ end
 function function_to_expr(@nospecialize(op), O, st)
     # Avoid using `op in NaNMathFuns` since that is dynamic dispatch.
     # Also avoid using `nameof(op)` for the same reason.
-    if !get(st.rewrites, :nanmath, false)::Bool || _has_complex_symtype(O)
+    if !get(st.rewrites, :nanmath, false)::Bool
         return function_to_expr_no_nanmath(op, O, st)
     elseif op === sin
         name = :sin
@@ -399,6 +399,7 @@ function function_to_expr(@nospecialize(op), O, st)
     else
         return function_to_expr_no_nanmath(op, O, st)
     end
+    _has_complex_symtype(O) && return function_to_expr_no_nanmath(op, O, st)
     fun = GlobalRef(NaNMath, name)
     return function_to_expr_no_nanmath(fun, O, st)
 end

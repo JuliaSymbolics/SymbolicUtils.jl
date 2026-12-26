@@ -1394,7 +1394,7 @@ function codegen_function!(@nospecialize(op), cs::CodegenState{T}, expr::BasicSy
     end
     # Avoid using `op in NaNMathFuns` since that is dynamic dispatch.
     # Also avoid using `nameof(op)` for the same reason.
-    if !get(cs.rewrites, :nanmath, false)::Bool || _ir_has_complex_symtype(cs, expr, expr_idx)
+    if !get(cs.rewrites, :nanmath, false)::Bool
         return codegen_function_no_nanmath!(op, cs, expr, expr_idx)
     elseif op === sin
         name = :sin
@@ -1425,6 +1425,8 @@ function codegen_function!(@nospecialize(op), cs::CodegenState{T}, expr::BasicSy
     else
         return codegen_function_no_nanmath!(op, cs, expr, expr_idx)
     end
+    _ir_has_complex_symtype(cs, expr, expr_idx) &&
+        return codegen_function_no_nanmath!(op, cs, expr, expr_idx)
     op = GlobalRef(NaNMath, name)
     return codegen_function_no_nanmath!(op, cs, expr, expr_idx)
 end

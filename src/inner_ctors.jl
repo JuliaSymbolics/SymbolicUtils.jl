@@ -391,7 +391,10 @@ that this symbolic variable represents.
 The `unsafe` keyword argument (default: `false`) can be used to skip hash consing for
 performance in internal operations.
 """
-@inline _normalize_complex_type(T) = (T <: Complex && T isa UnionAll) ? Complex{Base.real(T)} : T
+@inline function _normalize_complex_type(@nospecialize(T))
+    T isa DataType && return T
+    return (T isa UnionAll && T <: Complex) ? Complex{Base.real(T)} : T
+end
 
 @inline function BSImpl.Sym{T}(name::Symbol; metadata = nothing, type, shape = default_shape(type), unsafe = false) where {T}
     type = _normalize_complex_type(type)

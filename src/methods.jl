@@ -491,7 +491,7 @@ function promote_symtype(::typeof(Base.literal_pow), ::TypeT, T::TypeT, ::Type{V
     return promote_symtype(^, T, typeof(S))
 end
 
-function promote_symtype(f, T)
+function promote_symtype(@nospecialize(f), @nospecialize(T))
     if T isa UnionAll && T <: Complex
         return promote_symtype(f, _normalize_complex_type(T))
     end

@@ -180,6 +180,9 @@ function safe_div(a::Number, b::Number)::Number
     if a isa Integer && b isa Integer
         return a // b
     end
+    if a isa _ExactNumber && b isa _ExactNumber && isfinite(a) && isfinite(b) && !iszero(b)
+        return _exact_op(/, a, b)
+    end
     return a / b
 end
 
@@ -228,12 +231,13 @@ function Div{T}(n, d, simplified; type = promote_symtype(/, symtype(n), symtype(
             return Const{T}(n * _inv_const_radical(d))
         end
         BSImpl.AddMul(; coeff, dict, variant, type = dtype, shape = dshape) && if variant == AddMulVariant.MUL && _has_const_key(dict) end => begin
-            inv = one_of_vartype(T)
+            factors = ArgsT{T}()
+            push!(factors, n)
             for (k, v) in dict
-                isconst(k) && (inv *= k ^ (-v))
+                isconst(k) && push!(factors, k ^ (-v))
             end
             rest = Mul{T}(coeff, filter(kvp -> !isconst(kvp[1]), dict); type = dtype, shape = dshape)
-            return Div{T}(n * inv, rest, simplified; type, kw...)
+            return Div{T}(mul_worker(T, factors), rest, simplified; type, kw...)
         end
         BSImpl.Const(; val) && if _is_const_radical(n) end => begin
             return Const{T}(n * safe_div(1, val))

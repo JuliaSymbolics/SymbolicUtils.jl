@@ -172,6 +172,46 @@ end
         @test eval(toexpr(C(2)^exponent)) == 2^exponent
     end
 
+    @testset "exact radical arithmetic widens on overflow" begin
+        a, b = 3_000_000_019, 3_000_000_033
+        prod1 = C(a)^(3 // 2) * C(b)^(3 // 2)
+        @test unwrap_const(arguments(prod1)[1]) == big(a) * big(b) * 3
+        @test eval(toexpr(prod1)) ≈ Float64(a)^1.5 * Float64(b)^1.5
+
+        c, d = 10^10 + 3, 10^10 + 7
+        prod2 = C(c)^(3 // 2) * C(d)^(3 // 2)
+        @test unwrap_const(arguments(prod2)[1]) == big(c) * big(d)
+        @test eval(toexpr(prod2)) ≈ Float64(c)^1.5 * Float64(d)^1.5
+
+        prod3 = C(c)^(-1 // 2) * C(d)^(-1 // 2)
+        @test eval(toexpr(prod3)) ≈ Float64(c)^(-0.5) * Float64(d)^(-0.5)
+
+        quot1 = 1 / (sqrt(C(c)) * C(d)^(1 // 3) * x)
+        f1 = eval(toexpr(SymbolicUtils.Code.Func([x], [], quot1)))
+        @test @invokelatest(f1(2.0)) ≈ 1 / (sqrt(Float64(c)) * cbrt(Float64(d)) * 2.0)
+
+        quot2 = (C(a)^(1 // 2) * C(b)^(1 // 3))^(-3)
+        @test eval(toexpr(quot2)) ≈ (sqrt(Float64(a)) * cbrt(Float64(b)))^(-3)
+
+        first_20_primes = (2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71)
+        exps = 3:2:41
+        quot3 = 1 / (prod(C(p)^(1 // q) for (p, q) in zip(first_20_primes, exps)) * x)
+        f3 = eval(toexpr(SymbolicUtils.Code.Func([x], [], quot3)))
+        expected3 = 1 / (prod(Float64(p)^(1 / q) for (p, q) in zip(first_20_primes, exps)) * 2.0)
+        @test @invokelatest(f3(2.0)) ≈ expected3
+    end
+
+    @testset "non-finite rational bases" begin
+        @test unwrap_const(C(1 // 0)^(1 // 2)) == Inf
+        @test eval(toexpr(C(1 // 0)^(1 // 2))) == Inf
+        @test unwrap_const(C(1 // 0)^(1 // 3)) == Inf
+        @test unwrap_const(C(1 // 0)^(-1 // 2)) == 0.0
+        @test unwrap_const(C(1 // 0)^(-1 // 3)) == 0.0
+        @test operation(C(-1 // 0)^(1 // 2)) === (^)
+        @test SymbolicUtils._radical_parts(0, 1 // 2) == (0, 1, 0 // 1)
+        @test_throws ArgumentError SymbolicUtils._radical_parts(0, -1 // 2)
+    end
+
     for generator in (toexpr, f -> SymbolicUtils.Code.fast_toexpr(f, SymbolicUtils.IRStructure{SymReal}(), Dict{Any, Any}()))
         @testset "runtime powers" begin
             for (var, expr, input, expected) in (

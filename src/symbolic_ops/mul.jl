@@ -209,9 +209,9 @@ function _mul_worker!(::Type{T}, num_coeff, den_coeff, num_dict, den_dict, term)
     @nospecialize term
     if term isa BasicSymbolic{T}
         @match term begin
-            BSImpl.Const(; val) => (num_coeff[] *= val)
+            BSImpl.Const(; val) => (num_coeff[] = _exact_op(*, num_coeff[], val))
             BSImpl.AddMul(; coeff, dict, variant) && if variant == AddMulVariant.MUL end => begin
-                num_coeff[] *= coeff
+                num_coeff[] = _exact_op(*, num_coeff[], coeff)
                 for (k, v) in dict
                     _accumulate_factor!(num_dict, k, v)
                 end
@@ -235,7 +235,7 @@ function _mul_worker!(::Type{T}, num_coeff, den_coeff, num_dict, den_dict, term)
         base = BSImpl.Term{T}(identity, ArgsT{T}((Const{T}(term),)); type = Real, shape = ShapeVecT())
         _accumulate!(num_dict, base, 1)
     else
-        num_coeff[] *= term
+        num_coeff[] = _exact_op(*, num_coeff[], term)
     end
     return nothing
 end

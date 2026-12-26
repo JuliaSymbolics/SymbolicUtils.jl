@@ -966,7 +966,8 @@ function _getindex_scal(::typeof(getindex), x::BasicSymbolic{T}, ::Val{toplevel}
         arr = args[1]
         is_atomic_arr = @match arr begin
             BSImpl.Sym() => true
-            BSImpl.Term(; f) => f isa BasicSymbolic{T} || f isa Operator
+            BSImpl.Term(; f, args = op_args) =>
+                f isa BasicSymbolic{T} || (f isa Operator && length(op_args) != 1)
             _ => false
         end
         is_atomic_arr && return x

@@ -1094,7 +1094,7 @@ julia> promote_symtype(+, Real, Real)
 Real
 
 julia> promote_symtype(+, Complex, Real)
-Number
+Complex{Real}
 
 julia> @syms f(x)::Complex
 (f(::Number)::Complex,)

@@ -532,11 +532,7 @@ function (mwb::MulWorkerBuffer{T})(terms) where {T}
                 if matchj != 0
                     numexp = nv[i]
                     denexp = dv[matchj]
-                    if numexp == denexp
-                        nv[i] = 0
-                        dv[matchj] = 0
-                        anycancelled = true
-                    elseif numexp isa Real && denexp isa Real
+                    if numexp isa Real && denexp isa Real
                         if (numexp >= denexp)::Bool
                             nv[i] = numexp - denexp
                             dv[matchj] = 0
@@ -544,6 +540,10 @@ function (mwb::MulWorkerBuffer{T})(terms) where {T}
                             nv[i] = 0
                             dv[matchj] = denexp - numexp
                         end
+                        anycancelled = true
+                    elseif numexp == denexp
+                        nv[i] = 0
+                        dv[matchj] = 0
                         anycancelled = true
                     end
                 end

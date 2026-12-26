@@ -293,7 +293,7 @@ end
     @test isequal(simplify(conj(2 * z)), 2 * conj(z))
     @test isequal(simplify(conj(z^2)), conj(z)^2)
 
-    # SafeReal Tier 1 & Tier 2 parity.
+    # SafeReal Tier 1 & Tier 2 parity (including conj(complex)).
     xs = SymbolicUtils.BSImpl.Sym{SafeReal}(:xs; type = Real)
     ys = SymbolicUtils.BSImpl.Sym{SafeReal}(:ys; type = Real)
     zs = SymbolicUtils.BSImpl.Sym{SafeReal}(:zs; type = Complex{Real})
@@ -302,21 +302,49 @@ end
     @test isequal(conj(xs + im * ys), xs - im * ys)
     @test isequal(simplify(real(1 + zs)), 1 + real(zs))
     @test isequal(simplify(conj(exp(zs))), exp(conj(zs)))
+    cxy_s = SymbolicUtils.term(complex, xs, ys; vartype = SafeReal, type = Complex{Real})
+    @test isequal(
+        simplify(SymbolicUtils.term(conj, cxy_s; vartype = SafeReal, type = Complex{Real})),
+        SymbolicUtils.term(complex, xs, -ys; vartype = SafeReal, type = Complex{Real}),
+    )
+
+    # Complex-typed Mul and Number-typed Mul with complex factor or exponent must not split branch cuts.
+    @test evalat((im * x)^0.5, Dict(x => -2.0)) ≈ (im * (-2.0))^0.5
+    @test evalat((z * n)^0.5, Dict(z => -1.0 + 0.0im, n => -1.0 + 0.0im)) ≈ 1.0 + 0.0im
+    @test evalat((2 * n^im)^(1 // 2), Dict(n => exp(2pi))) ≈ sqrt(2.0)
+
+    # Projecting `im` (`Complex{Bool}`) must not leak `Bool` into `Const` or `AddMul`.
+    @test unwrap_const(imag(im + x)) === 1
+    @test unwrap_const(simplify(imag(im + z)) - imag(z)) === 1
+    SymbolicUtils.@manually_scope SymbolicUtils.COMPARE_FULL => true begin
+        @test isequal(real(im + x + y), x + y)
+        @test isequal(imag(im * x + 2im * y), x + 2y)
+        @test isequal(imag(im * x * y), x * y)
+    end
+
+    # `_skip_number_method` resolves Base.Math re-exports (`Base.hypot`) without skipping `NaNMath.sin`.
+    @test SymbolicUtils._skip_number_method(hypot, Set(Any[:(Base.hypot)]))
+    @test SymbolicUtils._skip_number_method(hypot, Set(Any[:(Base.Math.hypot)]))
+    @test !SymbolicUtils._skip_number_method(SymbolicUtils.NaNMath.sin, Set(Any[:(Base.sin)]))
+    @test SymbolicUtils._skip_number_method(SymbolicUtils.NaNMath.sin, Set(Any[:(NaNMath.sin)]))
 
     # UnionAll Complex subtypes normalize cleanly across ctors and promote_symtype.
     for CT in (Complex, Complex{<:Real}, Complex{<:AbstractFloat})
         s = SymbolicUtils.BSImpl.Sym{SymReal}(:s_ua; type = CT)
         @test isconcretetype(symtype(s)) || symtype(s) === Complex{Real} || symtype(s) === Complex{AbstractFloat}
-        for f in (abs, abs2, angle, hypot, cis, cispi, real, imag, norm, exp, conj, adjoint)
-            @test promote_symtype(f, CT) isa Type
+        for f in (abs, abs2, angle, hypot, real, imag, norm)
+            @test promote_symtype(f, CT) <: Real
+        end
+        for f in (cis, cispi, exp, conj, adjoint)
+            @test promote_symtype(f, CT) <: Complex
         end
         for f in (+, -, *, /, \, ^)
-            @test promote_symtype(f, CT, Real) isa Type
-            @test promote_symtype(f, Real, CT) isa Type
-            @test promote_symtype(f, CT, CT) isa Type
+            @test promote_symtype(f, CT, Real) <: Complex
+            @test promote_symtype(f, Real, CT) <: Complex
+            @test promote_symtype(f, CT, CT) <: Complex
         end
     end
-    @test_throws Exception SymbolicUtils.promote_shape(reim, SymbolicUtils.ShapeVecT((1:2,)))
+    @test_throws ArgumentError SymbolicUtils.promote_shape(reim, SymbolicUtils.ShapeVecT((1:2,)))
 end
 
 @testset "nanmath codegen skips Complex expressions" begin

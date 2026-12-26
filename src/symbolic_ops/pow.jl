@@ -104,6 +104,13 @@ function _exact_coeff_pow(coeff::ExactPowerBase, b::Integer)
 end
 _exact_coeff_pow(coeff, b) = coeff^b
 
+function _has_complex_mul_factor(dict::ACDict)
+    for i in 1:length(dict)
+        (symtype(dict.keys[i]) <: Complex || dict.vals[i] isa Complex) && return true
+    end
+    return false
+end
+
 function ^(a::BasicSymbolic{T}, b::Union{AbstractArray{<:Number}, Number, BasicSymbolic{T}}) where {T <: Union{SymReal, SafeReal}}
     if !_numeric_or_arrnumeric_symtype(a) || !_numeric_or_arrnumeric_symtype(b)
         throw(MethodError(^, (a, b)))
@@ -180,7 +187,7 @@ function ^(a::BasicSymbolic{T}, b::Union{AbstractArray{<:Number}, Number, BasicS
                     dict = copy(dict)
                     map!(Base.Fix1(*, b), dict.vals, dict.vals)
                     return BSImpl.AddMul{T}(coeff, dict, variant; shape, type)
-                elseif atype <: Complex
+                elseif atype <: Complex || _has_complex_mul_factor(dict)
                     nothing
                 elseif _is_fractional_rational(b) && coeff isa Real && coeff > 0 && isfinite(coeff) && !_isone(coeff)
                     scale = _constant_rational_power(T, coeff, b)

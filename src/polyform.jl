@@ -672,9 +672,7 @@ function _mul_cancel_scan(d1::ACDict{T}, d2::ACDict{T}) where {T}
                 if ka === kb || _vecdict_isequal(ka, kb)
                     va = av[i]
                     vb = bv[jstart]
-                    if va == vb
-                        shared = true
-                    elseif va isa Real && vb isa Real
+                    if va isa Real && vb isa Real
                         shared = true
                         if (va > vb)::Bool
                             o1 += 1
@@ -687,6 +685,8 @@ function _mul_cancel_scan(d1::ACDict{T}, d2::ACDict{T}) where {T}
                             k2[o2] = kb
                             v2[o2] = vb - va
                         end
+                    elseif va == vb
+                        shared = true
                     else
                         o1 += 1
                         h1[o1] = h
@@ -728,9 +728,7 @@ function _mul_cancel_scan(d1::ACDict{T}, d2::ACDict{T}) where {T}
                 if matchj != 0
                     bmatched[matchj - jstart + 1] = true
                     vb = bv[matchj]
-                    if va == vb
-                        shared = true
-                    elseif va isa Real && vb isa Real
+                    if va isa Real && vb isa Real
                         shared = true
                         if (va > vb)::Bool
                             o1 += 1
@@ -743,6 +741,8 @@ function _mul_cancel_scan(d1::ACDict{T}, d2::ACDict{T}) where {T}
                             k2[o2] = ka
                             v2[o2] = vb - va
                         end
+                    elseif va == vb
+                        shared = true
                     else
                         o1 += 1
                         h1[o1] = h

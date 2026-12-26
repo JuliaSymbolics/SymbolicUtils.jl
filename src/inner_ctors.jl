@@ -366,6 +366,11 @@ The `unsafe` flag skips hash consing for performance in internal operations.
     end
 end
 
+@inline function _normalize_complex_type(@nospecialize(T))
+    T isa DataType && return T
+    return (T isa UnionAll && T <: Complex) ? Complex{Base.real(T)} : T
+end
+
 """
     BSImpl.Sym{T}(name::Symbol; metadata = nothing, type, shape = default_shape(type)) where {T}
 
@@ -391,11 +396,6 @@ that this symbolic variable represents.
 The `unsafe` keyword argument (default: `false`) can be used to skip hash consing for
 performance in internal operations.
 """
-@inline function _normalize_complex_type(@nospecialize(T))
-    T isa DataType && return T
-    return (T isa UnionAll && T <: Complex) ? Complex{Base.real(T)} : T
-end
-
 @inline function BSImpl.Sym{T}(name::Symbol; metadata = nothing, type, shape = default_shape(type), unsafe = false) where {T}
     type = _normalize_complex_type(type)
     metadata = parse_metadata(metadata)

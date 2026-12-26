@@ -90,7 +90,7 @@ function _linear_proj_add(f, x::BasicSymbolic{T}) where {T <: Union{SymReal, Saf
     coeff = MData.variant_getfield(x, BSImpl.AddMul, :coeff)
     dict = MData.variant_getfield(x, BSImpl.AddMul, :dict)
     terms = ArgsT{T}()
-    c_proj = f(coeff)
+    c_proj = _proj_coeff(f, coeff)
     if !_iszero(c_proj)
         push!(terms, Const{T}(c_proj))
     end
@@ -173,10 +173,10 @@ const ASSORTED_RULES = (
     @rule(zero(~x) => zero(symtype(~x))),
     @rule(conj(~x::_isreal) => ~x),
     @rule(conj(conj(~x)) => ~x),
-    @rule(conj(complex(~a::_isreal, ~b::_isreal)) => term(complex, ~a, -(~b); type = Complex{promote_type(symtype(~a), symtype(~b))})),
+    @rule(conj(complex(~a::_isreal, ~b::_isreal)) => term(complex, ~a, -(~b); vartype = vartype(~MATCH), type = promote_symtype(complex, symtype(~a), symtype(~b)))),
     @rule(conj(~x::_is_scalar_symreal_add) => _linear_proj_add(conj, ~x)),
     @rule(conj(~x::_is_scalar_symreal_mul) => _conj_mul(~x)),
-    @rule(conj(~x::_is_scalar_symreal_div) => conj((~x).num) / conj((~x).den)),
+    @rule(conj(~x::_is_scalar_symreal_div) => conj(MData.variant_getfield(~x, BSImpl.Div, :num)) / conj(MData.variant_getfield(~x, BSImpl.Div, :den))),
     @rule(conj((~x::_is_scalar_symreal)^(~n::_is_int_or_const_int)) => conj(~x)^(~n)),
     @rule(conj(exp(~x::_is_scalar_symreal)) => exp(conj(~x))),
     @rule(conj(sin(~x::_is_scalar_symreal)) => sin(conj(~x))),

@@ -727,14 +727,6 @@ end
 
 toexpr(O::Expr, st) = O
 
-function substitute_name(O, st)
-    return if (issym(O) || iscall(O)) && haskey(st.rewrites, O)
-        st.rewrites[O]
-    else
-        O
-    end
-end
-
 function toexpr(O, st)
     u = unwrap(O)
     if u !== O
@@ -1187,8 +1179,6 @@ julia> executable(1, 2.0, [2,3.0], x->string(x); var"z(t)" = sqrt(42))
 Func
 
 include("symbolic_codegen_primitives.jl")
-
-toexpr_kw(f, st) = Expr(:kw, toexpr(f, st).args...)
 
 function toexpr(f::Func, st)
     for arg in f.args

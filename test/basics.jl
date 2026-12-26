@@ -1316,21 +1316,72 @@ end
     @test repr(sin(x) + sin(x)) == "sin(x) + sin(x)"
 
     # add_worker / mul_worker for TreeReal
-    @test SymbolicUtils.add_worker(TreeReal, ()) === SymbolicUtils.zero_of_vartype(TreeReal)
-    @test SymbolicUtils.add_worker(TreeReal, (0, x)) === x
-    @test isequal(SymbolicUtils.add_worker(TreeReal, (x, y)), x + y)
+    @test (@inferred SymbolicUtils.add_worker(TreeReal, ())) === SymbolicUtils.zero_of_vartype(TreeReal)
+    @test (@inferred SymbolicUtils.add_worker(TreeReal, (0, x))) === x
+    @test isequal(@inferred(SymbolicUtils.add_worker(TreeReal, (x, y))), x + y)
     aw_neg0 = SymbolicUtils.add_worker(
         TreeReal, (SymbolicUtils.Const{TreeReal}(-0.0), SymbolicUtils.Const{TreeReal}(-0.0))
     )
     @test iscall(aw_neg0) && operation(aw_neg0) === (+) && length(arguments(aw_neg0)) == 2
     @test all(a -> isequal(unwrap_const(a), -0.0), arguments(aw_neg0))
 
-    @test SymbolicUtils.mul_worker(TreeReal, ()) === SymbolicUtils.one_of_vartype(TreeReal)
-    @test SymbolicUtils.mul_worker(TreeReal, (1, x)) === x
-    @test isequal(SymbolicUtils.mul_worker(TreeReal, (x, y)), x * y)
+    @test (@inferred SymbolicUtils.mul_worker(TreeReal, ())) === SymbolicUtils.one_of_vartype(TreeReal)
+    @test (@inferred SymbolicUtils.mul_worker(TreeReal, (1, x))) === x
+    @test isequal(@inferred(SymbolicUtils.mul_worker(TreeReal, (x, y))), x * y)
     @syms xr::Real vartype = TreeReal
     mw_cplx = SymbolicUtils.mul_worker(TreeReal, (1 + 0im, xr))
     @test iscall(mw_cplx) && operation(mw_cplx) === (*) && symtype(mw_cplx) <: Complex
+
+    # Singleton identities preserve their value and symtype
+    for v in (false, Int32(0), BigInt(0))
+        r = @inferred SymbolicUtils.add_worker(TreeReal, (v,))
+        @test symtype(r) === typeof(v)
+        @test typeof(unwrap_const(r)) === typeof(v) && unwrap_const(r) == v
+    end
+    for v in (true, Int32(1), BigInt(1))
+        r = @inferred SymbolicUtils.mul_worker(TreeReal, (v,))
+        @test symtype(r) === typeof(v)
+        @test typeof(unwrap_const(r)) === typeof(v) && unwrap_const(r) == v
+    end
+    zero_tx = term(*, 0, x; vartype = TreeReal)
+    r_bool = expand(term(+, true, zero_tx; vartype = TreeReal, type = Bool))
+    @test symtype(r_bool) === Bool && unwrap_const(r_bool) === true
+    xb = SymbolicUtils.Sym{TreeReal}(:xb; type = Bool)
+    @test symtype(term(&, r_bool, xb; vartype = TreeReal)) === Bool
+    for v in (Int32(1), BigInt(1))
+        rv = expand(term(+, v, zero_tx; vartype = TreeReal, type = typeof(v)))
+        @test symtype(rv) === typeof(v)
+        @test typeof(unwrap_const(rv)) === typeof(v) && unwrap_const(rv) == v
+    end
+
+    # Mixed-vartype identity constants are rejected
+    @test_throws ErrorException SymbolicUtils.add_worker(TreeReal, (SymbolicUtils.Const{SymReal}(0),))
+    @test_throws ErrorException SymbolicUtils.add_worker(TreeReal, (SymbolicUtils.Const{SymReal}(0), x))
+    @test_throws ErrorException SymbolicUtils.mul_worker(TreeReal, (SymbolicUtils.Const{SymReal}(1),))
+    @test_throws ErrorException SymbolicUtils.mul_worker(TreeReal, (SymbolicUtils.Const{SymReal}(1), x))
+
+    # Flat n-ary construction matches maketerm
+    aw3 = SymbolicUtils.add_worker(TreeReal, (x, y, z))
+    @test isequal(aw3, maketerm(BasicSymbolic{TreeReal}, +, [x, y, z], nothing))
+    @test length(arguments(aw3)) == 3
+    mw3 = SymbolicUtils.mul_worker(TreeReal, (x, y, z))
+    @test isequal(mw3, maketerm(BasicSymbolic{TreeReal}, *, [x, y, z], nothing))
+    @test length(arguments(mw3)) == 3
+
+    # Array terms and shape checks
+    @syms ma[1:2, 1:2]::Real mb[1:2, 1:2]::Real mc[1:2, 1:3]::Real vartype = TreeReal
+    aw_mat = SymbolicUtils.add_worker(TreeReal, (ma, mb))
+    @test isequal(aw_mat, maketerm(BasicSymbolic{TreeReal}, +, [ma, mb], nothing))
+    @test shape(aw_mat) == [1:2, 1:2] && symtype(aw_mat) == Matrix{Real}
+    mw_mat = SymbolicUtils.mul_worker(TreeReal, (ma, mb))
+    @test isequal(mw_mat, maketerm(BasicSymbolic{TreeReal}, *, [ma, mb], nothing))
+    @test shape(mw_mat) == [1:2, 1:2] && symtype(mw_mat) == Matrix{Real}
+    mw_rect = SymbolicUtils.mul_worker(TreeReal, (ma, mc))
+    @test shape(mw_rect) == [1:2, 1:3] && symtype(mw_rect) == Matrix{Real}
+    @test isequal(SymbolicUtils.mul_worker(TreeReal, (1, ma)), ma)
+    @test_throws ArgumentError SymbolicUtils.add_worker(TreeReal, (ma, mc))
+    @test_throws ArgumentError SymbolicUtils.mul_worker(TreeReal, (mc, ma))
+    @test isequal(expand(aw_mat), aw_mat)
 
     @test isequal(expand(x + y), x + y)
     @test unwrap_const(substitute(expand((x + y) * z), Dict(x => 2, y => 3, z => 4); fold = Val(true))) == 20

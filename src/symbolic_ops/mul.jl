@@ -678,16 +678,30 @@ only for symbolic expressions with numeric or array of numeric symtype.
 mul_worker(::Type{SymReal}, terms) = _run_mulbuffer(SYMREAL_MULBUFFER[], terms)
 mul_worker(::Type{SafeReal}, terms) = _run_mulbuffer(SAFEREAL_MULBUFFER[], terms)
 function mul_worker(::Type{TreeReal}, terms)
-    acc = nothing
     for t in terms
-        v = unwrap_const(t)
+        _is_array_of_symbolics(t) && continue
+        _numeric_or_arrnumeric_symtype(t) && continue
+        throw(MethodError(*, Tuple(symtype.(terms))))
+    end
+    isempty(terms) && return one_of_vartype(TreeReal)
+    if isone(length(terms))
+        return Const{TreeReal}(only(terms))
+    end
+    sh = _multiplied_terms_shape(terms)
+    args = ArgsT{TreeReal}()
+    sizehint!(args, length(terms))
+    for t in terms
+        c = Const{TreeReal}(t)
+        v = unwrap_const(c)
         if v isa Integer && isone(v)
             continue
         end
-        c = Const{TreeReal}(t)
-        acc = acc === nothing ? c : (acc * c)
+        push!(args, c)
     end
-    return acc === nothing ? one_of_vartype(TreeReal) : acc
+    isempty(args) && return one_of_vartype(TreeReal)
+    length(args) == 1 && return args[1]
+    type = _promote_symtype(*, args)
+    return Term{TreeReal}(*, args; type, shape = sh)
 end
 
 function *(x::T, args::Union{Number, T, AbstractArray{<:Number}, AbstractArray{T}}...) where {T <: NonTreeSym}

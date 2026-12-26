@@ -97,16 +97,28 @@ symbolic expressions with numeric or array of numeric symtype.
 add_worker(::Type{SymReal}, terms) = _run_addbuffer(SYMREAL_ADDBUFFER[], terms)
 add_worker(::Type{SafeReal}, terms) = _run_addbuffer(SAFEREAL_ADDBUFFER[], terms)
 function add_worker(::Type{TreeReal}, terms)
-    acc = nothing
+    if !all(_numeric_or_arrnumeric_symtype, terms)
+        throw(MethodError(+, Tuple(terms)))
+    end
+    isempty(terms) && return zero_of_vartype(TreeReal)
+    if isone(length(terms))
+        return Const{TreeReal}(only(terms))
+    end
+    sh = _added_shape(terms)
+    args = ArgsT{TreeReal}()
+    sizehint!(args, length(terms))
     for t in terms
-        v = unwrap_const(t)
+        c = Const{TreeReal}(t)
+        v = unwrap_const(c)
         if v isa Integer && iszero(v)
             continue
         end
-        c = Const{TreeReal}(t)
-        acc = acc === nothing ? c : (acc + c)
+        push!(args, c)
     end
-    return acc === nothing ? zero_of_vartype(TreeReal) : acc
+    isempty(args) && return zero_of_vartype(TreeReal)
+    length(args) == 1 && return args[1]
+    type = _promote_symtype(+, args)
+    return Term{TreeReal}(+, args; type, shape = sh)
 end
 
 function _added_shape(terms::Tuple)

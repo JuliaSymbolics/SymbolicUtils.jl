@@ -529,7 +529,7 @@ default_ranges(::Type{SafeReal}) = DEFAULT_RANGES_SAFEREAL
 default_ranges(::Type{TreeReal}) = DEFAULT_RANGES_TREEREAL
 
 """
-    BSImpl.ArrayOp{T}(output_idx, expr::BasicSymbolic{T}, reduce, term, ranges = default_ranges(T); metadata = nothing, type, shape = default_shape(type)) where {T}
+    BSImpl.ArrayOp{T}(output_idx, expr::BasicSymbolic{T}, reduce, term, ranges = default_ranges(T), accumulate = true; metadata = nothing, type, shape = default_shape(type)) where {T}
 
 Internal constructor for array operation expressions.
 
@@ -539,6 +539,8 @@ Internal constructor for array operation expressions.
 - `reduce`: Reduction operation to apply (or `nothing` for direct assignment)
 - `term`: Optional term for accumulation (or `nothing`)
 - `ranges`: Dictionary mapping index variables to their ranges (default: empty)
+- `accumulate`: Whether generated code reduces into the existing contents of the output
+  buffer (default: `true`) or overwrites them
 - `metadata`: Optional metadata dictionary (default: `nothing`)
 - `type`: The result type (required keyword argument, typically an array type)
 - `shape`: The shape of the result (default: inferred from `type`)
@@ -559,14 +561,14 @@ The [`ArrayOp`](@ref) constructor should be strongly preferred.
 The `unsafe` keyword argument (default: `false`) can be used to skip hash consing for
 performance in internal operations.
 """
-@inline function BSImpl.ArrayOp{T}(output_idx, expr::BasicSymbolic{T}, reduce, term, ranges = default_ranges(T); metadata = nothing, type, shape = default_shape(type), unsafe = false) where {T}
+@inline function BSImpl.ArrayOp{T}(output_idx, expr::BasicSymbolic{T}, reduce, term, ranges = default_ranges(T), accumulate::Bool = true; metadata = nothing, type, shape = default_shape(type), unsafe = false) where {T}
     metadata = parse_metadata(metadata)
     shape = parse_shape(shape)
     output_idx = parse_output_idxs(T, output_idx)
     term = unwrap_const(unwrap(term))
     ranges = parse_rangedict(T, ranges)
     props = ordered_override_properties(BSImpl.ArrayOp{T})
-    var = BSImpl.ArrayOp{T}(output_idx, expr, reduce, term, ranges, metadata, shape, type, props...)
+    var = BSImpl.ArrayOp{T}(output_idx, expr, reduce, term, ranges, accumulate, metadata, shape, type, props...)
     if !unsafe
         var = hashcons(var)
     end

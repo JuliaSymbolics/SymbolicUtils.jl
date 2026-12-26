@@ -287,6 +287,9 @@ Core ADT for symbolic expressions.
         # Optional map from symbolic indices in `output_idx` to the range they can
         # take. Any index not present in this takes its full range of values.
         const ranges::Dict{BasicSymbolicImpl.Type{T}, StepRange{Int, Int}}
+        # Whether codegen reduces into the existing contents of the output buffer. If this
+        # is `false`, they are overwritten without being read.
+        const accumulate::Bool
         const metadata::MetadataT
         const shape::ShapeT
         const type::TypeT
@@ -559,7 +562,7 @@ function ConstructionBase.getproperties(obj::BSImpl.Type)
         BSImpl.Term(; f, args, metadata, hash, hash2, shape, type, id) => (; f, args, metadata, hash, hash2, shape, type, id)
         BSImpl.AddMul(; coeff, dict, variant, metadata, shape, type, args, hash, hash2, id) => (; coeff, dict, variant, metadata, shape, type, args, hash, hash2, id)
         BSImpl.Div(; num, den, simplified, metadata, hash, hash2, shape, type, id) => (; num, den, simplified, metadata, hash, hash2, shape, type, id)
-        BSImpl.ArrayOp(; output_idx, expr, reduce, term, ranges, metadata, shape, type, args, hash, hash2, id) => (; output_idx, expr, reduce, term, ranges, metadata, shape, type, args, hash, hash2, id)
+        BSImpl.ArrayOp(; output_idx, expr, reduce, term, ranges, accumulate, metadata, shape, type, args, hash, hash2, id) => (; output_idx, expr, reduce, term, ranges, accumulate, metadata, shape, type, args, hash, hash2, id)
         BSImpl.ArrayMaker(; regions, values, metadata, shape, type, args, hash, hash2, id) => (; regions, values, metadata, shape, type, args, hash, hash2, id)
     end
 end
@@ -592,12 +595,12 @@ function ConstructionBase.setproperties(obj::BSImpl.Type{T}, patch::NamedTuple) 
             get(p, :metadata, metadata), get(p, :shape, shape), get(p, :type, type),
             Z, Z, nothing
         )
-        BSImpl.ArrayOp(; output_idx, expr, reduce, term, ranges, metadata, shape, type) =>
+        BSImpl.ArrayOp(; output_idx, expr, reduce, term, ranges, accumulate, metadata, shape, type) =>
             BSImpl.ArrayOp{T}(
             get(p, :output_idx, output_idx), get(p, :expr, expr),
             get(p, :reduce, reduce), get(p, :term, term), get(p, :ranges, ranges),
-            get(p, :metadata, metadata), get(p, :shape, shape), get(p, :type, type),
-            ArgsCacheT{T}(), Z, Z, nothing
+            get(p, :accumulate, accumulate), get(p, :metadata, metadata),
+            get(p, :shape, shape), get(p, :type, type), ArgsCacheT{T}(), Z, Z, nothing
         )
         BSImpl.ArrayMaker(; regions, values, metadata, shape, type) =>
             BSImpl.ArrayMaker{T}(

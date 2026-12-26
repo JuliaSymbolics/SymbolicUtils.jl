@@ -554,3 +554,16 @@ end
     constant = ArrayOp{SymReal}([1], Const{SymReal}(0.0), +, nothing, Dict())
     @test unwrap_const.(scalarize(substitute(constant, Dict(A => B); fold = Val(true)))) == [0.0]
 end
+
+@testset "`accumulate`" begin
+    @syms x[1:3] y[1:3]
+    ex = @arrayop (i,) x[i] + 1
+    overwriting = @arrayop (i,) x[i] + 1 accumulate = false
+    @test ex.accumulate && !overwriting.accumulate
+    @test !isequal(ex, overwriting)
+    @test overwriting === @arrayop (i,) x[i] + 1 accumulate = false
+    @test overwriting === SymbolicUtils.maketerm(typeof(ex), operation(overwriting), arguments(overwriting), nothing)
+    @test isequal(substitute(overwriting, x => y), @arrayop (i,) y[i] + 1 accumulate = false)
+    @test isequal(scalarize(ex), scalarize(overwriting))
+    @test endswith(repr(overwriting), "accumulate=false") && !occursin("accumulate", repr(ex))
+end

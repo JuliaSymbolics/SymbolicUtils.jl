@@ -106,6 +106,16 @@ with a manual range for `k` should be written as:
 F2 = @arrayop (i, j) A[i, k] * E[k - 1, j] k in 1:5
 ```
 
+# Writing into an existing buffer
+
+Generated code that writes the result into a buffer it is given, for example via
+[`Code.with_allocator`](@ref), reduces into the contents of that buffer. Use the `accumulate`
+option to overwrite them instead. They are not read in this case.
+
+```julia
+C = @arrayop (i, j) A[i, k] * B[k, j] accumulate=false
+```
+
 # Result shape
 
 The result is always 1-indexed with axes of appropriate lengths, regardless of the shape of
@@ -115,6 +125,7 @@ macro arrayop(output_idx, expr, options...)
     rs = []
     reduce = +
     call = nothing
+    accumulate = true
 
     extra = []
     for o in options
@@ -124,6 +135,8 @@ macro arrayop(output_idx, expr, options...)
             reduce = o.args[2]
         elseif Meta.isexpr(o, :(=)) && o.args[1] == :term
             call = o.args[2]
+        elseif Meta.isexpr(o, :(=)) && o.args[1] == :accumulate
+            accumulate = o.args[2]
         else
             push!(extra, o)
         end
@@ -153,7 +166,8 @@ macro arrayop(output_idx, expr, options...)
                 __expr,
                 $reduce,
                 $unwrap($call),
-                __ranges
+                __ranges,
+                $accumulate
             )
         end
     ) |> esc

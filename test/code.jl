@@ -638,6 +638,33 @@ end
     @test SymbolicUtils.shape(block.pairs[1].lhs) == [1:3, 1:3]
 end
 
+@testset "`@arrayop` with `accumulate = false`" begin
+    @syms x[1:3] y[1:3] A[1:2, 1:3]
+    eval_twice(ex, args...) = map(1:2) do _
+        Base.invokelatest(eval(toexpr(Func([x, y, A], [], ex))), args...)
+    end
+    xv, yv, Av = [1.0, 2.0, 3.0], [4.0, 5.0, 6.0], [-7.0 -4.0 -9.0; -6.0 -8.0 -3.0]
+    for alloc in (Returns(fill(NaN, 3)), ones)
+        for (ex, expected) in (
+                (@arrayop((i,), x[i] * y[i], accumulate = false), xv .* yv),
+                (@arrayop((i,), x[i] * y[j], accumulate = false), xv .* sum(yv)),
+            )
+            @test eval_twice(Code.with_allocator(alloc, ex), xv, yv, Av) == [expected, expected]
+        end
+    end
+    for (reducer, expected) in ((+, [-20.0, -17.0]), (max, [-4.0, -3.0]))
+        ex = Code.with_allocator(Returns(fill(NaN, 2)), @arrayop (i,) A[i, j] reduce = reducer accumulate = false)
+        @test eval_twice(ex, xv, yv, Av) == [expected, expected]
+    end
+    # The entries of this buffer can't be read before they are written.
+    ex = @arrayop (i,) x[i] * y[j] accumulate = false
+    ex = Code.with_allocator(sz -> Vector{BigFloat}(undef, sz), ex)
+    @test only(unique(eval_twice(ex, xv, yv, Av))) == big.(xv .* sum(yv))
+    # The default adds to the contents of the buffer.
+    ex = Code.with_allocator(Returns(ones(3)), @arrayop (i,) x[i] * y[i])
+    @test eval_twice(ex, xv, yv, Av)[2] == 1 .+ 2 .* xv .* yv
+end
+
 @testset "`with_allocator`" begin
     @testset "`array_literal`" begin
         @syms x y z

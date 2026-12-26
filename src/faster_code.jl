@@ -410,6 +410,7 @@ function codegen_function!(::Type{ArrayOp{T}}, cs::CodegenState{T}, expr::BasicS
     innerexpr = SymbolicUtils.get_canonical_expr!(cs.ir, nbors[2])::BasicSymbolic{T}
     reducer = unwrap_const(cs.ir[nbors[3]])
     ranges = unwrap_const(cs.ir[nbors[5]])::SymbolicUtils.RangesT{T}
+    accumulate = unwrap_const(cs.ir[nbors[6]])::Bool
 
     new_ranges = RangesT{T}()
     new_expr = unidealize_indices(innerexpr, ranges, new_ranges)
@@ -460,12 +461,22 @@ function codegen_function!(::Type{ArrayOp{T}}, cs::CodegenState{T}, expr::BasicS
     reverse!(loopvar_order)
     ref_expr = Expr(:ref, output_buffer, index_expr)
 
-    declare!(scoped_cs, :__accum, Expr(:call, reducer, ref_expr, inner_result))
-    declare!(scoped_cs, :_, Expr(:(=), ref_expr, :__accum))
-
     merge!(new_ranges, ranges)
+    nparallel = length(loopvar_order)
     append!(loopvar_order, keys(new_ranges))
     unique!(loopvar_order)
+    reduction_vars = @view loopvar_order[(nparallel + 1):end]
+
+    value = Expr(:call, reducer, ref_expr, inner_result)
+    if !accumulate && isempty(reduction_vars)
+        value = inner_result
+    elseif !accumulate
+        # The first contribution is stored as is, so what the buffer held never enters the reduction.
+        is_first = mapreduce(lv -> Expr(:call, ==, scoped_cs(lv), first(new_ranges[lv])), (a, b) -> Expr(:&&, a, b), reduction_vars)
+        value = Expr(:if, is_first, inner_result, value)
+    end
+    declare!(scoped_cs, :__accum, value)
+    declare!(scoped_cs, :_, Expr(:(=), ref_expr, :__accum))
 
     outer_expr = Expr(:block)
     cur_expr = outer_expr

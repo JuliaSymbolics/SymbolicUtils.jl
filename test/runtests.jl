@@ -108,6 +108,9 @@ if GROUP == "Core"
             @safetestset "Cache macro" begin
                 include("cache_macro.jl")
             end
+            @safetestset "Compat" begin
+                include("compat.jl")
+            end
             @safetestset "Recursive utilities" begin
                 include("recursive_utils.jl")
             end

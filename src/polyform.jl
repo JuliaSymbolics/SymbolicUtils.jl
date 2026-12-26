@@ -297,8 +297,8 @@ function _canonicalize_poly(p::MP.AbstractPolynomial)
 end
 _canonicalize_poly(x) = x
 
-function _real_if_zero_imag(c)
-    return c isa Complex && iszero(imag(c)) ? real(c) : c
+function _real_if_zero_imag(@nospecialize(c))
+    return c isa Complex && _iszero(imag(c)) ? real(c) : c
 end
 
 function poly_to_gcd_form(p::PolynomialT)

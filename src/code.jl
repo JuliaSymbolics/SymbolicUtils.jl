@@ -347,7 +347,7 @@ function function_to_expr_no_nanmath(@nospecialize(op), O::BasicSymbolic{T}, st)
     return expr
 end
 
-@inline function _has_complex_symtype(O)
+@inline function _has_complex_symtype(@nospecialize(O))
     O isa BasicSymbolic || return false
     SymbolicUtils.safe_eltype(symtype(O)) <: Complex && return true
     for arg in arguments(O)
@@ -670,11 +670,19 @@ const USE_LITERAL_POW_KEY = :use_literal_pow
 
 @inline use_literal_pow(rewrites::Dict{Any, Any}) = get(rewrites, USE_LITERAL_POW_KEY, true)::Bool
 
+@inline function __use_nanmath(rewrites::Dict{Any, Any}, @nospecialize(O), @nospecialize(base_arg), @nospecialize(exp))
+    return get(rewrites, :nanmath, false)::Bool &&
+        !(
+        SymbolicUtils.safe_eltype(symtype(O)) <: Complex ||
+            SymbolicUtils.safe_eltype(symtype(base_arg)) <: Complex ||
+            SymbolicUtils.safe_eltype(symtype(exp)) <: Complex
+    )
+end
+
 function function_to_expr(op::typeof(^), O::BasicSymbolic{T}, st) where {T}
     base_arg, exp = arguments(O)
     base = toexpr(base_arg, st)
-    use_nanmath = get(st.rewrites, :nanmath, false)::Bool &&
-        !(SymbolicUtils.safe_eltype(symtype(O)) <: Complex || SymbolicUtils.safe_eltype(symtype(base_arg)) <: Complex || SymbolicUtils.safe_eltype(symtype(exp)) <: Complex)
+    use_nanmath = __use_nanmath(st.rewrites, O, base_arg, exp)
     return @match exp begin
         BSImpl.Const(; val) => begin
             if val isa Real

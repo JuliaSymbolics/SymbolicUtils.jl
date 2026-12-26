@@ -1112,7 +1112,12 @@ example, one method is implemented for unary `-` and one method for binary `-`. 
 has an `if..elseif` chain to handle possible types. Any call to `promote_type` should be
 typeasserted with `::TypeT`.
 """
-promote_symtype(f, Ts...) = Any
+function promote_symtype(f, Ts...)
+    if any(T -> T isa UnionAll && T <: Complex, Ts)
+        return promote_symtype(f, map(_normalize_complex_type, Ts)...)
+    end
+    return Any
+end
 
 """
     promote_shape(f, shs::ShapeT...)

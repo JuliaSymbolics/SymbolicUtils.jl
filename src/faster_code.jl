@@ -1264,8 +1264,7 @@ function codegen_function!(op::typeof(^), cs::CodegenState{T}, expr::BasicSymbol
     base_node = cs.ir[base_idx]
     base_sym = cs(base_node)
     exp = cs.ir[exp_idx]
-    use_nanmath = get(cs.rewrites, :nanmath, false)::Bool &&
-        !(SymbolicUtils.safe_eltype(symtype(expr)) <: Complex || SymbolicUtils.safe_eltype(symtype(base_node)) <: Complex || SymbolicUtils.safe_eltype(symtype(exp)) <: Complex)
+    use_nanmath = __use_nanmath(cs.rewrites, expr, base_node, exp)
     return @match exp begin
         BSImpl.Const(; val) => begin
             if val isa Real

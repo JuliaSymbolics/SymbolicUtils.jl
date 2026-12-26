@@ -87,14 +87,16 @@ _is_scalar_symreal_div(x) = _is_scalar_symreal(x) && isdiv(x)
 _is_int_or_const_int(x) = _isinteger(x) || (x isa BasicSymbolic && isconst(x) && (v = unwrap_const(x); v isa Real && safe_isinteger(v)))
 
 function _linear_proj_add(f, x::BasicSymbolic{T}) where {T <: Union{SymReal, SafeReal}}
-    coeff = x.coeff
-    dict = x.dict
+    coeff = MData.variant_getfield(x, BSImpl.AddMul, :coeff)
+    dict = MData.variant_getfield(x, BSImpl.AddMul, :dict)
     terms = ArgsT{T}()
     c_proj = f(coeff)
     if !_iszero(c_proj)
         push!(terms, Const{T}(c_proj))
     end
-    for (k, v) in dict
+    for i in 1:length(dict)
+        k = dict.keys[i]
+        v = dict.vals[i]
         term_val = _isone(v) ? k : v * k
         p = f(term_val)
         _iszero(p) && continue
@@ -106,8 +108,8 @@ function _linear_proj_add(f, x::BasicSymbolic{T}) where {T <: Union{SymReal, Saf
 end
 
 function _real_factor_proj_mul(f, x::BasicSymbolic{T}) where {T <: Union{SymReal, SafeReal}}
-    coeff = x.coeff
-    dict = x.dict
+    coeff = MData.variant_getfield(x, BSImpl.AddMul, :coeff)
+    dict = MData.variant_getfield(x, BSImpl.AddMul, :dict)
     real_factors = ArgsT{T}()
     complex_factors = ArgsT{T}()
     if coeff isa Real
@@ -115,7 +117,9 @@ function _real_factor_proj_mul(f, x::BasicSymbolic{T}) where {T <: Union{SymReal
     else
         push!(complex_factors, Const{T}(coeff))
     end
-    for (k, v) in dict
+    for i in 1:length(dict)
+        k = dict.keys[i]
+        v = dict.vals[i]
         fac = _isone(v) ? k : k^v
         if symtype(k) <: Real && v isa Real
             push!(real_factors, fac)
@@ -137,10 +141,14 @@ function _real_factor_proj_mul(f, x::BasicSymbolic{T}) where {T <: Union{SymReal
 end
 
 function _conj_mul(x::BasicSymbolic{T}) where {T <: Union{SymReal, SafeReal}}
+    coeff = MData.variant_getfield(x, BSImpl.AddMul, :coeff)
+    dict = MData.variant_getfield(x, BSImpl.AddMul, :dict)
     factors = ArgsT{T}()
-    c = conj(x.coeff)
+    c = conj(coeff)
     !_isone(c) && push!(factors, Const{T}(c))
-    for (k, v) in x.dict
+    for i in 1:length(dict)
+        k = dict.keys[i]
+        v = dict.vals[i]
         if _isone(v)
             push!(factors, conj(k))
         elseif v isa Real && safe_isinteger(v)

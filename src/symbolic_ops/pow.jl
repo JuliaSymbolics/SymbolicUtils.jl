@@ -180,7 +180,7 @@ function ^(a::BasicSymbolic{T}, b::Union{AbstractArray{<:Number}, Number, BasicS
                     dict = copy(dict)
                     map!(Base.Fix1(*, b), dict.vals, dict.vals)
                     return BSImpl.AddMul{T}(coeff, dict, variant; shape, type)
-                elseif !(atype <: Real)
+                elseif atype <: Complex
                     nothing
                 elseif _is_fractional_rational(b) && coeff isa Real && coeff > 0 && isfinite(coeff) && !_isone(coeff)
                     scale = _constant_rational_power(T, coeff, b)

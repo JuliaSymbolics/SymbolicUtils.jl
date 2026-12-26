@@ -247,8 +247,9 @@ end
     end
 
     # Sound fractional powers on Real and Complex.
+    @syms w::Complex{Real}
     @test evalat(simplify((2 * x^2)^(1 // 2)), Dict(x => -3.0)) ≈ sqrt(18.0)
-    @test evalat((2 * x * y)^0.5, Dict(x => -1.0, y => -1.0)) ≈ sqrt(2.0)
+    @test evalat((2 * z * w)^0.5, Dict(z => -1.0 + 0.0im, w => -1.0 + 0.0im)) ≈ sqrt(2.0)
     @test iscall((-x)^0.5)
 
     # poly_to_gcd_form coverage across integer, BigInt, rational, float, heterogeneous float, complex, empty.
@@ -306,8 +307,13 @@ end
     for CT in (Complex, Complex{<:Real}, Complex{<:AbstractFloat})
         s = SymbolicUtils.BSImpl.Sym{SymReal}(:s_ua; type = CT)
         @test isconcretetype(symtype(s)) || symtype(s) === Complex{Real} || symtype(s) === Complex{AbstractFloat}
-        for f in (abs, abs2, angle, hypot, cis, cispi, real, imag, norm)
+        for f in (abs, abs2, angle, hypot, cis, cispi, real, imag, norm, exp, conj, adjoint)
             @test promote_symtype(f, CT) isa Type
+        end
+        for f in (+, -, *, /, \, ^)
+            @test promote_symtype(f, CT, Real) isa Type
+            @test promote_symtype(f, Real, CT) isa Type
+            @test promote_symtype(f, CT, CT) isa Type
         end
     end
     @test_throws Exception SymbolicUtils.promote_shape(reim, SymbolicUtils.ShapeVecT((1:2,)))

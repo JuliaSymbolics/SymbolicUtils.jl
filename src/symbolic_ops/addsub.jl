@@ -36,15 +36,6 @@ function +(x::T, args::Union{Number, T, AbstractArray{<:Number}, AbstractArray{T
     return add_worker(vartype(T), (x, args...))
 end
 
-@noinline Base.@nospecializeinfer function promoted_symtype(op, terms)
-    a, bs = Iterators.peel(terms)
-    type::TypeT = symtype(a)
-    for b in bs
-        type = promote_symtype(op, type, symtype(b))
-    end
-    return type
-end
-
 """
 Maximum number of input terms for which `add_worker`/`mul_worker` use the
 small-input accumulation strategy.

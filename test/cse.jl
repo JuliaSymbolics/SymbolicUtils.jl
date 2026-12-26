@@ -319,3 +319,37 @@ end
     f = Func([x, y3], [], body)
     @test Base.invokelatest(eval(toexpr(f)), 0.5, 9.0) === (sin(0.5), cos(0.5), tan(0.5), exp(0.5), 9.0)
 end
+
+@testset "_collect_reserved_names! avoids boxing scalars and AtIndex fields" begin
+    @syms x y
+    expr = 2.5 * x + 3.5 * y
+    ai_scalar = Code.AtIndex(1, 2.0)
+    ai_expr = Code.AtIndex(1, expr)
+    reserved = Set{Symbol}()
+    seen = Set{UInt}()
+
+    for item in (ai_scalar, expr, ai_expr)
+        Code._collect_reserved_names!(reserved, item, seen)
+    end
+    for item in (ai_scalar, expr, ai_expr)
+        empty!(reserved)
+        empty!(seen)
+        @test (@allocated Code._collect_reserved_names!(reserved, item, seen)) == 0
+    end
+
+    @syms var"##cse_binding#7"::Float64
+    empty!(reserved)
+    empty!(seen)
+    Code._collect_reserved_names!(reserved, Code.AtIndex(:idx_sym, var"##cse_binding#7"), seen)
+    @test :idx_sym in reserved
+    @test Symbol("##cse_binding#7") in reserved
+
+    @syms var"##cse_binding#1"::Float64 var"##cse_binding#2"::Float64
+    y1 = var"##cse_binding#1"
+    y2 = var"##cse_binding#2"
+    f = cse(Func([x], [], Let([Assignment(y1, x)], MakeTuple((sin(x), y1, y2)), false)))
+    generated_names = nameof.(Code.lhs.(f.body.pairs[2:end]))
+    @test Symbol("##cse_binding#1") ∉ generated_names
+    @test Symbol("##cse_binding#2") ∉ generated_names
+    @test Symbol("##cse_binding#3") in generated_names
+end

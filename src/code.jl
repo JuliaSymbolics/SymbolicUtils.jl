@@ -1822,13 +1822,20 @@ struct CSEState
     the same identifier. Shared across nested scopes.
     """
     reserved::Set{Symbol}
+    """
+    Object IDs of `BasicSymbolic` nodes already scanned into `reserved`. Shared
+    across nested scopes so repeated `reserve_names!` calls do not re-walk
+    already-visited subtrees or allocate a fresh `Set{UInt}` per scope.
+    """
+    reserved_seen::Set{UInt}
 end
 
-CSEState() = CSEState(Union{Assignment, DestructuredArgs}[], IdDict(), Ref(1), Set{Symbol}())
-CSEState(sorted_exprs, visited, varid) = CSEState(sorted_exprs, visited, varid, Set{Symbol}())
+CSEState() = CSEState(Union{Assignment, DestructuredArgs}[], IdDict(), Ref(1), Set{Symbol}(), Set{UInt}())
+CSEState(sorted_exprs, visited, varid) = CSEState(sorted_exprs, visited, varid, Set{Symbol}(), Set{UInt}())
+CSEState(sorted_exprs, visited, varid, reserved) = CSEState(sorted_exprs, visited, varid, reserved, Set{UInt}())
 
-# the copy still references the same `varid` Ref and `reserved` set to work in nested scopes
-Base.copy(x::CSEState) = CSEState(copy(x.sorted_exprs), copy(x.visited), x.varid, x.reserved)
+# the copy still references the same `varid` Ref, `reserved`, and `reserved_seen` sets to work in nested scopes
+Base.copy(x::CSEState) = CSEState(copy(x.sorted_exprs), copy(x.visited), x.varid, x.reserved, x.reserved_seen)
 
 """
     $(TYPEDSIGNATURES)
@@ -1845,9 +1852,14 @@ function new_scope(state::CSEState)
 end
 
 function reserve_names!(state::CSEState, expr)
-    _collect_reserved_names!(state.reserved, expr, Set{UInt}())
+    _collect_reserved_names!(state.reserved, expr, state.reserved_seen)
     return nothing
 end
+
+const _RESERVED_NAME_LEAF_TYPES = Union{
+    Float64, Float32, Float16, Int64, Int32, Int16, Int8,
+    UInt64, UInt32, UInt16, UInt8, Int128, UInt128, Bool, Nothing, Missing,
+}
 
 function _collect_reserved_names!(reserved::Set{Symbol}, @nospecialize(x), seen::Set{UInt})
     ux = unwrap(x)
@@ -1899,7 +1911,7 @@ function _collect_reserved_names!(reserved::Set{Symbol}, expr::BasicSymbolic{T},
     push!(seen, id)
     @match expr begin
         BSImpl.Sym(; name) => push!(reserved, name)
-        BSImpl.Const(; val) => _collect_reserved_names!(reserved, val, seen)
+        BSImpl.Const(; val) => val isa _RESERVED_NAME_LEAF_TYPES || _collect_reserved_names!(reserved, val, seen)
         BSImpl.Term(; f, args) => begin
             if f isa BasicSymbolic{T}
                 _collect_reserved_names!(reserved, f, seen)
@@ -1909,7 +1921,7 @@ function _collect_reserved_names!(reserved::Set{Symbol}, expr::BasicSymbolic{T},
             end
         end
         BSImpl.AddMul(; coeff, dict) => begin
-            _collect_reserved_names!(reserved, coeff, seen)
+            coeff isa _RESERVED_NAME_LEAF_TYPES || _collect_reserved_names!(reserved, coeff, seen)
             for k in keys(dict)
                 _collect_reserved_names!(reserved, k, seen)
             end
@@ -1960,8 +1972,26 @@ function _collect_reserved_names!(reserved::Set{Symbol}, x::SetArray, seen::Set{
     return nothing
 end
 function _collect_reserved_names!(reserved::Set{Symbol}, x::AtIndex, seen::Set{UInt})
-    _collect_reserved_names!(reserved, x.i, seen)
-    _collect_reserved_names!(reserved, x.elem, seen)
+    i = x.i
+    if i isa BasicSymbolic{SymReal}
+        _collect_reserved_names!(reserved, i, seen)
+    elseif i isa BasicSymbolic{SafeReal}
+        _collect_reserved_names!(reserved, i, seen)
+    elseif i isa BasicSymbolic{TreeReal}
+        _collect_reserved_names!(reserved, i, seen)
+    elseif !(i isa _RESERVED_NAME_LEAF_TYPES || i isa CartesianIndex)
+        _collect_reserved_names!(reserved, i, seen)
+    end
+    elem = x.elem
+    if elem isa BasicSymbolic{SymReal}
+        _collect_reserved_names!(reserved, elem, seen)
+    elseif elem isa BasicSymbolic{SafeReal}
+        _collect_reserved_names!(reserved, elem, seen)
+    elseif elem isa BasicSymbolic{TreeReal}
+        _collect_reserved_names!(reserved, elem, seen)
+    elseif !(elem isa _RESERVED_NAME_LEAF_TYPES)
+        _collect_reserved_names!(reserved, elem, seen)
+    end
     return nothing
 end
 function _collect_reserved_names!(reserved::Set{Symbol}, x::MakeArray, seen::Set{UInt})

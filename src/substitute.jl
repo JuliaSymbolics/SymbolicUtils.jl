@@ -963,7 +963,15 @@ function _getindex_scal(::typeof(getindex), x::BasicSymbolic{T}, ::Val{toplevel}
         nothing
     end
     if idx !== nothing
-        scal = scalarize(args[1])
+        arr = args[1]
+        is_atomic_arr = @match arr begin
+            BSImpl.Sym() => true
+            BSImpl.Term(; f, args = op_args) =>
+                f isa BasicSymbolic{T} || (f isa Operator && length(op_args) != 1)
+            _ => false
+        end
+        is_atomic_arr && return x
+        scal = scalarize(arr)
         sharr = shape(args[1])
         if scal isa AbstractArray && sharr isa ShapeVecT
             # `scal` is one-based even when `args[1]` has offset axes

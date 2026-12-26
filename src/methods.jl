@@ -1536,7 +1536,6 @@ function __safe_ndims(@nospecialize(T::TypeT))
     end
 end
 
-@inline __getfirstparam(T::TypeT) = T.parameters[1]::TypeT
 # TODO: This method doesn't handle the case when all are tuples. Instead of
 # a tuple type, this will return a `Vector{..}`.
 function promote_symtype(f::Mapper, T::TypeT, Ts::TypeT...)

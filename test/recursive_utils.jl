@@ -383,3 +383,19 @@ end
     # it throws ArgumentError instead of building broadcast(substitute, ...).
     @test_throws Union{MethodError, ArgumentError} substitute.(Xarr, w => -w)
 end
+
+@testset "scalarize on scalar element of large atomic array" begin
+    @syms p[1:120, 1:325, 1:325]::Real
+    elem = p[1, 2, 3]
+    scalarize(elem) # warm up
+    res = @timed scalarize(elem)
+    @test res.value === elem
+    @test res.bytes < 10^6
+
+    @syms t::Real q(t)[1:120, 1:325, 1:325]::Real
+    qelem = q[1, 2, 3]
+    scalarize(qelem) # warm up
+    res_q = @timed scalarize(qelem)
+    @test res_q.value === qelem
+    @test res_q.bytes < 10^6
+end

@@ -48,7 +48,7 @@ struct Unknown
 
     function Unknown(x::Int)
         x >= -1 || throw(ArgumentError("Unknown ndims must be -1."))
-        new(x)
+        return new(x)
     end
 end
 
@@ -136,7 +136,7 @@ The `DynamicPolynomials` variable-order type used by `PolyVarT` and `PolynomialT
 Variables are ordered by their creation order.
 """
 const PolyVarOrder = DP.Commutative{DP.CreationOrder}
-const ExamplePolyVar = only(DP.@polyvar __DUMMY__ monomial_order=MonomialOrder)
+const ExamplePolyVar = only(DP.@polyvar __DUMMY__ monomial_order = MonomialOrder)
 """
     PolyVarT
 
@@ -153,7 +153,6 @@ uses `Number` so integer, rational, and floating-point coefficients can share th
 same conversion routines.
 """
 const PolyCoeffT = Number
-const _PolynomialT{T} = DP.Polynomial{PolyVarOrder, MonomialOrder, T}
 # we can't actually print a zero polynomial of this type, since it attempts to call
 # `zero(Any)` but that doesn't matter because we shouldn't ever store a zero polynomial
 """
@@ -163,7 +162,7 @@ The concrete sparse polynomial type returned by [`to_poly!`](@ref). Its variable
 use [`PolyVarOrder`](@ref), its monomials use [`MonomialOrder`](@ref), and its
 coefficients are [`PolyCoeffT`](@ref).
 """
-const PolynomialT = _PolynomialT{PolyCoeffT}
+const PolynomialT = MP.polynomial_type(PolyVarT, PolyCoeffT)
 """
     $TYPEDEF
 
@@ -175,8 +174,8 @@ const TypeT = DataType
 
 The concrete monomial type used inside [`PolynomialT`](@ref) values.
 """
-const MonomialT = DP.Monomial{PolyVarOrder, MonomialOrder}
-const MonomialVecT = DP.MonomialVector{PolyVarOrder, MonomialOrder}
+const MonomialT = MP.monomial_type(PolyVarT)
+const MonomialVecT = typeof(MP.monomials(zero(PolynomialT)))
 
 """
     $TYPEDSIGNATURES
@@ -187,8 +186,7 @@ Create a zero polynomial with empty monomial vector.
 - A `PolynomialT` representing the zero polynomial
 """
 function zeropoly()
-    mv = DP.MonomialVector{PolyVarOrder, MonomialOrder}()
-    PolynomialT(PolyCoeffT[], mv)
+    return zero(PolynomialT)
 end
 
 """
@@ -200,9 +198,7 @@ Create a polynomial representing the constant 1.
 - A `PolynomialT` representing the constant polynomial 1 with an empty monomial vector
 """
 function onepoly()
-    V = DP.Commutative{DP.CreationOrder}
-    mv = DP.MonomialVector{V, MonomialOrder}(DP.Variable{V, MonomialOrder}[], [Int[]])
-    PolynomialT(PolyCoeffT[1], mv)
+    return MP.polynomial(PolyCoeffT[1], [MP.constant_monomial(MonomialT)])
 end
 
 """
@@ -248,7 +244,7 @@ Core ADT for symbolic expressions.
     end
     struct AddMul
         const coeff::Any
-        const dict::Dict{BasicSymbolicImpl.Type{T}, Number}
+        const dict::VecDict{BasicSymbolicImpl.Type{T}, Number}
         const variant::AddMulVariant.T
         const metadata::MetadataT
         const shape::ShapeT
@@ -263,7 +259,7 @@ Core ADT for symbolic expressions.
         const den::BasicSymbolicImpl.Type{T}
         # TODO: Keep or remove?
         # Flag for whether this div is in the most simplified form we can compute.
-        # This being false doesn't mean no elimination is performed. Trivials such as
+        # This being false doesn't mean no elimination is performed. Trivial cases such as
         # constant factors can be eliminated. However, polynomial elimination may not
         # have been performed yet. Typically used as an early-exit for simplification
         # algorithms to not try to eliminate more.
@@ -341,70 +337,12 @@ const ROArgsT{T} = ReadOnlyVector{BasicSymbolic{T}, ArgsT{T}}
 The type of the dictionary stored in [`BSImpl.AddMul`](@ref). Passing this to the
 [`SymbolicUtils.Add`](@ref) or [`SymbolicUtils.Mul`](@ref) constructors will avoid
 allocating a new dictionary.
-"""
-const ACDict{T} = Dict{BasicSymbolic{T}, Number}
 
-# Add `val` to the value stored at `key` in `h`, inserting `val` if `key` is absent.
-function _accumulate!(h::AbstractDict, key, val)
-    h[key] = get(h, key, 0) + val
-    return h
-end
-# Specialized to only do one lookup.
-function _accumulate!(h::OrderedDict{K, V}, key::K, val) where {K, V}
-    index = OrderedCollections.ht_keyindex2(h, key)
-    if index > 0
-        @inbounds h.vals[index] = h.vals[index] + val
-    else
-        v = val isa V ? val : convert(V, val)::V
-        OrderedCollections._setindex!(h, v, key, -index)
-    end
-    return h
-end
-function _accumulate!(h::Dict{K, V}, key::K, val) where {K, V}
-    index, sh = Base.ht_keyindex2_shorthash!(h, key)
-    if index > 0
-        @inbounds h.vals[index] = h.vals[index] + val
-    else
-        v = val isa V ? val : convert(V, val)::V
-        @inbounds Base._setindex!(h, v, key, -index, sh)
-    end
-    return h
-end
-# Copy `src` into `dst` without rehashing: the slot/key/val arrays are memcpy'd
-# and the metadata fields replicated. Reuses `dst`'s arrays when the capacity
-# already matches (the common case for the task-local accumulation buffers).
-function _dict_copy_into!(dst::Dict{K, V}, src::Dict{K, V}) where {K, V}
-    if length(dst.keys) == length(src.keys)
-        copyto!(dst.slots, src.slots)
-        copyto!(dst.keys, src.keys)
-        copyto!(dst.vals, src.vals)
-    else
-        dst.slots = copy(src.slots)
-        dst.keys = copy(src.keys)
-        dst.vals = copy(src.vals)
-    end
-    dst.ndel = src.ndel
-    dst.count = src.count
-    dst.age = src.age
-    dst.idxfloor = src.idxfloor
-    dst.maxprobe = src.maxprobe
-    return dst
-end
-# `zref` counts entries whose value became zero — either produced by a
-# cancelling `+` on a hit, or copied in verbatim from a non-canonical dict.
-function _accumulate!(h::Dict{K, V}, key::K, val, zref::Base.RefValue{Int}) where {K, V}
-    index, sh = Base.ht_keyindex2_shorthash!(h, key)
-    if index > 0
-        v2 = @inbounds h.vals[index] + val
-        @inbounds h.vals[index] = v2
-        iszero(v2) && (zref[] += 1)
-    else
-        v = val isa V ? val : convert(V, val)::V
-        iszero(v) && (zref[] += 1)
-        @inbounds Base._setindex!(h, v, key, -index, sh)
-    end
-    return h
-end
+This is a [`VecDict`](@ref): a flat sorted-vector associative structure with
+binary-search lookup. Per-key mutation is `O(n)` — build instances bulk-sorted
+or via the merge helpers in `src/vecdict.jl` rather than entry-by-entry insertion.
+"""
+const ACDict{T} = VecDict{BasicSymbolic{T}, Number}
 
 
 """
@@ -427,9 +365,9 @@ Return the Julia type that the given symbolic expression `x` represents.
 Can also be called on non-symbolic values, in which case it is equivalent to
 `typeof`.
 """
-function symtype(x::BasicSymbolic)
+@noinline function symtype(x::BasicSymbolic)
     # use `@match` instead of `x.type` since it is faster
-    @match x begin
+    return @match x begin
         BSImpl.Const(; val) => typeof(val)
         BSImpl.Sym(; type) => type
         BSImpl.Term(; type) => type
@@ -501,9 +439,9 @@ Base.@nospecializeinfer function _shape_notsymbolic(@nospecialize(x))
     @__generate_shape_notsymbolic
 end
 
-function shape(x::BasicSymbolic)
+@noinline function shape(x::BasicSymbolic)
     # use `@match` instead of `x.type` since it is faster
-    @match x begin
+    return @match x begin
         BSImpl.Const(; val) => _shape_notsymbolic(val)::ShapeT
         BSImpl.Sym(; shape) => shape
         BSImpl.Term(; shape) => shape
@@ -559,7 +497,7 @@ operation_hasname(@nospecialize(f), args) = false
 operation_hasname(::typeof(getindex), args) = hasname(args[1])
 
 function SymbolicIndexingInterface.getname(x::BasicSymbolic{T}) where {T}
-    @match x begin
+    return @match x begin
         BSImpl.Sym(; name) => name
         BSImpl.Term(; f) && if f isa BasicSymbolic{T} end => getname(f)
         BSImpl.Term(; f, args) => operation_getname(f, args)
@@ -567,8 +505,8 @@ function SymbolicIndexingInterface.getname(x::BasicSymbolic{T}) where {T}
 end
 
 function SymbolicIndexingInterface.hasname(x::BasicSymbolic{T}) where {T}
-    @match x begin
-        BSImpl.Sym(;) => true
+    return @match x begin
+        BSImpl.Sym() => true
         BSImpl.Term(; f, args) => if f isa BasicSymbolic{T}
             hasname(f)
         else
@@ -595,7 +533,7 @@ Properties of `obj` that override any explicitly provided values in
 override_properties(obj::BSImpl.Type) = override_properties(MData.variant_type(obj))
 
 function override_properties(obj::Type{<:BSImpl.Variant})
-    @match obj begin
+    return @match obj begin
         ::Type{<:BSImpl.Const} => (; id = nothing, hash = 0)
         ::Type{<:BSImpl.Sym} => (; id = nothing, hash = 0, hash2 = 0)
         ::Type{<:BSImpl.AddMul} => (; id = nothing, hash = 0, hash2 = 0)
@@ -606,7 +544,7 @@ function override_properties(obj::Type{<:BSImpl.Variant})
     end
 end
 
-ordered_override_properties(::Type{<:BSImpl.Const}) = (0, nothing,)
+ordered_override_properties(::Type{<:BSImpl.Const}) = (0, nothing)
 ordered_override_properties(::Type{<:BSImpl.Sym}) = (0, 0, nothing)
 ordered_override_properties(::Type{<:BSImpl.Term}) = (0, 0, nothing)
 ordered_override_properties(::Type{BSImpl.AddMul{T}}) where {T} = (ArgsCacheT{T}(), 0, 0, nothing)
@@ -615,7 +553,7 @@ ordered_override_properties(::Type{<:BSImpl.ArrayOp{T}}) where {T} = (ArgsCacheT
 ordered_override_properties(::Type{<:BSImpl.ArrayMaker{T}}) where {T} = (ArgsCacheT{T}(), 0, 0, nothing)
 
 function ConstructionBase.getproperties(obj::BSImpl.Type)
-    @match obj begin
+    return @match obj begin
         BSImpl.Const(; val, hash, id) => (; val, hash, id)
         BSImpl.Sym(; name, metadata, hash, hash2, shape, type, id) => (; name, metadata, hash, hash2, shape, type, id)
         BSImpl.Term(; f, args, metadata, hash, hash2, shape, type, id) => (; f, args, metadata, hash, hash2, shape, type, id)
@@ -633,30 +571,42 @@ function ConstructionBase.setproperties(obj::BSImpl.Type{T}, patch::NamedTuple) 
         BSImpl.Const(; val) =>
             BSImpl.Const{T}(get(p, :val, val), Z, nothing)
         BSImpl.Sym(; name, metadata, shape, type) =>
-            BSImpl.Sym{T}(get(p, :name, name), get(p, :metadata, metadata),
-                          get(p, :shape, shape), get(p, :type, type), Z, Z, nothing)
+            BSImpl.Sym{T}(
+            get(p, :name, name), get(p, :metadata, metadata),
+            get(p, :shape, shape), get(p, :type, type), Z, Z, nothing
+        )
         BSImpl.Term(; f, args, metadata, shape, type) =>
-            BSImpl.Term{T}(get(p, :f, f), get(p, :args, args), get(p, :metadata, metadata),
-                           get(p, :shape, shape), get(p, :type, type), Z, Z, nothing)
+            BSImpl.Term{T}(
+            get(p, :f, f), get(p, :args, args), get(p, :metadata, metadata),
+            get(p, :shape, shape), get(p, :type, type), Z, Z, nothing
+        )
         BSImpl.AddMul(; coeff, dict, variant, metadata, shape, type) =>
-            BSImpl.AddMul{T}(get(p, :coeff, coeff), get(p, :dict, dict), get(p, :variant, variant),
-                             get(p, :metadata, metadata), get(p, :shape, shape), get(p, :type, type),
-                             ArgsCacheT{T}(), Z, Z, nothing)
+            BSImpl.AddMul{T}(
+            get(p, :coeff, coeff), get(p, :dict, dict), get(p, :variant, variant),
+            get(p, :metadata, metadata), get(p, :shape, shape), get(p, :type, type),
+            ArgsCacheT{T}(), Z, Z, nothing
+        )
         BSImpl.Div(; num, den, simplified, metadata, shape, type) =>
-            BSImpl.Div{T}(get(p, :num, num), get(p, :den, den), get(p, :simplified, simplified),
-                          get(p, :metadata, metadata), get(p, :shape, shape), get(p, :type, type),
-                          Z, Z, nothing)
+            BSImpl.Div{T}(
+            get(p, :num, num), get(p, :den, den), get(p, :simplified, simplified),
+            get(p, :metadata, metadata), get(p, :shape, shape), get(p, :type, type),
+            Z, Z, nothing
+        )
         BSImpl.ArrayOp(; output_idx, expr, reduce, term, ranges, metadata, shape, type) =>
-            BSImpl.ArrayOp{T}(get(p, :output_idx, output_idx), get(p, :expr, expr),
-                              get(p, :reduce, reduce), get(p, :term, term), get(p, :ranges, ranges),
-                              get(p, :metadata, metadata), get(p, :shape, shape), get(p, :type, type),
-                              ArgsCacheT{T}(), Z, Z, nothing)
+            BSImpl.ArrayOp{T}(
+            get(p, :output_idx, output_idx), get(p, :expr, expr),
+            get(p, :reduce, reduce), get(p, :term, term), get(p, :ranges, ranges),
+            get(p, :metadata, metadata), get(p, :shape, shape), get(p, :type, type),
+            ArgsCacheT{T}(), Z, Z, nothing
+        )
         BSImpl.ArrayMaker(; regions, values, metadata, shape, type) =>
-            BSImpl.ArrayMaker{T}(get(p, :regions, regions), get(p, :values, values),
-                                 get(p, :metadata, metadata), get(p, :shape, shape),
-                                 get(p, :type, type), ArgsCacheT{T}(), Z, Z, nothing)
+            BSImpl.ArrayMaker{T}(
+            get(p, :regions, regions), get(p, :values, values),
+            get(p, :metadata, metadata), get(p, :shape, shape),
+            get(p, :type, type), ArgsCacheT{T}(), Z, Z, nothing
+        )
     end
-    hashcons(newobj::BasicSymbolic{T})
+    return hashcons(newobj::BasicSymbolic{T})
 end
 
 """
@@ -808,7 +758,7 @@ end
 
 Return `one(symtype(s))`
 """
-Base.one( s::BSImpl.Type) = one( symtype(s))
+Base.one(s::BSImpl.Type) = one(symtype(s))
 """
     $TYPEDSIGNATURES
 
@@ -830,7 +780,7 @@ Return a `Const` symbolic wrapping `0`.
 Base.zero(::Type{BSImpl.Type{T}}) where {T} = zero_of_vartype(T)
 
 function _name_as_operator(x::BasicSymbolic)
-    @match x begin
+    return @match x begin
         BSImpl.Sym(; name) => name
         BSImpl.Term(; f) => _name_as_operator(f)
         _ => _name_as_operator(operation(x))
@@ -875,7 +825,7 @@ the input is not a multiplication expression.
 """
 function get_mul_coefficient(x)
     iscall(x) && operation(x) === (*) || throw(ArgumentError(LazyString(x, " is not a multiplication")))
-    @match x begin
+    return @match x begin
         BSImpl.Term(; args) => begin
             if ismul(args[1])
                 return get_mul_coefficient(args[1])
@@ -924,7 +874,7 @@ expressions or non-symbolic values, returns the input unchanged.
 """
 @inline function unwrap_const(x::Any)
     @nospecialize x
-    if x isa BasicSymbolic{SymReal}
+    return if x isa BasicSymbolic{SymReal}
         @match x begin
             BSImpl.Const(; val) => val
             _ => x
@@ -973,7 +923,7 @@ x^2
 """
 function term(f, args...; vartype = SymReal, type = promote_symtype(f, symtype.(args)...), shape = promote_shape(f, SymbolicUtils.shape.(args)...))
     @nospecialize f
-    Term{vartype}(f, args; type, shape)
+    return Term{vartype}(f, args; type, shape)
 end
 
 ###
@@ -1004,7 +954,7 @@ false
 ```
 """
 function hasmetadata(s::BasicSymbolic, ctx)
-    metadata(s) isa AbstractDict && haskey(metadata(s), ctx)
+    return metadata(s) isa AbstractDict && haskey(metadata(s), ctx)
 end
 
 """
@@ -1033,7 +983,7 @@ Float64
 """
 function getmetadata(s::BasicSymbolic, ctx)
     md = metadata(s)
-    if md isa AbstractDict
+    return if md isa AbstractDict
         md[ctx]
     else
         throw(ArgumentError(LazyString(s, " does not have metadata for ", ctx)))
@@ -1071,13 +1021,13 @@ end
 
 using Base: ImmutableDict
 
-@inline _set_immutable_dict_value(d::ImmutableDict{K,V}, value) where {K,V} =
-    ImmutableDict{K,V}(d.parent, d.key, value)
-@inline _set_immutable_dict_parent(d::ImmutableDict{K,V}, parent) where {K,V} =
-    ImmutableDict{K,V}(parent, d.key, d.value)
+@inline _set_immutable_dict_value(d::ImmutableDict{K, V}, value) where {K, V} =
+    ImmutableDict{K, V}(d.parent, d.key, value)
+@inline _set_immutable_dict_parent(d::ImmutableDict{K, V}, parent) where {K, V} =
+    ImmutableDict{K, V}(parent, d.key, d.value)
 
-assocmeta(d::Dict, ctx, val) = (d=copy(d); d[ctx] = val; d)
-function assocmeta(d::Base.ImmutableDict{DataType, Any}, @nospecialize(ctx::DataType), @nospecialize(val))::ImmutableDict{DataType,Any}
+assocmeta(d::Dict, ctx, val) = (d = copy(d); d[ctx] = val; d)
+function assocmeta(d::Base.ImmutableDict{DataType, Any}, @nospecialize(ctx::DataType), @nospecialize(val))::ImmutableDict{DataType, Any}
     val = unwrap(val)
     # optimizations
     # If using upto 3 contexts, things stay compact
@@ -1092,7 +1042,7 @@ function assocmeta(d::Base.ImmutableDict{DataType, Any}, @nospecialize(ctx::Data
             end
         end
     end
-    Base.ImmutableDict{DataType, Any}(d, ctx, val)
+    return Base.ImmutableDict{DataType, Any}(d, ctx, val)
 end
 
 """
@@ -1122,7 +1072,7 @@ julia> getmetadata(x_with_meta, Float64)
 """
 function setmetadata(s::BasicSymbolic, @nospecialize(ctx::DataType), @nospecialize(val))
     meta = metadata(s)
-    if meta isa Base.ImmutableDict{DataType, Any}
+    return if meta isa Base.ImmutableDict{DataType, Any}
         @set s.metadata = assocmeta(meta, ctx, val)
     else
         # fresh Dict
@@ -1238,15 +1188,17 @@ julia> SymbolicUtils.fntype_ret_type(SymbolicUtils.FnType{Tuple{Real}, Float64, 
 Float64
 ```
 """
-struct FnType{X<:Tuple,Y,Z} end
+struct FnType{X <: Tuple, Y, Z} end
 
 function (f::BasicSymbolic{T})(args...) where {T}
-    symtype(f) <: FnType || error("Sym $f is not callable. " *
-          "Use @syms $f(var1, var2,...) to create it as a callable.")
-    Term{T}(f, args; type = promote_symtype(f, symtype.(args)...), shape = f.shape, metadata = f.metadata)
+    symtype(f) <: FnType || error(
+        "Sym $f is not callable. " *
+            "Use @syms $f(var1, var2,...) to create it as a callable."
+    )
+    return Term{T}(f, args; type = promote_symtype(f, symtype.(args)...), shape = f.shape, metadata = f.metadata)
 end
 
-fntype_X_Y(::Type{<: FnType{X, Y}}) where {X, Y} = (X, Y)
+fntype_X_Y(::Type{<:FnType{X, Y}}) where {X, Y} = (X, Y)
 
 """
     $TYPEDSIGNATURES
@@ -1303,7 +1255,7 @@ to a dependent variable).
 See also: [`SymbolicUtils.is_function_symbolic`](@ref).
 """
 function is_called_function_symbolic(x::BasicSymbolic{T}) where {T}
-    @match x begin
+    return @match x begin
         BSImpl.Term(; f) && if f isa BasicSymbolic{T} end => is_function_symbolic(f)
         _ => false
     end
@@ -1335,7 +1287,7 @@ end
 @inline isassociative(op) = op === (+) || op === (*)
 
 function _promote_symtype(@nospecialize(f), @nospecialize(args))
-    if issym(f)
+    return if issym(f)
         promote_symtype(f, map(symtype, args)...)
     else
         if length(args) == 0
@@ -1345,7 +1297,7 @@ function _promote_symtype(@nospecialize(f), @nospecialize(args))
         elseif length(args) == 2
             promote_symtype(f, symtype(args[1]), symtype(args[2]))
         elseif isassociative(f)
-            mapfoldl(symtype, (x,y) -> promote_symtype(f, x, y), args)
+            mapfoldl(symtype, (x, y) -> promote_symtype(f, x, y), args)
         else
             promote_symtype(f, map(symtype, args)...)
         end

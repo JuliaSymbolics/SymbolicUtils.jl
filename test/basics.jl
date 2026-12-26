@@ -40,8 +40,8 @@ include("utils.jl")
         @test symtype(g(b, f)) === Int
 
         # issue #91
-        @syms h(a,b,c)
-        @test isequal(h(1,2,3), h(1,2,3))
+        @syms h(a, b, c)
+        @test isequal(h(1, 2, 3), h(1, 2, 3))
 
         @syms (f::typeof(max))(::Real, ::AbstractFloat)::Number a::Real
         @test issym(f)
@@ -80,22 +80,22 @@ end
     @syms a b f(x, y)
     @test hash(a) == hash(a)
     @test hash(a) != hash(b)
-    @test hash(a+1) == hash(a+1)
-    @test hash(sin(a+1)) == hash(sin(a+1))
-    @test hash(f(1,a)) == hash(f(1, a))
+    @test hash(a + 1) == hash(a + 1)
+    @test hash(sin(a + 1)) == hash(sin(a + 1))
+    @test hash(f(1, a)) == hash(f(1, a))
 
     c = a
     g = f
     @syms a f(x, y)
     @test hash(a) == hash(c)
-    @test hash(g(a, b)) == hash(f(a,b))
-    @test hash(f(a, b)) == hash(f(c,b))
-    @test hash(sin(a+1)) == hash(sin(c+1))
+    @test hash(g(a, b)) == hash(f(a, b))
+    @test hash(f(a, b)) == hash(f(c, b))
+    @test hash(sin(a + 1)) == hash(sin(c + 1))
 
-    ex = sin(a+1)
+    ex = sin(a + 1)
     h = hash(ex, UInt(0))
     @test ex.hash[] == h
-    ex1 = sin(a+1)
+    ex1 = sin(a + 1)
     hash(asin(ex1), UInt(0))
     @test ex1.hash[] == h
 
@@ -115,7 +115,7 @@ struct Ctx4 end
 # needs to be written like this to avoid a segfault on Julia 1.10
 @info "Metadata test"
 @syms a b c
-for a = [a, sin(a), a+b, a*b, a^3]
+for a in [a, sin(a), a + b, a * b, a^3]
 
     a′ = setmetadata(a, Ctx1, "meta_1")
 
@@ -146,14 +146,16 @@ end
 @syms f(t) t
 f = setmetadata(f(t), Ctx1, "yes")
 hasmetadata(f, Ctx1) # true
-newf = substitute(f, Dict(a=>b)) # unrelated substitution
+newf = substitute(f, Dict(a => b)) # unrelated substitution
 @test hasmetadata(newf, Ctx1)
 @test getmetadata(newf, Ctx1) == "yes"
 
 
-@test isequal(substitute(1+sqrt(a), Dict(a => 2), fold=Val(false)),
-              1 + term(sqrt, 2, type=Real))
-@test unwrap_const(substitute(1+sqrt(a), Dict(a => 2), fold=Val(true))) isa Float64
+@test isequal(
+    substitute(1 + sqrt(a), Dict(a => 2), fold = Val(false)),
+    1 + term(sqrt, 2, type = Real)
+)
+@test unwrap_const(substitute(1 + sqrt(a), Dict(a => 2), fold = Val(true))) isa Float64
 @info "Metadata test ends"
 
 @testset "Base methods" begin
@@ -166,7 +168,7 @@ newf = substitute(f, Dict(a=>b)) # unrelated substitution
 
     foo(w, z, a, b) = 1.0
     SymbolicUtils.promote_symtype(::typeof(foo), args...) = Real
-    @test SymbolicUtils._promote_symtype(foo, (w, z, a, b,)) === Real
+    @test SymbolicUtils._promote_symtype(foo, (w, z, a, b)) === Real
 
     # promote_symtype of identity
     @test isequal(Term{SymReal}(identity, [w]), Term{SymReal}(identity, [w]; type = Complex{Real}))
@@ -190,7 +192,7 @@ newf = substitute(f, Dict(a=>b)) # unrelated substitution
 
     @syms x::Integer a::Integer
     @eqtest x // 5 == SymbolicUtils.Div{SymReal}(x, 5, false; type = Real)
-    @eqtest (1//2 * x) / 5 == (1 // 10) * x
+    @eqtest (1 // 2 * x) / 5 == (1 // 10) * x
     @eqtest 5 // x == 5 / x
     @eqtest x // a == x / a
 
@@ -304,7 +306,7 @@ end
 
     var = 2 * c * h * c * im
     @test var.f === *
-    @test isequal(arguments(var), ArgsT{SymReal}((2 * h * im, c ^ 2)))
+    @test isequal(arguments(var), ArgsT{SymReal}((2 * h * im, c^2)))
     @test shape(var) == ShapeVecT([1:2, 1:2])
     @test symtype(var) == Matrix{Number}
     var = var * a
@@ -360,71 +362,71 @@ end
     @test shape(var) == ShapeVecT([1:2, 1:2])
     @test symtype(var) == Matrix{Number}
 
-    @test unwrap_const(1 ^ c) == LinearAlgebra.I(2)
-    @test unwrap_const(1 ^ e) == LinearAlgebra.I
+    @test unwrap_const(1^c) == LinearAlgebra.I(2)
+    @test unwrap_const(1^e) == LinearAlgebra.I
 
-    var = 2 ^ c
+    var = 2^c
     @test var.f === ^
     @test isequal(var.args, ArgsT{SymReal}((Const{SymReal}(2), c)))
     @test shape(var) == ShapeVecT([1:2, 1:2])
     @test symtype(var) == Matrix{Number}
 
     # we can't support this without committing type piracy
-    @test_throws MethodError 2 ^ symmat
+    @test_throws MethodError 2^symmat
 
-    var = 2 ^ e
+    var = 2^e
     @test var.f === ^
     @test isequal(var.args, ArgsT{SymReal}((Const{SymReal}(2), e)))
     @test shape(var) == SymbolicUtils.Unknown(2)
     @test symtype(var) == Matrix{Number}
 
-    var = c ^ 2
+    var = c^2
     @test var.f === ^
     @test isequal(var.args, ArgsT{SymReal}((c, Const{SymReal}(2))))
     @test shape(var) == ShapeVecT([1:2, 1:2])
     @test symtype(var) == Matrix{Number}
 
-    var = symmat ^ 2
+    var = symmat^2
     @test var isa Matrix{BasicSymbolic{SymReal}}
     @test size(var) == size(symmat)
 
-    var = e ^ 2
+    var = e^2
     @test var.f === ^
     @test isequal(var.args, ArgsT{SymReal}((e, Const{SymReal}(2))))
     @test shape(var) == SymbolicUtils.Unknown(2)
     @test symtype(var) == Matrix{Number}
 
-    var = h ^ c
+    var = h^c
     @test var.f === ^
     @test isequal(var.args, ArgsT{SymReal}((h, c)))
     @test shape(var) == ShapeVecT([1:2, 1:2])
     @test symtype(var) == Matrix{Number}
 
-    var = h ^ symmat
+    var = h^symmat
     @test var.f === ^
     @test isequal(var.args, ArgsT{SymReal}((h, csymmat)))
     @test shape(var) == ShapeVecT([1:2, 1:2])
     @test symtype(var) == Matrix{Number}
 
-    var = h ^ e
+    var = h^e
     @test var.f === ^
     @test isequal(var.args, ArgsT{SymReal}((h, e)))
     @test shape(var) == SymbolicUtils.Unknown(2)
     @test symtype(var) == Matrix{Number}
 
-    var = c ^ h
+    var = c^h
     @test var.f === ^
     @test isequal(var.args, ArgsT{SymReal}((c, h)))
     @test shape(var) == ShapeVecT([1:2, 1:2])
     @test symtype(var) == Matrix{Number}
 
-    var = symmat ^ h
+    var = symmat^h
     @test var.f === ^
     @test isequal(var.args, ArgsT{SymReal}((csymmat, h)))
     @test shape(var) == ShapeVecT([1:2, 1:2])
     @test symtype(var) == Matrix{Number}
 
-    var = e ^ h
+    var = e^h
     @test var.f === ^
     @test isequal(var.args, ArgsT{SymReal}((e, h)))
     @test shape(var) == SymbolicUtils.Unknown(2)
@@ -438,46 +440,46 @@ end
     @test_throws ArgumentError f * a
     @test_throws ArgumentError c * a * c
     @test_throws ArgumentError c * a * a
-    @test_throws ArgumentError 2 ^ a
-    @test_throws ArgumentError 2 ^ f
-    @test_throws ArgumentError a ^ 2
-    @test_throws ArgumentError f ^ 2
-    @test_throws ArgumentError 2 ^ d
-    @test_throws ArgumentError d ^ 2
-    @test_throws ArgumentError q ^ 2
-    @test_throws ArgumentError 2 ^ q
+    @test_throws ArgumentError 2^a
+    @test_throws ArgumentError 2^f
+    @test_throws ArgumentError a^2
+    @test_throws ArgumentError f^2
+    @test_throws ArgumentError 2^d
+    @test_throws ArgumentError d^2
+    @test_throws ArgumentError q^2
+    @test_throws ArgumentError 2^q
 
     @syms r[1:2, 1:2]::Real r2::Matrix{Real} i::Int j::Real
 
-    var = r ^ 2
+    var = r^2
     @test shape(var) == ShapeVecT((1:2, 1:2))
     @test symtype(var) == Matrix{Real}
-    var = r ^ i
+    var = r^i
     @test shape(var) == ShapeVecT((1:2, 1:2))
     @test symtype(var) == Matrix{Real}
-    var = r ^ 2.4
+    var = r^2.4
     @test shape(var) == ShapeVecT((1:2, 1:2))
     @test symtype(var) == Matrix{Complex{Real}}
-    var = r ^ h
+    var = r^h
     @test shape(var) == ShapeVecT((1:2, 1:2))
     @test symtype(var) == Matrix{Number}
-    var = r ^ j
+    var = r^j
     @test shape(var) == ShapeVecT((1:2, 1:2))
     @test symtype(var) == Matrix{Complex{Real}}
 
-    var = r2 ^ 2
+    var = r2^2
     @test shape(var) == SymbolicUtils.Unknown(2)
     @test symtype(var) == Matrix{Real}
-    var = r2 ^ i
+    var = r2^i
     @test shape(var) == SymbolicUtils.Unknown(2)
     @test symtype(var) == Matrix{Real}
-    var = r2 ^ 2.4
+    var = r2^2.4
     @test shape(var) == SymbolicUtils.Unknown(2)
     @test symtype(var) == Matrix{Complex{Real}}
-    var = r2 ^ h
+    var = r2^h
     @test shape(var) == SymbolicUtils.Unknown(2)
     @test symtype(var) == Matrix{Number}
-    var = r2 ^ j
+    var = r2^j
     @test shape(var) == SymbolicUtils.Unknown(2)
     @test symtype(var) == Matrix{Complex{Real}}
 
@@ -885,36 +887,73 @@ end
 
 @testset "substitute" begin
     @syms a b
-    @test unwrap_const(substitute(a, Dict(a=>1))) == 1
-    @test isequal(substitute(sin(a+b), Dict(a=>1)), sin(b+1))
-    @test unwrap_const(substitute(a+b, Dict(a=>1, b=>3))) == 4
-    @test unwrap_const(substitute(exp(a), Dict(a=>2); fold = Val(true))) ≈ exp(2)
+    @test unwrap_const(substitute(a, Dict(a => 1))) == 1
+    @test isequal(substitute(sin(a + b), Dict(a => 1)), sin(b + 1))
+    @test unwrap_const(substitute(a + b, Dict(a => 1, b => 3))) == 4
+    @test unwrap_const(substitute(exp(a), Dict(a => 2); fold = Val(true))) ≈ exp(2)
+end
+
+# Count rule lookups without replacing the default substitution filter.
+struct CountingSubstitutionDict{K, V} <: AbstractDict{K, V}
+    dict::Dict{K, V}
+    lookups::Base.RefValue{Int}
+end
+Base.length(d::CountingSubstitutionDict) = length(d.dict)
+Base.iterate(d::CountingSubstitutionDict, state...) = iterate(d.dict, state...)
+function Base.get(d::CountingSubstitutionDict, key, default)
+    d.lookups[] += 1
+    return get(d.dict, key, default)
+end
+
+@testset "`substitute` with untyped rules caches shared subexpressions" begin
+    for T in (SymReal, SafeReal, TreeReal)
+        a, b, c = Sym{T}(:a; type = Number), Sym{T}(:b; type = Number), Sym{T}(:c; type = Number)
+        for fold in (Val(false), Val(true)), filterer in (
+                    SymbolicUtils.default_substitute_filter,
+                    ex -> SymbolicUtils.default_substitute_filter(ex),
+                )
+            counts = Int[]
+            for depth in (4, 8)
+                ex, expected = a, b
+                for _ in 1:depth
+                    ex = Term{T}(sin, [ex]) * Term{T}(cos, [ex]) + c
+                    expected = Term{T}(sin, [expected]) * Term{T}(cos, [expected]) + c
+                end
+                rules = CountingSubstitutionDict(Dict{Any, Any}(a => b), Ref(0))
+                @test isequal(substitute(ex, rules; fold, filterer), expected)
+                @test isequal(substitute(ex, Dict(a => b); fold, filterer), expected)
+                push!(counts, rules.lookups[])
+            end
+            # Doubling the depth must grow with the distinct nodes, not the expanded tree.
+            @test 0 < counts[1] < counts[2] <= 2 * counts[1]
+        end
+    end
 end
 
 @testset "query" begin
     @syms a b c
     @test query(isequal(a), a + b)
     @test !query(isequal(sin(a)), a + b + c)
-    @test query(isequal(sin(a)),  a * b + c + sin(a^2 * sin(a)))
+    @test query(isequal(sin(a)), a * b + c + sin(a^2 * sin(a)))
     @test query(isequal(Const{SymReal}(0.01)), 0.01^a)
     @test !query(isequal(Const{SymReal}(0.01)), a * b * c)
 end
 
 @testset "printing" begin
     @syms a b c
-    @test repr(a+b) == "a + b"
+    @test repr(a + b) == "a + b"
     @test repr(-a) == "-a"
     @test repr(term(-, a; type = Real)) == "-a"
     @test repr(-a + 3) == "3 - a"
     @test repr(-(a + b)) == "-a - b"
     @test repr((2a)^(-2a)) == "(2a)^(-2a)"
-    @test repr(1/2a) == "1 / (2a)"
-    @test repr(2/(2*a)) == "1 / a"
+    @test repr(1 / 2a) == "1 / (2a)"
+    @test repr(2 / (2 * a)) == "1 / a"
     @test repr(Term{SymReal}(*, [1, 1])) == "1"
     @test repr(Term{SymReal}(*, [2, 1])) == "2*1"
     @test repr((a + b) - (b + c)) == "a - c"
-    @test repr(a + -1*(b + c)) == "a - b - c"
-    @test repr(a + -1*b) == "a - b"
+    @test repr(a + -1 * (b + c)) == "a - b - c"
+    @test repr(a + -1 * b) == "a - b"
     @test repr(-1^a) == "-(1^a)"
     @test repr((-1)^a) == "(-1)^a"
 
@@ -930,47 +969,47 @@ end
 
 @testset "polynomial printing" begin
     @syms a b c x[1:3]
-    @test repr(b+a) == "a + b"
-    @test repr(b-a) == "-a + b"
-    @test repr(2a+1+3a^2) == "1 + 2a + 3(a^2)"
-    @test repr(2a+1+3a^2+2b+3b^2+4a*b) == "1 + 2a + 2b + 3(a^2) + 4a*b + 3(b^2)"
+    @test repr(b + a) == "a + b"
+    @test repr(b - a) == "-a + b"
+    @test repr(2a + 1 + 3a^2) == "1 + 2a + 3(a^2)"
+    @test repr(2a + 1 + 3a^2 + 2b + 3b^2 + 4a * b) == "1 + 2a + 2b + 3(a^2) + 4a*b + 3(b^2)"
 
     @syms a b[1:3] c d[1:3]
-    _get(x, i) = term(getindex, x, i, type=Number)
-    b1, b3, d1, d2 = _get(b,1),_get(b,3), _get(d,1), _get(d,2)
+    _get(x, i) = term(getindex, x, i, type = Number)
+    b1, b3, d1, d2 = _get(b, 1), _get(b, 3), _get(d, 1), _get(d, 2)
     @test repr(a + b3 + b1 + d2 + c) == "a + b[1] + b[3] + c + d[2]"
     @test repr(expand((c + b3 - d1)^3)) == "b[3]^3 + 3(b[3]^2)*c - 3(b[3]^2)*d[1] + 3b[3]*(c^2) - 6b[3]*c*d[1] + 3b[3]*(d[1]^2) + c^3 - 3(c^2)*d[1] + 3c*(d[1]^2) - (d[1]^3)"
     # test negative powers sorting
-    @test repr((b3^2)^(-2) + a^(-3) + (c*d1)^(-2)) == "1 / (a^3) + 1 / (b[3]^4) + 1 / ((c^2)*(d[1]^2))"
+    @test repr((b3^2)^(-2) + a^(-3) + (c * d1)^(-2)) == "1 / (a^3) + 1 / (b[3]^4) + 1 / ((c^2)*(d[1]^2))"
 
     # test that the "x^2 + y^-1 + sin(a)^3.5 + 2t + 1//1" expression from Symbolics.jl/build_targets.jl is properly sorted
     @syms x1 y1 a1 t1
-    @test repr(x1^2 + y1^-1 + sin(a1)^3.5 + 2t1 + 1//1) == "(1//1) + 2t1 + 1 / y1 + x1^2 + sin(a1)^3.5"
+    @test repr(x1^2 + y1^-1 + sin(a1)^3.5 + 2t1 + 1 // 1) == "(1//1) + 2t1 + 1 / y1 + x1^2 + sin(a1)^3.5"
 end
 
 @testset "inspect" begin
     @syms x y z
     y = SymbolicUtils.setmetadata(y, Integer, 42) # Set some metadata
-    ex = z*(2x + 3y + 1)^2/(z+2x)
-    @test_reference "inspect_output/ex.txt" sprint(io->SymbolicUtils.inspect(io, ex))
-    @test_reference "inspect_output/ex-md.txt" sprint(io->SymbolicUtils.inspect(io, ex, metadata=true))
-    @test_reference "inspect_output/ex-nohint.txt" sprint(io->SymbolicUtils.inspect(io, ex, hint=false))
+    ex = z * (2x + 3y + 1)^2 / (z + 2x)
+    @test_reference "inspect_output/ex.txt" sprint(io -> SymbolicUtils.inspect(io, ex))
+    @test_reference "inspect_output/ex-md.txt" sprint(io -> SymbolicUtils.inspect(io, ex, metadata = true))
+    @test_reference "inspect_output/ex-nohint.txt" sprint(io -> SymbolicUtils.inspect(io, ex, hint = false))
     @test unwrap_const(SymbolicUtils.pluck(ex, 12)) == 2
-    @test_reference "inspect_output/sub10.txt" sprint(io->SymbolicUtils.inspect(io, SymbolicUtils.pluck(ex, 9)))
-    @test_reference "inspect_output/sub14.txt" sprint(io->SymbolicUtils.inspect(io, SymbolicUtils.pluck(ex, 14)))
+    @test_reference "inspect_output/sub10.txt" sprint(io -> SymbolicUtils.inspect(io, SymbolicUtils.pluck(ex, 9)))
+    @test_reference "inspect_output/sub14.txt" sprint(io -> SymbolicUtils.inspect(io, SymbolicUtils.pluck(ex, 14)))
 end
 
 @testset "maketerm" begin
     @syms a b c
-    t = SymbolicUtils.maketerm(typeof(b + c), +, [a,  (b+c)], nothing)
+    t = SymbolicUtils.maketerm(typeof(b + c), +, [a, (b + c)], nothing)
     @test isequal(t.dict, ACDict{SymReal}(a => 1, b => 1, c => 1))
-    @test isequal(SymbolicUtils.maketerm(typeof(b^2), ^, [b^2,  3],  nothing), b^6)
+    @test isequal(SymbolicUtils.maketerm(typeof(b^2), ^, [b^2, 3], nothing), b^6)
 
     # test that maketerm doesn't hard-code BasicSymbolic subtype
     # and is consistent with BasicSymbolic arithmetic operations
-    @test isequal(SymbolicUtils.maketerm(typeof(a / b), *, [a / b, c],  nothing), (a / b) * c)
-    @test isequal(SymbolicUtils.maketerm(typeof(a * b), *, [0, c],  nothing), Const{SymReal}(0))
-    @test isequal(SymbolicUtils.maketerm(typeof(a^b), ^, [a * b, 3],  nothing), (a * b)^3)
+    @test isequal(SymbolicUtils.maketerm(typeof(a / b), *, [a / b, c], nothing), (a / b) * c)
+    @test isequal(SymbolicUtils.maketerm(typeof(a * b), *, [0, c], nothing), Const{SymReal}(0))
+    @test isequal(SymbolicUtils.maketerm(typeof(a^b), ^, [a * b, 3], nothing), (a * b)^3)
 
     # test that maketerm sets metadata correctly
     metadata = Base.ImmutableDict{DataType, Any}(Ctx1, "meta_1")
@@ -1004,7 +1043,7 @@ end
     @test symtype(new_expr) == Bool
 
     # Doesn't know return type, promoted symtype is Any
-    foo(x,y) = x^2 + x
+    foo(x, y) = x^2 + x
     new_expr = SymbolicUtils.maketerm(typeof(ref_expr), foo, [a, b], nothing)
     @test symtype(new_expr) == Any
     new_expr = SymbolicUtils.maketerm(typeof(ref_expr), foo, [a, b], nothing; type = Number)
@@ -1017,7 +1056,8 @@ end
 
     # Check that the Array type does not get changed to AbstractArray
     new_expr = SymbolicUtils.maketerm(
-        SymbolicUtils.BasicSymbolic{SymReal}, sin, [1.0, 2.0], nothing; type = Vector{Float64})
+        SymbolicUtils.BasicSymbolic{SymReal}, sin, [1.0, 2.0], nothing; type = Vector{Float64}
+    )
     @test symtype(new_expr) == Vector{Float64}
 end
 
@@ -1026,7 +1066,7 @@ toterm(t) = Term{vartype(t)}(operation(t), sorted_arguments(t); type = symtype(t
 @testset "diffs" begin
     @syms a b c
     @test isequal(toterm(-1c), Term{SymReal}(*, [-1, c]; type = Number))
-    @test isequal(toterm(-1(a+b)), Term{SymReal}(+, [-a, -b]; type = Number))
+    @test isequal(toterm(-1(a + b)), Term{SymReal}(+, [-a, -b]; type = Number))
     @test isequal(toterm((a + b) - (b + c)), Term{SymReal}(+, [a, -c]; type = Number))
 end
 
@@ -1048,7 +1088,7 @@ end
 
 @testset "canonical form" begin
     @syms a b c
-    for x in [a, a*b, a^2, sin(a)]
+    for x in [a, a * b, a^2, sin(a)]
         @test isequal(x * 1, x)
         @test x * 0 === Const{SymReal}(0)
         @test isequal(x + 0, x)
@@ -1057,7 +1097,7 @@ end
         @test unwrap_const(x - x) === 0
         @test isequal(-x, -1x)
         @test isequal(x^1, x)
-        @test isequal(unwrap_const((x^-1)*inv(x^-1)), 1)
+        @test isequal(unwrap_const((x^-1) * inv(x^-1)), 1)
     end
 end
 
@@ -1080,7 +1120,7 @@ eval_num(x) = begin
     args = SymbolicUtils.arguments(x)
     op === (+) && return sum(eval_num, args)
     op === (*) && return prod(eval_num, args)
-    op === (^) && return eval_num(args[1]) ^ eval_num(args[2])
+    op === (^) && return eval_num(args[1])^eval_num(args[2])
     op === (sqrt) && return sqrt(eval_num(args[1]))
     return Float64(SymbolicUtils.unwrap_const(x))
 end
@@ -1130,30 +1170,30 @@ end
 end
 
 @testset "subtyping" begin
-    T = FnType{Tuple{T,S,Int} where {T,S}, Real, Nothing}
+    T = FnType{Tuple{T, S, Int} where {T, S}, Real, Nothing}
     s = Sym{SymReal}(:t; type = T)
     @syms a b c::Int
     @test isequal(arguments(s(a, b, c)), [a, b, c])
 end
 
 @testset "div" begin
-    @syms x y::Real vartype=SafeReal
-    @test issym((2x/2y).num)
-    @test get_mul_coefficient((2x/3y).num) == 2
-    @test get_mul_coefficient((2x/3y).den) == 3
-    @test get_mul_coefficient((2x/-3x).num) == -2
-    @test get_mul_coefficient((2x/-3x).den) == 3
-    @test get_mul_coefficient((2.5x/3x).num) == 2.5
-    @test get_mul_coefficient((2.5x/3x).den) == 3
-    @test get_mul_coefficient((x/3x).den) == 3
+    @syms x y::Real vartype = SafeReal
+    @test issym((2x / 2y).num)
+    @test get_mul_coefficient((2x / 3y).num) == 2
+    @test get_mul_coefficient((2x / 3y).den) == 3
+    @test get_mul_coefficient((2x / -3x).num) == -2
+    @test get_mul_coefficient((2x / -3x).den) == 3
+    @test get_mul_coefficient((2.5x / 3x).num) == 2.5
+    @test get_mul_coefficient((2.5x / 3x).den) == 3
+    @test get_mul_coefficient((x / 3x).den) == 3
 
     @syms x y
-    @test issym((2x/2y).num)
-    @test get_mul_coefficient((2x/3y).num) == 2
-    @test get_mul_coefficient((2x/3y).den) == 3
-    @test unwrap_const(2x/-3x) == -2//3
-    @test unwrap_const((2.5x/3x)) == 2.5/3
-    @test unwrap_const(x/3x) == 1//3
+    @test issym((2x / 2y).num)
+    @test get_mul_coefficient((2x / 3y).num) == 2
+    @test get_mul_coefficient((2x / 3y).den) == 3
+    @test unwrap_const(2x / -3x) == -2 // 3
+    @test unwrap_const((2.5x / 3x)) == 2.5 / 3
+    @test unwrap_const(x / 3x) == 1 // 3
     @test isequal(x / 1, x)
     @test isequal(x / -1, -x)
 end
@@ -1199,6 +1239,55 @@ end
     @test typed_coeff(((big(1) // 3) * x * y)^2) == (Rational{BigInt}, 1 // 9)
 end
 
+@testset "Exact rational powers of products" begin
+    @syms x y
+    @test isequal((2x)^(1 // 2), term(^, 2, 1 // 2) * x^(1 // 2))
+    @test isequal((2x * y)^(1 // 2), term(^, 2, 1 // 2) * x^(1 // 2) * y^(1 // 2))
+    @test isequal(((1 // 3) * x)^(1 // 4), term(^, 1 // 3, 1 // 4) * x^(1 // 4))
+    @test get_mul_coefficient((3x)^(2 // 1)) === 9
+    @test get_mul_coefficient((3x)^(40 // 1)) isa BigInt
+    @test get_mul_coefficient((3x)^(40 // 1)) == big(3)^40
+    @test get_mul_coefficient((2x)^0.5) === sqrt(2)
+    @test isequal((x * y)^(1 // 2), x^(1 // 2) * y^(1 // 2))
+    @test isequal((-2x)^(1 // 2), sqrt(2) * (-x)^(1 // 2))
+    @test isequal(((2 + im) * x)^(1 // 2), (2 + im)^(1 // 2) * x^(1 // 2))
+end
+
+@testset "Integral rational powers of constants" begin
+    for power in ((a, b) -> Const{SymReal}(a)^b, (a, b) -> a^Const{SymReal}(b))
+        large = unwrap_const(power(3, 40 // 1))
+        @test large isa BigInt && large == big(3)^40
+        @test unwrap_const(power(2, -1 // 1)) === 1 // 2
+        @test let reciprocal = unwrap_const(power(3 // 2, -40 // 1))
+            reciprocal isa Rational{BigInt} && reciprocal == (big(2) // 3)^40
+        end
+        @test unwrap_const(power(1 + im, -1 // 1)) === (1 // 2) - (1 // 2)im
+        @test unwrap_const(power(typemin(Int) // 3, 2 // 1)) == (big(typemin(Int)) // 3)^2
+        @test unwrap_const(power(2.0, -1 // 1)) === 0.5
+        @test unwrap_const(power(0 // 1, -1 // 1)) === Inf
+        @test unwrap_const(power(true, -1 // 1)) === 1 // 1
+        for (base, exponent) in ((π, -1 // 1), (0, -1 // 1), (0 + 0im, -1 // 1), (complex(-0.0, 0.0), 3 // 1))
+            @test isequal(unwrap_const(power(base, exponent)), base^exponent)
+        end
+    end
+end
+
+@testset "Domain of exact constant radicals" begin
+    @test_throws DomainError (Const{SymReal}(-2)^(1 // 2))^2
+    @test unwrap_const((Const{SymReal}(-2 + 0im)^(1 // 2))^2) === -2 + 0im
+end
+
+@testset "Negative fractional powers of constant zero" begin
+    for exponent in (-1 // 2, -2 // 3)
+        for p in (Const{SymReal}(0)^exponent, 0^Const{SymReal}(exponent))
+            @test isequal(unwrap_const.((p, p - p, p * 0)), (Inf, NaN, NaN))
+        end
+        p = 1 / (Const{SymReal}(0)^(-exponent))
+        @test unwrap_const(p) === 1 // 0
+        @test_throws DivideError unwrap_const(p * 0)
+    end
+end
+
 @testset "mul worker buffer is reentrancy-safe" begin
     @syms x y w
     p = Mul{SymReal}(2, Dict((x / y) => -1); type = Real)
@@ -1210,18 +1299,18 @@ end
 
 @testset "Issue#717: Power with complex exponent" begin
     @syms x
-    t = x ^ im
+    t = x^im
     @test iscall(t)
     @test operation(t) == (^)
     @test isequal(unwrap_const.(arguments(t)), [x, im])
 end
 
 @testset "LiteralReal" begin
-    @syms x y z vartype=TreeReal
-    @test repr(x+x) == "x + x"
-    @test repr(x*x) == "x * x"
-    @test repr(x*x + x*x) == "(x * x) + (x * x)"
-    for ex in [sin(x), x+x, x*x, x\x, x/x]
+    @syms x y z vartype = TreeReal
+    @test repr(x + x) == "x + x"
+    @test repr(x * x) == "x * x"
+    @test repr(x * x + x * x) == "(x * x) + (x * x)"
+    for ex in [sin(x), x + x, x * x, x \ x, x / x]
         @test typeof(sin(x)) === BasicSymbolic{TreeReal}
     end
     @test repr(sin(x) + sin(x)) == "sin(x) + sin(x)"
@@ -1293,9 +1382,9 @@ end
     @syms x
     v1 = 0.5x
     @test isequal(v1.coeff, 0.5)
-    v2 = (1//2)x
+    v2 = (1 // 2)x
     @test v2.coeff !== 0.5
-    @test v2.coeff === 1//2
+    @test v2.coeff === 1 // 2
 end
 
 @testset "`imag(::Real)`" begin
@@ -1376,11 +1465,11 @@ end
     @test isequal(LinearAlgebra.cross(x, xx), Const{SymReal}(LinearAlgebra.cross(collect(x), collect(xx))))
     @test isequal(LinearAlgebra.cross(x, y), Const{SymReal}(LinearAlgebra.cross(collect(x), [y[1], y[2], y[3]])))
     @test isequal(LinearAlgebra.cross(x, collect(xx)), Const{SymReal}(LinearAlgebra.cross(collect(x), collect(xx))))
-    @test isequal(LinearAlgebra.cross(x, [1,2,3]), Const{SymReal}(LinearAlgebra.cross(collect(x), [1,2,3])))
+    @test isequal(LinearAlgebra.cross(x, [1, 2, 3]), Const{SymReal}(LinearAlgebra.cross(collect(x), [1, 2, 3])))
     @test isequal(LinearAlgebra.cross(xx, x), Const{SymReal}(LinearAlgebra.cross(collect(xx), collect(x))))
     @test isequal(LinearAlgebra.cross(y, x), Const{SymReal}(LinearAlgebra.cross([y[1], y[2], y[3]], collect(x))))
     @test isequal(LinearAlgebra.cross(collect(xx), x), Const{SymReal}(LinearAlgebra.cross(collect(xx), collect(x))))
-    @test isequal(LinearAlgebra.cross([1,2,3], x), Const{SymReal}(LinearAlgebra.cross([1,2,3], collect(x))))
+    @test isequal(LinearAlgebra.cross([1, 2, 3], x), Const{SymReal}(LinearAlgebra.cross([1, 2, 3], collect(x))))
     @test_throws "3-vector" LinearAlgebra.cross(x, z)
     @test_throws "3-vector" LinearAlgebra.cross(y, z)
     @test_throws "expects vectors" LinearAlgebra.cross(x, w)
@@ -1422,9 +1511,9 @@ end
 
 @testset "`^` doesn't distribute into `/`" begin
     @syms a b c
-    ex = (a / b) ^ c
+    ex = (a / b)^c
     @test operation(ex) === (^)
-    @test isequal(arguments(ex), [a/b, c])
+    @test isequal(arguments(ex), [a / b, c])
 end
 
 @testset "Vector * transpose(Vector) works" begin

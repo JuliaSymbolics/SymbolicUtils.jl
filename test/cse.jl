@@ -109,8 +109,10 @@ end
 
 @testset "MakeArray, SetArray, MakeSparseArray, AtIndex" begin
     @syms a b c
-    arr = [a^2 + sin(a * b) sin(a * b) + c^2
-           c^2 + sin(b * c) sin(b * c) + a^2]
+    arr = [
+        a^2 + sin(a * b) sin(a * b) + c^2
+        c^2 + sin(b * c) sin(b * c) + a^2
+    ]
     marr = MakeArray(arr, Array)
     sparr = sparse([1, 2, 3, 4], [1, 2, 3, 4], vec(arr))
     msparr = MakeSparseArray(sparr)
@@ -139,8 +141,10 @@ end
     val = eval(expr)
     @test val[1] == [10]
     @test val[2] == "A"
-    result = [1 + sin(2) sin(2) + 9
-              9 + sin(6) sin(6) + 1]
+    result = [
+        1 + sin(2) sin(2) + 9
+        9 + sin(6) sin(6) + 1
+    ]
     @test val[3] == result
     @test val[4] == sparse([1, 2, 3, 4], [1, 2, 3, 4], vec(result))
 end
@@ -162,18 +166,18 @@ end
 
     rgf = @RuntimeGeneratedFunction(toexpr(csex))
     trueval = let a = 1,
-        b = 2,
-        c = 3,
-        tmp1 = b^2,
-        tmp2 = a^2,
-        tmp3 = tmp1 + tmp2,
-        tmp4 = c^2,
-        tmp5 = tmp1 + tmp4,
-        d = [tmp3, tmp5],
-        tmp6 = 2 .* d,
-        e = tmp6[1],
-        f = tmp6[2],
-        tmp7 = f + tmp1 + tmp2 + e
+            b = 2,
+            c = 3,
+            tmp1 = b^2,
+            tmp2 = a^2,
+            tmp3 = tmp1 + tmp2,
+            tmp4 = c^2,
+            tmp5 = tmp1 + tmp4,
+            d = [tmp3, tmp5],
+            tmp6 = 2 .* d,
+            e = tmp6[1],
+            f = tmp6[2],
+            tmp7 = f + tmp1 + tmp2 + e
         tmp7
     end
     @test rgf(1, [2, 3]) == trueval
@@ -279,4 +283,39 @@ end
     for c in (2, 2.5, 1 // 2, 1 + 2im, true)
         @test eval(toexpr(cse(SymbolicUtils.Const{SymReal}(c)))) == c
     end
+end
+
+@testset "CSE bindings do not capture caller names" begin
+    @syms x::Float64 var"##cse_binding#1"::Float64
+    y = var"##cse_binding#1"
+    f = cse(Func([x, y], [], MakeTuple((sin(x), y))))
+    @test Base.invokelatest(eval(toexpr(f)), 0.0, 42.0) === (0.0, 42.0)
+    @test length(f.body.pairs) == 1
+    @test nameof(f.body.pairs[1].lhs) === Symbol("##cse_binding#2")
+
+    @syms var"##cse_binding#2"::Float64
+    y2 = var"##cse_binding#2"
+    body = cse(MakeTuple((sin(x), sin(x), cos(x), y, y2)))
+    @test length(body.pairs) == 2
+    @test nameof.(Code.lhs.(body.pairs)) == [Symbol("##cse_binding#3"), Symbol("##cse_binding#4")]
+    @test isequal(body.body.elems[1], body.body.elems[2])
+    f = Func([x, y, y2], [], body)
+    @test Base.invokelatest(eval(toexpr(f)), 0.5, 7.0, 8.0) === (sin(0.5), sin(0.5), cos(0.5), 7.0, 8.0)
+
+    nodes = topological_sort(sin(x) + y)
+    @test length(nodes) == 2
+    @test nameof.(Code.lhs.(nodes)) == [Symbol("##cse_binding#2"), Symbol("##cse_binding#3")]
+
+    ex = Let([Assignment(y, x)], MakeTuple((sin(x), y)), false)
+    f = cse(Func([x], [], ex))
+    @test Base.invokelatest(eval(toexpr(f)), 0.5) === (sin(0.5), 0.5)
+
+    @syms var"##cse_binding#3"::Float64
+    y3 = var"##cse_binding#3"
+    body = cse(MakeTuple((sin(x), cos(x), tan(x), exp(x), y3)))
+    @test length(body.pairs) == 4
+    @test nameof.(Code.lhs.(body.pairs)) ==
+        [Symbol("##cse_binding#1"), Symbol("##cse_binding#2"), Symbol("##cse_binding#4"), Symbol("##cse_binding#5")]
+    f = Func([x, y3], [], body)
+    @test Base.invokelatest(eval(toexpr(f)), 0.5, 9.0) === (sin(0.5), cos(0.5), tan(0.5), exp(0.5), 9.0)
 end

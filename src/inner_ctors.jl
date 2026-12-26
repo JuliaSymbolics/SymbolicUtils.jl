@@ -74,7 +74,7 @@ and `ROArgsT` types, which are already in normalized form, always returns the in
 Used in constructor functions to ensure arguments are in their simplest form.
 """
 function unwrap_args(args)
-    if any(x -> unwrap(x) !== x, args)
+    return if any(x -> unwrap(x) !== x, args)
         map(unwrap, args)
     else
         args
@@ -98,11 +98,16 @@ Convert a dictionary into standardized `ACDict{T}` format for `AddMul`.
 """
 function parse_dict(::Type{T}, dict::AbstractDict) where {T}
     dict isa ACDict{T} && return dict
-    _dict = ACDict{T}()
+    ks = BasicSymbolic{T}[]
+    vs = Number[]
+    sizehint!(ks, length(dict))
+    sizehint!(vs, length(dict))
     for (k, v) in dict
-        _dict[k] = v
+        push!(ks, k)
+        push!(vs, v)
     end
-    return _dict::ACDict{T}
+    isempty(ks) && return ACDict{T}()
+    return VecDict{BasicSymbolic{T}, Number}(ks, vs)::ACDict{T}
 end
 
 """
@@ -125,7 +130,7 @@ Used to normalize dictionaries used in symbolic expressions where keys might be 
 symbolic values.
 """
 function unwrap_dict(dict)
-    if any(x -> unwrap(x) !== x, keys(dict))
+    return if any(x -> unwrap(x) !== x, keys(dict))
         typeof(dict)(unwrap(k) => v for (k, v) in dict)
     else
         dict
@@ -227,8 +232,10 @@ function _is_array_of_symbolics(O)
     # O is an array, not a symbolic array, and either has a non-symbolic eltype or contains elements that are
     # symbolic or arrays of symbolics
     return O isa AbstractArray && symbolic_type(O) == NotSymbolic() &&
-        (symbolic_type(eltype(O)) != NotSymbolic() && !(eltype(O) <: Union{Symbol, Expr}) ||
-        any(_is_tuple_or_array_of_symbolics, O))
+        (
+        symbolic_type(eltype(O)) != NotSymbolic() && !(eltype(O) <: Union{Symbol, Expr}) ||
+            any(_is_tuple_or_array_of_symbolics, O)
+    )
 end
 
 # workaround for https://github.com/JuliaSparse/SparseArrays.jl/issues/599

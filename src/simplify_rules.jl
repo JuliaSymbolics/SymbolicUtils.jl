@@ -33,32 +33,46 @@ const CANONICALIZE_TIMES = (
     @ordered_acrule(~a::is_literal_number * ~b::is_literal_number => ~a * ~b),
     @rule(*(~~x::hasrepeats) => *(merge_repeats(^, ~~x)...)),
 
-    @acrule((~y)^(~n) * ~y => (~y)^(~n+1)),
+    @acrule((~y)^(~n) * ~y => (~y)^(~n + 1)),
 
-    @ordered_acrule((~z::_isone  * ~x) => ~x),
-    @ordered_acrule((~z::_iszero *  ~x) => ~z),
+    @ordered_acrule((~z::_isone * ~x) => ~x),
+    @ordered_acrule((~z::_iszero * ~x) => ~z),
     @rule(*(~x) => ~x),
 )
 
-const MUL_DISTRIBUTE = Chain((
-    @ordered_acrule((~x)^(~n) * (~x)^(~m) => (~x)^(~n + ~m)),
-    @acrule((~y)^(~n) * ~y => (~y)^(~n + 1)),
-))
+const MUL_DISTRIBUTE = Chain(
+    (
+        @ordered_acrule((~x)^(~n) * (~x)^(~m) => (~x)^(~n + ~m)),
+        @acrule((~y)^(~n) * ~y => (~y)^(~n + 1)),
+    )
+)
 
 const CANONICALIZE_POW = (
-    @rule(^(*(~~x), ~y::_isinteger) => *(map(a->pow(a, ~y), ~~x)...)),
-    @rule((((~x)^(~p::_isinteger))^(~q::_isinteger)) => (~x)^((~p)*(~q))),
+    @rule(^(*(~~x), ~y::_isinteger) => *(map(a -> pow(a, ~y), ~~x)...)),
+    @rule((((~x)^(~p::_isinteger))^(~q::_isinteger)) => (~x)^((~p) * (~q))),
     @rule(^(~x, ~z::_iszero) => 1),
     @rule(^(~x, ~z::_isone) => ~x),
-    @rule(inv(~x) => 1/(~x)),
+    @rule(inv(~x) => 1 / (~x)),
 )
+
+_is_half_power(x) = isequal(unwrap_const(x), 1 // 2)
+_isreal_with_abs(x) = _isreal(x) && !(x isa BasicSymbolic{SafeReal})
+
+function _rewrite_half_power(x, exponent, variant)
+    base = unwrap_const(x)
+    if _keep_exact_power(base, unwrap_const(exponent))
+        return _extract_perfect_square(x, variant)
+    end
+    variant === SafeReal && base isa BasicSymbolic && return nothing
+    return sqrt(x)
+end
 
 const POW_RULES = (
     @rule(^(~x::_isone, ~z) => 1),
     @rule(ℯ^(~x) => exp(~x)),
-    @rule((~x)^(1//2) => sqrt(~x)),
+    @rule((~x)^(~y::_is_half_power) => _rewrite_half_power(~x, ~y, vartype(~MATCH))),
     # sqrt(x^2) = |x| on reals; for complex, sqrt(z^2) = ±z ≠ |z|
-    @rule(sqrt((~x::_isreal)^2) => abs(~x)),
+    @rule(sqrt((~x::_isreal_with_abs)^2) => abs(~x)),
     # |x|^2 = x^2 for reals; for complex, |z|^2 = z*conj(z) ≠ z^2
     @rule((abs(~x::_isreal))^2 => (~x)^2),
 )
@@ -67,9 +81,9 @@ const POW_RULES = (
 _is_neg_literal(x) = _isnegative(unwrap_const(x))
 
 const ASSORTED_RULES = (
-    @rule(sqrt(~x::is_literal_number) => _extract_perfect_square(~x)),
+    @rule(sqrt(~x::is_literal_number) => _extract_perfect_square(~x, vartype(~MATCH))),
     @rule(identity(~x) => ~x),
-    @rule(-(~x) => -1*~x),
+    @rule(-(~x) => -1 * ~x),
     @rule(-(~x, ~y) => ~x + -1(~y)),
     @rule(~x::_isone \ ~y => ~y),
     @rule(~x \ ~y => ~y / (~x)),
@@ -85,7 +99,7 @@ const ASSORTED_RULES = (
     @rule(abs(abs(~x)) => abs(~x)),
     @rule(abs(*(~c::_is_neg_literal, ~~xs)) => abs(*(-unwrap_const(~c), (~~xs)...))),
     # literal sqrt(...) never reaches POW_RULES (gated on ^); Real only
-    @rule(sqrt((~x::_isreal)^2) => abs(~x)),
+    @rule(sqrt((~x::_isreal_with_abs)^2) => abs(~x)),
     @rule(abs(~x::is_literal_number) => abs(~x)),
     @rule(ifelse(~x::is_literal_number, ~y, ~z) => ~x ? ~y : ~z),
     @rule(ifelse(~x, ~y, ~y) => ~y),
@@ -175,42 +189,42 @@ function _factor_common_trig_term(ex::BasicSymbolic{T}) where {T}
 end
 
 const TRIG_EXP_RULES = (
-    @acrule(~r*~x::has_trig_exp + ~r*~y => ~r*(~x + ~y)),
-    @acrule(~r*~x::has_trig_exp + -1*~r*~y => ~r*(~x - ~y)),
+    @acrule(~r * ~x::has_trig_exp + ~r * ~y => ~r * (~x + ~y)),
+    @acrule(~r * ~x::has_trig_exp + -1 * ~r * ~y => ~r * (~x - ~y)),
     @acrule(sin(~x)^2 + cos(~x)^2 => one(~x)),
     # Mul(-1, Add(...)) distributes -1 into the Add, so a direct scaled rule is needed.
-    @acrule(~r*sin(~x)^2 + ~r*cos(~x)^2 => ~r),
+    @acrule(~r * sin(~x)^2 + ~r * cos(~x)^2 => ~r),
     @rule(~x::_has_trig_sum => _factor_common_trig_term(~x)),
-    @acrule(sin(~x)^2 + -1        => -1*cos(~x)^2),
-    @acrule(cos(~x)^2 + -1        => -1*sin(~x)^2),
+    @acrule(sin(~x)^2 + -1 => -1 * cos(~x)^2),
+    @acrule(cos(~x)^2 + -1 => -1 * sin(~x)^2),
     # a - a*trig²(x). Same-slot alone misses flattened 2+(-2)*cos²; unconstrained
     # segment ~~b is too slow on large sums. Literal two-slot + same-slot only.
     # ~a::(!has_trig_exp) cuts AC attempts that bind ~a to a trig term.
-    @acrule(~a::is_literal_number + ~b::is_literal_number*cos(~x)^2 => _literal_negates(~a, ~b) ? ~a*sin(~x)^2 : nothing),
-    @acrule(~a::(!has_trig_exp) + -1*~a*cos(~x)^2 => ~a*sin(~x)^2),
-    @acrule(~a::is_literal_number + ~b::is_literal_number*sin(~x)^2 => _literal_negates(~a, ~b) ? ~a*cos(~x)^2 : nothing),
-    @acrule(~a::(!has_trig_exp) + -1*~a*sin(~x)^2 => ~a*cos(~x)^2),
+    @acrule(~a::is_literal_number + ~b::is_literal_number * cos(~x)^2 => _literal_negates(~a, ~b) ? ~a * sin(~x)^2 : nothing),
+    @acrule(~a::(!has_trig_exp) + -1 * ~a * cos(~x)^2 => ~a * sin(~x)^2),
+    @acrule(~a::is_literal_number + ~b::is_literal_number * sin(~x)^2 => _literal_negates(~a, ~b) ? ~a * cos(~x)^2 : nothing),
+    @acrule(~a::(!has_trig_exp) + -1 * ~a * sin(~x)^2 => ~a * cos(~x)^2),
 
-    @acrule(cos(~x)^2 + -1*sin(~x)^2 => cos(2 * ~x)),
-    @acrule(sin(~x)^2 + -1*cos(~x)^2 => -cos(2 * ~x)),
-    @acrule(cos(~x) * sin(~x) => sin(2 * ~x)/2),
+    @acrule(cos(~x)^2 + -1 * sin(~x)^2 => cos(2 * ~x)),
+    @acrule(sin(~x)^2 + -1 * cos(~x)^2 => -cos(2 * ~x)),
+    @acrule(cos(~x) * sin(~x) => sin(2 * ~x) / 2),
 
-    @acrule(tan(~x)^2 + -1*sec(~x)^2 => -one(~x)),
-    @acrule(-1*tan(~x)^2 + sec(~x)^2 => one(~x)),
-    @acrule(tan(~x)^2 +  1 => sec(~x)^2),
+    @acrule(tan(~x)^2 + -1 * sec(~x)^2 => -one(~x)),
+    @acrule(-1 * tan(~x)^2 + sec(~x)^2 => one(~x)),
+    @acrule(tan(~x)^2 + 1 => sec(~x)^2),
     @acrule(sec(~x)^2 + -1 => tan(~x)^2),
 
-    @acrule(cot(~x)^2 + -1*csc(~x)^2 => -one(~x)),
-    @acrule(-1*cot(~x)^2 + csc(~x)^2 => one(~x)),
-    @acrule(cot(~x)^2 +  1 => csc(~x)^2),
+    @acrule(cot(~x)^2 + -1 * csc(~x)^2 => -one(~x)),
+    @acrule(-1 * cot(~x)^2 + csc(~x)^2 => one(~x)),
+    @acrule(cot(~x)^2 + 1 => csc(~x)^2),
     @acrule(csc(~x)^2 + -1 => cot(~x)^2),
 
-    @acrule(cosh(~x)^2 + -1*sinh(~x)^2 => one(~x)),
-    @acrule(cosh(~x)^2 + -1            => sinh(~x)^2),
-    @acrule(sinh(~x)^2 +  1            => cosh(~x)^2),
+    @acrule(cosh(~x)^2 + -1 * sinh(~x)^2 => one(~x)),
+    @acrule(cosh(~x)^2 + -1 => sinh(~x)^2),
+    @acrule(sinh(~x)^2 + 1 => cosh(~x)^2),
 
     @acrule(cosh(~x)^2 + sinh(~x)^2 => cosh(2 * ~x)),
-    @acrule(cosh(~x) * sinh(~x) => sinh(2 * ~x)/2),
+    @acrule(cosh(~x) * sinh(~x) => sinh(2 * ~x) / 2),
 
     @acrule(exp(~x) * exp(~y) => _iszero(~x + ~y) ? 1 : exp(~x + ~y)),
     @rule(exp(~x)^(~y) => exp(~x * ~y)),
@@ -246,18 +260,26 @@ const BOOLEAN_RULES = (
     @rule((~f)(~x::is_literal_number, ~y::is_literal_number) => (~f)(~x, ~y)),
 )
 
-const NUMBER_SIMPLIFIER = RestartedChain((
-    If(iscall, Chain(ASSORTED_RULES)),
-    If(x -> !isadd(x) && is_operation(+)(x),
-    Chain(CANONICALIZE_PLUS)),
-    If(is_operation(+), Chain(PLUS_DISTRIBUTE)), # This would be useful even if isadd
-    If(x -> !ismul(x) && is_operation(*)(x),
-    Chain(CANONICALIZE_TIMES)),
-    If(is_operation(*), MUL_DISTRIBUTE),
-    If(x -> !ispow(x) && is_operation(^)(x),
-    Chain(CANONICALIZE_POW)),
-    If(is_operation(^), Chain(POW_RULES)),
-))
+const NUMBER_SIMPLIFIER = RestartedChain(
+    (
+        If(iscall, Chain(ASSORTED_RULES)),
+        If(
+            x -> !isadd(x) && is_operation(+)(x),
+            Chain(CANONICALIZE_PLUS)
+        ),
+        If(is_operation(+), Chain(PLUS_DISTRIBUTE)), # This would be useful even if isadd
+        If(
+            x -> !ismul(x) && is_operation(*)(x),
+            Chain(CANONICALIZE_TIMES)
+        ),
+        If(is_operation(*), MUL_DISTRIBUTE),
+        If(
+            x -> !ispow(x) && is_operation(^)(x),
+            Chain(CANONICALIZE_POW)
+        ),
+        If(is_operation(^), Chain(POW_RULES)),
+    )
+)
 
 const TRIG_EXP_SIMPLIFIER = Chain(TRIG_EXP_RULES)
 
@@ -340,7 +362,7 @@ function _is_odd_multiple_of_pi(x)
     v = _to_number(x)
     v === nothing && return false
     n = v / π
-    return (abs(round(n) - n) < 1e-9 && isodd(Int(round(n))))::Bool
+    return (abs(round(n) - n) < 1.0e-9 && isodd(Int(round(n))))::Bool
 end
 
 """
@@ -354,7 +376,7 @@ function _is_nonzero_even_multiple_of_pi(x)
     v === nothing && return false
     n = v / π
     nn = round(n)
-    return (abs(nn - n) < 1e-9 && iseven(Int(nn)) && !iszero(Int(nn)))::Bool
+    return (abs(nn - n) < 1.0e-9 && iseven(Int(nn)) && !iszero(Int(nn)))::Bool
 end
 
 """
@@ -367,8 +389,8 @@ that is NOT an integer multiple of π.  Used by the quarter-period shift rules
 function _is_odd_half_pi(x)
     v = _to_number(x)
     v === nothing && return false
-    n = v / (π/2)
-    return (abs(round(n) - n) < 1e-9 && isodd(Int(round(n))))::Bool
+    n = v / (π / 2)
+    return (abs(round(n) - n) < 1.0e-9 && isodd(Int(round(n))))::Bool
 end
 
 """
@@ -381,7 +403,7 @@ sin(x + y) = ±cos(x), cos(x + y) = ∓sin(x).
 function _half_pi_shift_sign(y)
     v = _to_number(y)
     v === nothing && return 0
-    n = Int(round(v / (π/2)))
+    n = Int(round(v / (π / 2)))
     return mod(n, 4) == 1 ? 1 : -1
 end
 
@@ -412,8 +434,7 @@ Return `true` if `x` "looks negative": a negative number, a Mul with a
 negative numeric coefficient, or an Add with more negative terms than
 positive ones.
 
-For `ADD`, `dict` (an `ACDict`, i.e. a plain `Dict`) has no deterministic
-iteration order, so instead of picking out a single "leading term" we take a
+For `ADD`, instead of picking out a single "leading term" from `dict` we take a
 majority vote over the sign of every term (including the constant `coeff`,
 if nonzero): `x` is treated as negative if strictly more terms are negative
 than positive. Complex terms are handled via `_is_neg_term` (sign of the real
@@ -426,7 +447,7 @@ function _has_neg_leading(x)
     x = unwrap_const(x)
     x isa Real && return (x < 0)::Bool
     x isa BasicSymbolic || return false
-    @match x begin
+    return @match x begin
         BSImpl.Const(; val) => return val isa Real && (val < 0)::Bool
         BSImpl.AddMul(; coeff, dict, variant) => begin
             if variant === AddMulVariant.MUL
@@ -703,7 +724,7 @@ end
 const BOOLEAN_SIMPLIFIER = Chain(BOOLEAN_RULES)
 
 
-function get_default_simplifier(; trig_reduce=false, trig_reduce_vars=nothing, kw...)
+function get_default_simplifier(; trig_reduce = false, trig_reduce_vars = nothing, kw...)
     trig_chain = if trig_reduce && trig_reduce_vars !== nothing
         Chain((NUMBER_SIMPLIFIER, _build_filtered_trig_reduce(trig_reduce_vars)))
     elseif trig_reduce
@@ -711,31 +732,67 @@ function get_default_simplifier(; trig_reduce=false, trig_reduce_vars=nothing, k
     else
         Chain((NUMBER_SIMPLIFIER, TRIG_EXP_SIMPLIFIER))
     end
-    IfElse(has_trig_exp,
-           Postwalk(IfElse(x->symtype(x) <: Number,
-                           trig_chain,
-                           If(x->symtype(x) <: Bool, BOOLEAN_SIMPLIFIER))
-                    ; kw...),
-           Postwalk(Chain((If(x->symtype(x) <: Number,
-                              NUMBER_SIMPLIFIER),
-                           If(x->symtype(x) <: Bool,
-                              BOOLEAN_SIMPLIFIER)))
-                    ; kw...))
+    return IfElse(
+        has_trig_exp,
+        Postwalk(
+            IfElse(
+                x -> symtype(x) <: Number,
+                trig_chain,
+                If(x -> symtype(x) <: Bool, BOOLEAN_SIMPLIFIER)
+            )
+            ; kw...
+        ),
+        Postwalk(
+            Chain(
+                (
+                    If(
+                        x -> symtype(x) <: Number,
+                        NUMBER_SIMPLIFIER
+                    ),
+                    If(
+                        x -> symtype(x) <: Bool,
+                        BOOLEAN_SIMPLIFIER
+                    ),
+                )
+            )
+            ; kw...
+        )
+    )
 end
 
 # reduce overhead of simplify by defining these as constant
 const serial_simplifier = If(iscall, Fixpoint(get_default_simplifier()))
 
-threaded_simplifier(cutoff; trig_reduce=false) =
-    Fixpoint(get_default_simplifier(trig_reduce=trig_reduce,
-                                    threaded=true, thread_cutoff=cutoff))
+threaded_simplifier(cutoff; trig_reduce = false) =
+    Fixpoint(
+    get_default_simplifier(
+        trig_reduce = trig_reduce,
+        threaded = true, thread_cutoff = cutoff
+    )
+)
 
-const serial_expand_simplifier = If(iscall,
-                                  Fixpoint(Chain((expand,
-                                                  Fixpoint(get_default_simplifier())))))
+const serial_expand_simplifier = If(
+    iscall,
+    Fixpoint(
+        Chain(
+            (
+                expand,
+                Fixpoint(get_default_simplifier()),
+            )
+        )
+    )
+)
 
 # Pre-compiled trig_reduce simplifier (opt-in path).
 # Always includes an expand pass since trig reduction needs expanded inputs.
 const serial_trig_reduce_simplifier =
-    If(iscall, Fixpoint(Chain((expand,
-                               Fixpoint(get_default_simplifier(trig_reduce=true))))))
+    If(
+    iscall, Fixpoint(
+        Chain(
+            (
+                expand,
+                Fixpoint(get_default_simplifier(trig_reduce = true)),
+            )
+        )
+    )
+)

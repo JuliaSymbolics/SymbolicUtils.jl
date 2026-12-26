@@ -6,13 +6,19 @@ include("utils.jl")
 
 @testset "div and polyform" begin
     @syms x y z
-    @test repr(x/y*x/z) == "(x^2) / (y*z)"
-    @test repr(simplify_fractions(((x-y+z)*(x+4z+1)) /
-                                  (y*(2x - 3y + 3z) +
-                                   x*(x + z)))) == repr(simplify_fractions((1 + x + 4z) / (x + 3y)))
-    @test unwrap_const(simplify_fractions( (1/x)^2 * x^2)) == 1
-    @test unwrap_const(simplify_fractions(x/(x+3) + 3/(x+3))) == 1
-    @test repr(simplify(simplify_fractions(cos(x)/sin(x) + sin(x)/cos(x)))) == "2 / sin(2x)"
+    @test repr(x / y * x / z) == "(x^2) / (y*z)"
+    @test repr(
+        simplify_fractions(
+            ((x - y + z) * (x + 4z + 1)) /
+                (
+                y * (2x - 3y + 3z) +
+                    x * (x + z)
+            )
+        )
+    ) == repr(simplify_fractions((1 + x + 4z) / (x + 3y)))
+    @test unwrap_const(simplify_fractions((1 / x)^2 * x^2)) == 1
+    @test unwrap_const(simplify_fractions(x / (x + 3) + 3 / (x + 3))) == 1
+    @test repr(simplify(simplify_fractions(cos(x) / sin(x) + sin(x) / cos(x)))) == "2 / sin(2x)"
 end
 
 @testset "expand" begin
@@ -20,8 +26,8 @@ end
 
     @test unwrap_const(expand(term(*, 0, a))) == 0
     @test unwrap_const(expand(a * (b + -1 * c) + -1 * (b * a + -1 * c * a))) == 0
-    @eqtest simplify(expand(sin((a+b)^2)^2)) == simplify(sin(a^2+2*(b*a)+b^2)^2)
-    @test unwrap_const(simplify(expand(sin((a+b)^2)^2 + cos((a+b)^2)^2))) == 1
+    @eqtest simplify(expand(sin((a + b)^2)^2)) == simplify(sin(a^2 + 2 * (b * a) + b^2)^2)
+    @test unwrap_const(simplify(expand(sin((a + b)^2)^2 + cos((a + b)^2)^2))) == 1
     @syms x1::Real f(::Real)::Real
 
     # issue 193
@@ -30,42 +36,54 @@ end
 
     # cleanup rules
     # I don't think we need this anymore?
-   #@test expand(Term{Number}(identity, 0)) == 0
-   #@test expand(Term{Number}(one, 0)) == 1
-   #@test expand(Term{Number}(zero, 0)) == 0
-   #@test expand(identity(a * b) - b * a) == 0
+    #@test expand(Term{Number}(identity, 0)) == 0
+    #@test expand(Term{Number}(one, 0)) == 1
+    #@test expand(Term{Number}(zero, 0)) == 0
+    #@test expand(identity(a * b) - b * a) == 0
     @test unwrap_const(expand(a * b - b * a)) == 0
 
     @syms A::Vector{Real}
     # test that the following works
     expand(Term{SymReal}(getindex, [A, 3]; type = Real) - 3)
+
+    # packed-polynomial backend: distribution over nested products, powers and
+    # cancellation across many variables (term ordering is not canonical).
+    @test isequal(expand((a + b) * (a - b)), a^2 - b^2)
+    @test isequal(expand((a + b) * (a - b) * (a + b)^2), a^4 + 2(a^3) * b - 2a * (b^3) - b^4)
+    @test unwrap_const(expand((a + b - a - b)^5)) == 0
+    @test isequal(expand(2(a + b)^2), 2(a^2) + 4a * b + 2(b^2))
+    @test isequal(
+        expand((a + 1) * (b + 1) * (c + 1) * (d + 1)),
+        1 + a + b + c + d + a * b + a * c + a * d + b * c + b * d + c * d +
+            a * b * c + a * b * d + a * c * d + b * c * d + a * b * c * d
+    )
 end
 
 @testset "simplify_fractions with quick-cancel" begin
     @syms x y
-    @test unwrap_const(simplify_fractions(x/2x)) == 1//2
-    @test unwrap_const(simplify_fractions(2x/x)) == 2
-    @eqtest simplify_fractions((x+y) * (x-y) / (x+y)) == (x-y)
-    @eqtest simplify_fractions(x^3 * y / x) == y*x^2
-    @eqtest simplify_fractions(2x^3 * y / x) == 2y*x^2
-    @eqtest simplify_fractions(x / (3(x^3)*y)) == simplify_fractions(1/(3*(y*x^2)))
-    @eqtest simplify_fractions(2x / (3(x^3)*y)) == simplify_fractions(2/(3*(y*x^2)))
-    @eqtest simplify_fractions(x^2 / (3(x^3)*y)) == simplify_fractions(1/(3*(y*x)))
-    @eqtest simplify_fractions((3(x^3)*y) / x^2) == simplify_fractions(3*(y*x))
-    @eqtest simplify_fractions(x^2/x^4) == (1/x^2)
-    @eqtest simplify_fractions(x^2/x^3) == 1/x
-    @eqtest simplify_fractions(x^3/x^2) == x
-    @eqtest unwrap_const(simplify_fractions(x^2/x^2)) == 1
-    @eqtest simplify_fractions(3x^2/x^3) == 3/x
-    @eqtest simplify_fractions(3*(x^2)*(y^3)/(3*(x^3)*(y^2))) == y/x
-    @eqtest simplify_fractions(3*(x^x)/x*y) == 3*(x^x)/x*y
+    @test unwrap_const(simplify_fractions(x / 2x)) == 1 // 2
+    @test unwrap_const(simplify_fractions(2x / x)) == 2
+    @eqtest simplify_fractions((x + y) * (x - y) / (x + y)) == (x - y)
+    @eqtest simplify_fractions(x^3 * y / x) == y * x^2
+    @eqtest simplify_fractions(2x^3 * y / x) == 2y * x^2
+    @eqtest simplify_fractions(x / (3(x^3) * y)) == simplify_fractions(1 / (3 * (y * x^2)))
+    @eqtest simplify_fractions(2x / (3(x^3) * y)) == simplify_fractions(2 / (3 * (y * x^2)))
+    @eqtest simplify_fractions(x^2 / (3(x^3) * y)) == simplify_fractions(1 / (3 * (y * x)))
+    @eqtest simplify_fractions((3(x^3) * y) / x^2) == simplify_fractions(3 * (y * x))
+    @eqtest simplify_fractions(x^2 / x^4) == (1 / x^2)
+    @eqtest simplify_fractions(x^2 / x^3) == 1 / x
+    @eqtest simplify_fractions(x^3 / x^2) == x
+    @eqtest unwrap_const(simplify_fractions(x^2 / x^2)) == 1
+    @eqtest simplify_fractions(3x^2 / x^3) == 3 / x
+    @eqtest simplify_fractions(3 * (x^2) * (y^3) / (3 * (x^3) * (y^2))) == y / x
+    @eqtest simplify_fractions(3 * (x^x) / x * y) == 3 * (x^x) / x * y
 
     ##404#issuecomment-939404030
-    a = 1 / (x - (2//1)) + ((-5//1) - x) / ((x - (2//1))^2)
-    @test isequal(simplify_fractions(a), 7/expand(-(x-2)^2))
+    a = 1 / (x - (2 // 1)) + ((-5 // 1) - x) / ((x - (2 // 1))^2)
+    @test isequal(simplify_fractions(a), 7 / expand(-(x - 2)^2))
 
     # https://github.com/JuliaSymbolics/Symbolics.jl/issues/968
-    @eqtest simplify_fractions((x * y + (1//2) * x) / (2 * x)) == (1//2 + y) / 2
+    @eqtest simplify_fractions((x * y + (1 // 2) * x) / (2 * x)) == (1 // 2 + y) / 2
 end
 
 import DynamicPolynomials as DP
@@ -95,15 +113,17 @@ let v = only(DP.@polyvar __PolyToGcdFormTest__ monomial_order = MonomialOrder)
     # (collapsing Int8+Int64 down to Int64 before reaching `Vector{Number}`),
     # so the heterogeneity is gone and the bug doesn't reproduce.
     function poly_with_coeffs(coeffs::Vector{Number}, monos_template)
-        DP.Polynomial(coeffs, MP.monomials(monos_template))
+        return MP.polynomial(coeffs, MP.monomials(monos_template))
     end
 
     @testset "poly_to_gcd_form gives concrete coefficient eltype" begin
         @testset "heterogeneous integer kinds (Int8 + Int64)" begin
             # Pre-fix: `Integer.(Number[Int8(1), Int64(-2), Int64(1)])` →
             # `Vector{Signed}` → polynomial type parameter `Signed` (abstract).
-            p = poly_with_coeffs(Number[Int8(1), Int64(-2), Int64(1)],
-                                  (1 - v) * (1 - v))   # 1 - 2v + v^2
+            p = poly_with_coeffs(
+                Number[Int8(1), Int64(-2), Int64(1)],
+                (1 - v) * (1 - v)
+            )   # 1 - 2v + v^2
             @test p isa PolynomialT
             g = poly_to_gcd_form(p)
             T = eltype(MP.coefficients(g))
@@ -113,8 +133,10 @@ let v = only(DP.@polyvar __PolyToGcdFormTest__ monomial_order = MonomialOrder)
         end
 
         @testset "heterogeneous rational kinds (Rational{Int8} + Rational{Int64})" begin
-            p = poly_with_coeffs(Number[Rational{Int8}(1, 2), Rational{Int64}(-1, 3)],
-                                  (1//2 - v))
+            p = poly_with_coeffs(
+                Number[Rational{Int8}(1, 2), Rational{Int64}(-1, 3)],
+                (1 // 2 - v)
+            )
             g = poly_to_gcd_form(p)
             T = eltype(MP.coefficients(g))
             @test isconcretetype(T)
@@ -137,8 +159,10 @@ let v = only(DP.@polyvar __PolyToGcdFormTest__ monomial_order = MonomialOrder)
         end
 
         @testset "heterogeneous complex kinds (ComplexF32 + ComplexF64)" begin
-            p = poly_with_coeffs(Number[ComplexF32(1, 2), ComplexF64(0, 0.5)],
-                                  (1.0 + 2.0im - v))
+            p = poly_with_coeffs(
+                Number[ComplexF32(1, 2), ComplexF64(0, 0.5)],
+                (1.0 + 2.0im - v)
+            )
             g = poly_to_gcd_form(p)
             T = eltype(MP.coefficients(g))
             @test isconcretetype(T)
@@ -149,24 +173,30 @@ let v = only(DP.@polyvar __PolyToGcdFormTest__ monomial_order = MonomialOrder)
             # On the buggy version this used to throw
             # `MethodError(Term{T,M} where T, (::Vector{Term{<:Any, M}},))`
             # via the `isolate_variable` path inside `multivariate_gcd`.
-            p1 = poly_with_coeffs(Number[Int8(1), Int64(-2), Int64(1)],
-                                   (1 - v) * (1 - v))     # 1 - 2v + v^2
-            p2 = poly_with_coeffs(Number[Int8(1), Int64(-1)],
-                                   (1 + v^2))             # 1 + v^2 (template; coeffs replaced)
+            p1 = poly_with_coeffs(
+                Number[Int8(1), Int64(-2), Int64(1)],
+                (1 - v) * (1 - v)
+            )     # 1 - 2v + v^2
+            p2 = poly_with_coeffs(
+                Number[Int8(1), Int64(-1)],
+                (1 + v^2)
+            )             # 1 + v^2 (template; coeffs replaced)
             g1 = poly_to_gcd_form(p1)
             g2 = poly_to_gcd_form(p2)
-            @test gcd(g1, g2) isa DP.Polynomial
+            @test gcd(g1, g2) isa MP.AbstractPolynomial
         end
 
         @testset "homogeneous Int32 widens to Int64 (32-bit gcd safety)" begin
             # On 32-bit Julia, integer literals are Int32; homogeneous
             # `Integer.(::Vector{Int32})` used to keep Int32 and then
             # `MP.gcd`/`div_multiple` could DivideError (MomentClosure).
-            p = poly_with_coeffs(Number[Int32(1), Int32(-2), Int32(1)],
-                                  (1 - v) * (1 - v))
+            p = poly_with_coeffs(
+                Number[Int32(1), Int32(-2), Int32(1)],
+                (1 - v) * (1 - v)
+            )
             g = poly_to_gcd_form(p)
             @test eltype(MP.coefficients(g)) === Int64
-            @test gcd(g, g) isa DP.Polynomial
+            @test gcd(g, g) isa MP.AbstractPolynomial
         end
 
         @testset "BigInt coefficients beyond typemax(Int) stay exact (#1111)" begin
@@ -194,7 +224,7 @@ end
     @test simplify_fractions(num / den) isa Any   # just must not throw
 
     # Float ↔ rational mix.
-    @test simplify_fractions((1.0 + 0.5*x - x^2) / ((1//2)*x^2 - 1)) isa Any
+    @test simplify_fractions((1.0 + 0.5 * x - x^2) / ((1 // 2) * x^2 - 1)) isa Any
 end
 
 @testset "exact gcd cancellation survives Int64 overflow (#1139)" begin
@@ -250,6 +280,16 @@ end
     end
 end
 
+@testset "Tiny nonzero coefficients do not create common factors" begin
+    @syms x y z
+    for p in (1.0e-14 * y, (1.0e-17 + 2.0e-17im) * y, 1.0e-14 * y + 1.0e-14 * z)
+        @test isequal(simplify_fractions(x / p), x / p)
+        @test isequal(simplify_fractions(p / x), p / x)
+    end
+    @test isequal(simplify_fractions((1.0e-14 * y + 1.0e-14 * y * z) / y), 1.0e-14 + 1.0e-14 * z)
+    @test unwrap_const(simplify_fractions((1.0e-14 * y + 1.0e-14 * z) / (y + z))) == 1.0e-14
+end
+
 @testset "simplify_div with Rational{BigInt} coefficients (#1082)" begin
     # `to_poly!` keeps whatever concrete coefficient types the expression
     # carries; `safe_gcd` widens the gcd computation to `Rational{Int64}` via
@@ -263,19 +303,25 @@ end
     den = x + half
     # Must not throw, and must give the same result as the equivalent
     # Rational{Int64} coefficient expression.
-    @test isequal(simplify_fractions(num / den),
-                  simplify_fractions((x^2 + (3 // 2) * x + 1 // 2) / (x + 1 // 2)))
+    @test isequal(
+        simplify_fractions(num / den),
+        simplify_fractions((x^2 + (3 // 2) * x + 1 // 2) / (x + 1 // 2))
+    )
     @test unwrap_const(simplify_fractions(num / num)) == 1
 end
 
 @testset "isone iszero" begin
     @syms a b c d e f g h i
-    x = (f + ((((g*(c^2)*(e^2)) / d - e*h*(c^2)) / b + (-c*e*f*g) / d + c*e*i) /
-              (i + ((c*e*g) / d - c*h) / b + (-f*g) / d) - c*e) / b +
-         ((g*(f^2)) / d + ((-c*e*f*g) / d + c*f*h) / b - f*i) /
-         (i + ((c*e*g) / d - c*h) / b + (-f*g) / d)) / d
+    x = (
+        f + (
+            (((g * (c^2) * (e^2)) / d - e * h * (c^2)) / b + (-c * e * f * g) / d + c * e * i) /
+                (i + ((c * e * g) / d - c * h) / b + (-f * g) / d) - c * e
+        ) / b +
+            ((g * (f^2)) / d + ((-c * e * f * g) / d + c * f * h) / b - f * i) /
+            (i + ((c * e * g) / d - c * h) / b + (-f * g) / d)
+    ) / d
 
-    o = (d + (e*((c*(g + (-d*g) / d)) / (i + (-c*(h + (-e*g) / d)) / b + (-f*g) / d))) / b + (-f*(g + (-d*g) / d)) / (i + (-c*(h + (-e*g) / d)) / b + (-f*g) / d)) / d
+    o = (d + (e * ((c * (g + (-d * g) / d)) / (i + (-c * (h + (-e * g) / d)) / b + (-f * g) / d))) / b + (-f * (g + (-d * g) / d)) / (i + (-c * (h + (-e * g) / d)) / b + (-f * g) / d)) / d
     @test SymbolicUtils.fraction_iszero(x)
     @test !SymbolicUtils.fraction_isone(x)
     @test SymbolicUtils.fraction_isone(o)

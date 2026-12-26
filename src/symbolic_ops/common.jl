@@ -61,11 +61,11 @@ macro __generate_numeric_or_arrrnumeric_type()
 end
 
 function _numeric_or_arrnumeric_type(@nospecialize(S::TypeT))
-    @__generate_numeric_or_arrrnumeric_type
+    return @__generate_numeric_or_arrrnumeric_type
 end
 
 function _numeric_or_arrnumeric_symtype(x)
-    if x isa Array{<:BasicSymbolic}
+    return if x isa Array{<:BasicSymbolic}
         all(_numeric_or_arrnumeric_symtype, x)
     else
         _numeric_or_arrnumeric_type(symtype(x))
@@ -93,11 +93,11 @@ macro __generate_rational_or_arrrational_type()
 end
 
 function _rational_or_arrrational_type(@nospecialize(S::TypeT))
-    @__generate_rational_or_arrrational_type
+    return @__generate_rational_or_arrrational_type
 end
 
 function _rational_or_arrrational_symtype(x)
-    if x isa Array{<:BasicSymbolic}
+    return if x isa Array{<:BasicSymbolic}
         all(_rational_or_arrrational_symtype, x)
     else
         _rational_or_arrrational_type(symtype(x))

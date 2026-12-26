@@ -965,7 +965,7 @@ function _getindex_scal(::typeof(getindex), x::BasicSymbolic{T}, ::Val{toplevel}
     if idx !== nothing
         arr = args[1]
         is_atomic_arr = @match arr begin
-            BSImpl.Sym(;) => true
+            BSImpl.Sym() => true
             BSImpl.Term(; f) => f isa BasicSymbolic{T} || f isa Operator
             _ => false
         end

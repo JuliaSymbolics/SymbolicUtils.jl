@@ -521,3 +521,14 @@ end
     # end to end: simplify must not throw, and the value must be preserved
     @test isequal(expand(simplify(single)), U^2)
 end
+
+@testset "README sinh(im * x) rewrite preserves the value" begin
+    @syms y::Real
+    r = @rule sinh(im * ~x) => im * sin(~x)
+    expr = cos(y)^2 - sinh(im * y)^2
+    rewritten = Rewriters.Postwalk(r)(expr)
+    at_half_pi = Dict(y => pi / 2)
+    @test unwrap_const(substitute(expr, at_half_pi; fold = Val(true))) ≈ 1
+    @test unwrap_const(substitute(rewritten, at_half_pi; fold = Val(true))) ≈ 1
+    @test unwrap_const(simplify(rewritten)) == 1
+end

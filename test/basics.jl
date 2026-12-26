@@ -1617,8 +1617,8 @@ end
 
     # Test type propagation with different input types
     @test SymbolicUtils.promote_symtype(sin ∘ sqrt, Number) == Number
-    @test SymbolicUtils.promote_symtype(sin ∘ abs ∘ sqrt, Number) == Number
-    @test SymbolicUtils.promote_symtype(sin ∘ sqrt, Complex) == Number
+    @test SymbolicUtils.promote_symtype(sin ∘ abs ∘ sqrt, Number) == Real
+    @test SymbolicUtils.promote_symtype(sin ∘ sqrt, Complex) == Complex{Real}
 
     # Test edge cases
     @test SymbolicUtils.promote_symtype(abs ∘ abs, Real) == Real

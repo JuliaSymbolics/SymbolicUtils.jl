@@ -26,6 +26,9 @@ if GROUP == "Core"
             @safetestset "Basics" begin
                 include("basics.jl")
             end
+            @safetestset "Atomic complex domains" begin
+                include("atomic_complex_domains.jl")
+            end
             @safetestset "Thread-safe arguments" begin
                 include("threadsafe_arguments.jl")
             end

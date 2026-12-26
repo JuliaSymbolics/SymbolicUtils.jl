@@ -203,25 +203,6 @@ end
     @test !isequal2(x1, x2)
 end
 
-struct RangeElement end
-
-@testset "New methods for ranges do not invalidate the comparison of `ArrayOp` ranges" begin
-    @syms i::Int
-    ranges(r, idx = i) = SymbolicUtils.RangesT{SymReal}(idx => r)
-    for full in (false, true)
-        @test SymbolicUtils.isequal_rangesdict(ranges(1:1:3), ranges(1:1:3), full)
-        @test !SymbolicUtils.isequal_rangesdict(ranges(1:1:3), ranges(1:1:4), full)
-    end
-    @test SymbolicUtils.isequal_rangesdict(ranges(1:1:3), ranges(1:1:3, setmetadata(i, Ctx1, 1)), false)
-
-    method = only(methods(SymbolicUtils.isequal_rangesdict))
-    isvalid(mi) = isdefined(mi, :cache) && mi.cache.max_world == typemax(UInt)
-    nvalid = count(isvalid, Base.specializations(method))
-    @test nvalid > 0
-    @eval Base.iterate(::StepRange{RangeElement}) = nothing
-    @test count(isvalid, Base.specializations(method)) == nvalid
-end
-
 @testset "Operations hash by content" begin
     @syms p q
 

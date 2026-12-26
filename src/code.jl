@@ -347,10 +347,10 @@ function function_to_expr_no_nanmath(@nospecialize(op), O::BasicSymbolic{T}, st)
     return expr
 end
 
-@inline function _has_complex_symtype(@nospecialize(O))
-    O isa BasicSymbolic || return false
+@inline function _has_complex_symtype(O::BasicSymbolic{T}) where {T}
     SymbolicUtils.safe_eltype(symtype(O)) <: Complex && return true
-    for arg in arguments(O)
+    args = parent(arguments(O))
+    @union_split_smallvec args for arg in args
         SymbolicUtils.safe_eltype(symtype(arg)) <: Complex && return true
     end
     return false
@@ -671,7 +671,7 @@ const USE_LITERAL_POW_KEY = :use_literal_pow
 
 @inline use_literal_pow(rewrites::Dict{Any, Any}) = get(rewrites, USE_LITERAL_POW_KEY, true)::Bool
 
-@inline function __use_nanmath(rewrites::Dict{Any, Any}, @nospecialize(O), @nospecialize(base_arg), @nospecialize(exp))
+@inline function __use_nanmath(rewrites::Dict{Any, Any}, O::BasicSymbolic{T}, base_arg::BasicSymbolic{T}, exp::BasicSymbolic{T}) where {T}
     return get(rewrites, :nanmath, false)::Bool &&
         !(
         SymbolicUtils.safe_eltype(symtype(O)) <: Complex ||

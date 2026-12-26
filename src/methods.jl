@@ -598,6 +598,8 @@ for f in [real, imag]
     @eval function promote_symtype(::$(typeof(f)), T::TypeT)
         if T === Number
             return Real
+        elseif T === Complex{Real}
+            return Real
         elseif T <: Complex
             return T.parameters[1]::TypeT
         elseif T <: AbstractArray

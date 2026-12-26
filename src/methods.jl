@@ -168,6 +168,7 @@ end
 )
 
 for f in vcat(diadic, [+, -, *, ^, Base.add_sum, Base.mul_prod])
+    (f === hankelh1 || f === hankelh2) && continue
     @eval function promote_symtype(::$(typeof(f)), T::TypeT, S::TypeT)
         if T === S
             return T
@@ -249,6 +250,22 @@ for f in vcat(diadic, [+, -, *, ^, Base.add_sum, Base.mul_prod])
             return Complex{Real}
         else
             return promote_type(T, S)::TypeT
+        end
+    end
+end
+
+for f in (hankelh1, hankelh2)
+    @eval function promote_symtype(::$(typeof(f)), T::TypeT, S::TypeT)
+        P = promote_type_fast_path(T, S)
+        if P === Complex{Real}
+            return Complex{Real}
+        elseif P <: Complex
+            rT = P.parameters[1]::TypeT
+            return Complex{rT <: AbstractFloat ? rT : Real}::TypeT
+        elseif P <: AbstractFloat
+            return Complex{P}::TypeT
+        else
+            return Complex{Real}
         end
     end
 end

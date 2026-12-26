@@ -1,29 +1,31 @@
 import AbstractTrees
 
 const inspect_metadata = Ref{Bool}(false)
-function AbstractTrees.nodevalue(x::Symbolic)
-    iscall(x) ? operation(x) : isexpr(x) ? head(x) : x
-end
 
-function AbstractTrees.nodevalue(x::BasicSymbolic)
+function AbstractTrees.nodevalue(x::BSImpl.Type)
+    T = nameof(MData.variant_type(x))
     str = if !iscall(x)
-        string(exprtype(x), "(", x, ")")
+        string(T, "(", x, ")")
     elseif isadd(x)
-        string(exprtype(x), 
-            (scalar=x.coeff, coeffs=Tuple(k=>v for (k,v) in x.dict)))
+        string(
+            T,
+            (variant = string(x.variant),)
+        )
     elseif ismul(x)
-        string(exprtype(x),
-            (scalar=x.coeff, powers=Tuple(k=>v for (k,v) in x.dict)))
+        string(
+            T,
+            (variant = string(x.variant),)
+        )
     elseif isdiv(x) || ispow(x)
-        string(exprtype(x))
+        string(T)
     else
-        string(exprtype(x),"{", operation(x), "}")
+        string(T, "{", operation(x), "}")
     end
 
     if inspect_metadata[] && !isnothing(metadata(x))
-        str *= string(" metadata=", Tuple(k=>v for (k, v) in metadata(x)))
+        str *= string(" metadata=", Tuple(k => v for (k, v) in metadata(x)))
     end
-    Text(str)
+    return Text(str)
 end
 
 """
@@ -34,8 +36,8 @@ the expression.
 
 This function is used internally for printing via AbstractTrees.
 """
-function AbstractTrees.children(x::Symbolic)
-    iscall(x) ? sorted_arguments(x) : isexpr(x) ? sorted_children(x) : ()
+function AbstractTrees.children(x::BasicSymbolic)
+    return iscall(x) ? sorted_arguments(x) : ()
 end
 
 """
@@ -49,22 +51,24 @@ Line numbers will be shown, use `pluck(expr, line_number)` to get the sub expres
 """
 function inspect end
 
-function inspect(io::IO, x::Symbolic;
-        hint=true,
-        metadata=inspect_metadata[])
+function inspect(
+        io::IO, x::BasicSymbolic;
+        hint = true,
+        metadata = inspect_metadata[]
+    )
 
     prev_state = inspect_metadata[]
     inspect_metadata[] = metadata
-    lines = readlines(IOBuffer(sprint(io->AbstractTrees.print_tree(io, x))))
+    lines = readlines(IOBuffer(sprint(io -> AbstractTrees.print_tree(io, x))))
     inspect_metadata[] = prev_state
     digits = ceil(Int, log10(length(lines)))
     line_numbers = lpad.(string.(1:length(lines)), digits)
     print(io, join(string.(line_numbers, " ", lines), "\n"))
-    hint && print(io, "\n\nHint: call SymbolicUtils.pluck(expr, line_number) to get the subexpression starting at line_number")
+    return hint && print(io, "\n\nHint: call SymbolicUtils.pluck(expr, line_number) to get the subexpression starting at line_number")
 end
 
-function inspect(x; hint=true, metadata=inspect_metadata[])
-    inspect(stdout, x; hint=hint, metadata=metadata)
+function inspect(x; hint = true, metadata = inspect_metadata[])
+    return inspect(stdout, x; hint = hint, metadata = metadata)
 end
 
 inspect(io::IO, x; kw...) = println(io, "Not Symbolic: $x")
@@ -76,5 +80,5 @@ Pluck the `n`th subexpression from `expr` as given by pre-order DFS.
 This is the same as the node numbering in `inspect`.
 """
 function pluck(x, item)
-    collect(Iterators.take(AbstractTrees.PreOrderDFS(x), item))[end]
+    return collect(Iterators.take(AbstractTrees.PreOrderDFS(x), item))[end]
 end

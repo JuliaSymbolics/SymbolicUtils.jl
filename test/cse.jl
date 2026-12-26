@@ -10,8 +10,8 @@ RuntimeGeneratedFunctions.init(@__MODULE__)
 
     @test t isa Let
     @test length(t.pairs) == 5
-    @test occursin(t.pairs[3].lhs, t.pairs[5].rhs)
-    @test occursin(t.pairs[4].lhs, t.pairs[5].rhs)
+    @test SymbolicUtils.query(isequal(t.pairs[3].lhs), t.pairs[5].rhs)
+    @test SymbolicUtils.query(isequal(t.pairs[4].lhs), t.pairs[5].rhs)
 end
 
 @testset "DAG CSE" begin
@@ -19,29 +19,34 @@ end
     expr = sin(a + b) * (a + b)
     sorted_nodes = topological_sort(expr)
     @test length(sorted_nodes) == 3
-    @test isequal(sorted_nodes[1].rhs, term(+, a, b))
+    node = sorted_nodes[1].rhs
+    @test operation(node) === (+) && issetequal(arguments(node), [a, b])
     @test isequal(sin(sorted_nodes[1].lhs), sorted_nodes[2].rhs)
 
     expr = (a + b)^(a + b)
     sorted_nodes = topological_sort(expr)
     @test length(sorted_nodes) == 2
-    @test isequal(sorted_nodes[1].rhs, term(+, a, b))
+    node = sorted_nodes[1].rhs
+    @test operation(node) === (+) && issetequal(arguments(node), [a, b])
     ab_node = sorted_nodes[1].lhs
     @test isequal(term(^, ab_node, ab_node), sorted_nodes[2].rhs)
     let_expr = cse(expr)
     @test length(let_expr.pairs) == 2
-    @test isequal(let_expr.pairs[1].rhs, term(+, a, b))
+    node = let_expr.pairs[1].rhs
+    @test operation(node) === (+) && issetequal(arguments(node), [a, b])
     corresponding_sym = let_expr.pairs[1].lhs
     @test isequal(let_expr.pairs[end].rhs, term(^, corresponding_sym, corresponding_sym))
 
     expr = a + b
     sorted_nodes = topological_sort(expr)
     @test length(sorted_nodes) == 1
-    @test isequal(sorted_nodes[1].rhs, term(+, a, b))
+    node = sorted_nodes[1].rhs
+    @test operation(node) === (+) && issetequal(arguments(node), [a, b])
     let_expr = cse(expr)
     @test length(let_expr.pairs) == 1
-    @test isequal(let_expr.pairs[end].rhs, term(+, a, b))
-    
+    node = let_expr.pairs[end].rhs
+    @test operation(node) === (+) && issetequal(arguments(node), [a, b])
+
     expr = a
     sorted_nodes = topological_sort(expr)
     @test isempty(sorted_nodes)
@@ -57,6 +62,8 @@ end
     ex = term(foo, [a^2 + b^2, b^2 + c], (a^2 + b^2, b^2 + c), c; type = Real)
     sorted_nodes = topological_sort(ex)
     @test length(sorted_nodes) == 7
+    @test operation(sorted_nodes[5].rhs) === SymbolicUtils.array_literal
+    @test operation(sorted_nodes[6].rhs) === tuple
     expr = quote
         a = 1
         b = 2
@@ -102,8 +109,10 @@ end
 
 @testset "MakeArray, SetArray, MakeSparseArray, AtIndex" begin
     @syms a b c
-    arr = [a^2 + sin(a * b) sin(a * b) + c^2
-           c^2 + sin(b * c) sin(b * c) + a^2]
+    arr = [
+        a^2 + sin(a * b) sin(a * b) + c^2
+        c^2 + sin(b * c) sin(b * c) + a^2
+    ]
     marr = MakeArray(arr, Array)
     sparr = sparse([1, 2, 3, 4], [1, 2, 3, 4], vec(arr))
     msparr = MakeSparseArray(sparr)
@@ -132,14 +141,16 @@ end
     val = eval(expr)
     @test val[1] == [10]
     @test val[2] == "A"
-    result = [1 + sin(2) sin(2) + 9
-              9 + sin(6) sin(6) + 1]
+    result = [
+        1 + sin(2) sin(2) + 9
+        9 + sin(6) sin(6) + 1
+    ]
     @test val[3] == result
     @test val[4] == sparse([1, 2, 3, 4], [1, 2, 3, 4], vec(result))
 end
 
 @testset "Let, Func, Assignment, DestructuredArgs" begin
-    @syms a b c d::Array e f
+    @syms a b c d::Vector{Real} e f
     fn = Func([a, DestructuredArgs([b, c])], [], Let([Assignment(d, [a^2 + b^2, b^2 + c^2]), DestructuredArgs([e, f], term(broadcast, *, 2, d))], a^2 + b^2 + e + f))
     csex = cse(fn)
     sexprs = csex.body.pairs
@@ -155,18 +166,18 @@ end
 
     rgf = @RuntimeGeneratedFunction(toexpr(csex))
     trueval = let a = 1,
-        b = 2,
-        c = 3,
-        tmp1 = b^2,
-        tmp2 = a^2,
-        tmp3 = tmp1 + tmp2,
-        tmp4 = c^2,
-        tmp5 = tmp1 + tmp4,
-        d = [tmp3, tmp5],
-        tmp6 = 2 .* d,
-        e = tmp6[1],
-        f = tmp6[2],
-        tmp7 = f + tmp1 + tmp2 + e
+            b = 2,
+            c = 3,
+            tmp1 = b^2,
+            tmp2 = a^2,
+            tmp3 = tmp1 + tmp2,
+            tmp4 = c^2,
+            tmp5 = tmp1 + tmp4,
+            d = [tmp3, tmp5],
+            tmp6 = 2 .* d,
+            e = tmp6[1],
+            f = tmp6[2],
+            tmp7 = f + tmp1 + tmp2 + e
         tmp7
     end
     @test rgf(1, [2, 3]) == trueval
@@ -201,7 +212,7 @@ end
 end
 
 @testset "ForLoop" begin
-    @syms a b c::Array
+    @syms a b c::Vector{Real}
     ex = ForLoop(a, term(range, b^2, b^2 + 3), SetArray(false, c, [AtIndex(a, a^2 + sin(a^2))]))
     csex = cse(ex)
     @test findfirst(isequal(csex.body.range), Code.lhs.(csex.pairs)) !== nothing
@@ -222,7 +233,7 @@ end
 end
 
 @testset "CSE doesn't affect ranges" begin
-    @syms x::Array
+    @syms x::Vector{Real}
     t = term(view, x, 1:3)
     fnexpr = Func([x], [], t)
     fn1 = @RuntimeGeneratedFunction(toexpr(fnexpr))
@@ -247,4 +258,64 @@ end
         end
     end
     @test eval(expr) == 6
+end
+
+@testset "CSE does not hoist scalar numeric constants" begin
+    @syms a g1 g2 v1 v2
+    ex = 2 * a * g1 * v1 + 2 * a * g2 * v2 + a^2 * v1 + a^2 * v2
+    let_expr = cse(ex)
+    # hoisting the exponent into a temporary hides it from `^` lowering,
+    # which then cannot emit `Base.literal_pow`
+    @test !any(p -> SymbolicUtils.isconst(p.rhs) && SymbolicUtils.unwrap_const(p.rhs) isa Number, let_expr.pairs)
+    code = toexpr(let_expr)
+    has_literal_pow = Ref(false)
+    walk(x) = x isa Expr ? foreach(walk, x.args) : (has_literal_pow[] |= x === Base.literal_pow)
+    walk(code)
+    @test has_literal_pow[]
+    @test !occursin("NaNMath.pow", string(code))
+
+    f = eval(:((a, g1, g2, v1, v2) -> $code))
+    vals = (1.3, 0.4, -0.7, 2.1, 0.9)
+    @test Base.invokelatest(f, vals...) ≈ 2 * vals[1] * vals[2] * vals[4] + 2 * vals[1] * vals[3] * vals[5] +
+        vals[1]^2 * vals[4] + vals[1]^2 * vals[5]
+
+    # a lone constant and non-real scalar constants still work
+    for c in (2, 2.5, 1 // 2, 1 + 2im, true)
+        @test eval(toexpr(cse(SymbolicUtils.Const{SymReal}(c)))) == c
+    end
+end
+
+@testset "CSE bindings do not capture caller names" begin
+    @syms x::Float64 var"##cse_binding#1"::Float64
+    y = var"##cse_binding#1"
+    f = cse(Func([x, y], [], MakeTuple((sin(x), y))))
+    @test Base.invokelatest(eval(toexpr(f)), 0.0, 42.0) === (0.0, 42.0)
+    @test length(f.body.pairs) == 1
+    @test nameof(f.body.pairs[1].lhs) === Symbol("##cse_binding#2")
+
+    @syms var"##cse_binding#2"::Float64
+    y2 = var"##cse_binding#2"
+    body = cse(MakeTuple((sin(x), sin(x), cos(x), y, y2)))
+    @test length(body.pairs) == 2
+    @test nameof.(Code.lhs.(body.pairs)) == [Symbol("##cse_binding#3"), Symbol("##cse_binding#4")]
+    @test isequal(body.body.elems[1], body.body.elems[2])
+    f = Func([x, y, y2], [], body)
+    @test Base.invokelatest(eval(toexpr(f)), 0.5, 7.0, 8.0) === (sin(0.5), sin(0.5), cos(0.5), 7.0, 8.0)
+
+    nodes = topological_sort(sin(x) + y)
+    @test length(nodes) == 2
+    @test nameof.(Code.lhs.(nodes)) == [Symbol("##cse_binding#2"), Symbol("##cse_binding#3")]
+
+    ex = Let([Assignment(y, x)], MakeTuple((sin(x), y)), false)
+    f = cse(Func([x], [], ex))
+    @test Base.invokelatest(eval(toexpr(f)), 0.5) === (sin(0.5), 0.5)
+
+    @syms var"##cse_binding#3"::Float64
+    y3 = var"##cse_binding#3"
+    body = cse(MakeTuple((sin(x), cos(x), tan(x), exp(x), y3)))
+    @test length(body.pairs) == 4
+    @test nameof.(Code.lhs.(body.pairs)) ==
+        [Symbol("##cse_binding#1"), Symbol("##cse_binding#2"), Symbol("##cse_binding#4"), Symbol("##cse_binding#5")]
+    f = Func([x, y3], [], body)
+    @test Base.invokelatest(eval(toexpr(f)), 0.5, 9.0) === (sin(0.5), cos(0.5), tan(0.5), exp(0.5), 9.0)
 end

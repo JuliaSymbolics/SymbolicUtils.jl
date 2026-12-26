@@ -30,15 +30,13 @@ rewriters.
 
 """
 module Rewriters
-using SymbolicUtils: @timer
-using TermInterface
+import TermInterface
+import TermInterface: maketerm
 
-import SymbolicUtils: iscall, operation, arguments, sorted_arguments, metadata, node_count, _promote_symtype
+import SymbolicUtils: iscall, operation, arguments, metadata, node_count,
+    @manually_scope, COMPARE_FULL, ROArgsT, ArgsT,
+    Const, unwrap_const, BasicSymbolic
 export Empty, IfElse, If, Chain, RestartedChain, Fixpoint, Postwalk, Prewalk, PassThrough
-
-# Cache of printed rules to speed up @timer
-const repr_cache = IdDict()
-cached_repr(x) = Base.get!(()->repr(x), repr_cache, x)
 
 """
     Empty()
@@ -48,7 +46,7 @@ A rewriter that always returns `nothing`, indicating no rewrite occurred.
 This is useful as a placeholder or for conditional rewriting patterns.
 
 # Examples
-```julia
+```julia-repl
 julia> Empty()(x)
 nothing
 ```
@@ -71,7 +69,7 @@ A conditional rewriter that applies `yes` if `cond(x)` is true, otherwise applie
 - `no`: The rewriter to apply if the condition is false
 
 # Examples
-```julia
+```julia-repl
 julia> r = IfElse(x -> x > 0, x -> -x, x -> x)
 julia> r(5)  # Returns -5
 julia> r(-3) # Returns -3
@@ -88,7 +86,7 @@ end
 instrument(x::IfElse, f) = IfElse(x.cond, instrument(x.yes, f), instrument(x.no, f))
 
 function (rw::IfElse)(x)
-    rw.cond(x) ?  rw.yes(x) : rw.no(x)
+    return rw.cond(x)::Bool ? rw.yes(x) : rw.no(x)
 end
 
 """
@@ -103,7 +101,7 @@ This is equivalent to `IfElse(cond, yes, Empty())`.
 - `yes`: The rewriter to apply if the condition is true
 
 # Examples
-```julia
+```julia-repl
 julia> r = If(x -> x > 0, x -> -x)
 julia> r(5)  # Returns -5
 julia> r(-3) # Returns -3 (unchanged)
@@ -124,22 +122,22 @@ If a rewriter returns `nothing`, the input is passed unchanged to the next rewri
 - `stop_on_match`: If true, stop at the first rewriter that produces a change
 
 # Examples
-```julia
+```julia-repl
 julia> r1 = @rule sin(~x)^2 + cos(~x)^2 => 1
 julia> r2 = @rule sin(2*(~x)) => 2*sin(~x)*cos(~x)
 julia> chain = Chain([r1, r2])
 julia> chain(sin(x)^2 + cos(x)^2)  # Returns 1
 ```
 """
-struct Chain
-    rws
-    stop_on_match::Bool
+mutable struct Chain{Cs}
+    const rws::Cs
+    const stop_on_match::Bool
 end
 Chain(rws) = Chain(rws, false)
 
 function (rw::Chain)(x)
     for f in rw.rws
-        y = @timer cached_repr(f) f(x)
+        y = f(x)
         if rw.stop_on_match && !isnothing(y) && !isequal(y, x)
             return y
         end
@@ -149,9 +147,25 @@ function (rw::Chain)(x)
         end
     end
     return x
-
 end
-instrument(c::Chain, f) = Chain(map(x->instrument(x,f), c.rws))
+
+@generated function (rw::Chain{<:NTuple{N, Any}})(x) where {N}
+    return quote
+        Base.@nexprs $N i -> begin
+            f = rw.rws[i]
+            y = f(x)
+            if rw.stop_on_match && y !== nothing && !isequal(x, y)
+                return y
+            end
+            if y !== nothing
+                x = y
+            end
+        end
+        return x
+    end
+end
+
+instrument(c::Chain, f) = Chain(map(x -> instrument(x, f), c.rws))
 
 """
     RestartedChain(rws)
@@ -165,22 +179,22 @@ is restarted with that result as the new input.
 - `rws`: A collection of rewriters to apply
 
 # Examples
-```julia
+```julia-repl
 julia> r1 = @rule ~x + ~x => 2 * ~x
 julia> r2 = @rule 2 * ~x => ~x * 2
 julia> chain = RestartedChain([r1, r2])
 julia> chain(x + x)  # Applies r1, then restarts and applies r2
 ```
 """
-struct RestartedChain{Cs}
-    rws::Cs
+mutable struct RestartedChain{Cs}
+    const rws::Cs
 end
 
-instrument(c::RestartedChain, f) = RestartedChain(map(x->instrument(x,f), c.rws))
+instrument(c::RestartedChain, f) = RestartedChain(map(x -> instrument(x, f), c.rws))
 
 function (rw::RestartedChain)(x)
     for f in rw.rws
-        y = @timer cached_repr(f) f(x)
+        y = f(x)
         if y !== nothing
             return Chain(rw.rws)(y)
         end
@@ -188,11 +202,11 @@ function (rw::RestartedChain)(x)
     return x
 end
 
-@generated function (rw::RestartedChain{<:NTuple{N,Any}})(x) where N
-    quote
-        Base.@nexprs $N i->begin
+@generated function (rw::RestartedChain{<:NTuple{N, Any}})(x) where {N}
+    return quote
+        Base.@nexprs $N i -> begin
             let f = rw.rws[i]
-                y = @timer cached_repr(repr(f)) f(x)
+                y = f(x)
                 if y !== nothing
                     return Chain(rw.rws)(y)
                 end
@@ -215,7 +229,7 @@ The rewriter is applied repeatedly until the output equals the input
 - `rw`: The rewriter to apply repeatedly
 
 # Examples
-```julia
+```julia-repl
 julia> r = @rule ~x + ~x => 2 * ~x
 julia> fp = Fixpoint(r)
 julia> fp(x + x + x + x)  # Keeps applying until no more changes
@@ -231,11 +245,11 @@ instrument(x::Fixpoint, f) = Fixpoint(instrument(x.rw, f))
 
 function (rw::Fixpoint)(x)
     f = rw.rw
-    y = @timer cached_repr(f) f(x)
-    while x !== y && !isequal(x, y)
+    y = f(x)
+    while (x !== y) && !isequal(x, y)
         y === nothing && return x
         x = y
-        y = @timer cached_repr(f) f(x)
+        y = f(x)
     end
     return x
 end
@@ -244,14 +258,14 @@ end
     FixpointNoCycle(rw)
 
 `FixpointNoCycle` behaves like [`Fixpoint`](@ref),
-but returns a rewriter which applies `rw` repeatedly until 
-it produces a result that was already produced before, for example, 
-if the repeated application of `rw` produces results `a, b, c, d, b` in order, 
-`FixpointNoCycle` stops because `b` has been already produced. 
+but returns a rewriter which applies `rw` repeatedly until
+it produces a result that was already produced before, for example,
+if the repeated application of `rw` produces results `a, b, c, d, b` in order,
+`FixpointNoCycle` stops because `b` has been already produced.
 """
 struct FixpointNoCycle{C}
     rw::C
-    hist::Vector{UInt64} # vector of hashes for history
+    hist::Vector{UInt} # vector of hashes for history
 end
 
 instrument(x::FixpointNoCycle, f) = Fixpoint(instrument(x.rw, f))
@@ -259,7 +273,7 @@ instrument(x::FixpointNoCycle, f) = Fixpoint(instrument(x.rw, f))
 function (rw::FixpointNoCycle)(x)
     f = rw.rw
     push!(rw.hist, hash(x))
-    y = @timer cached_repr(f) f(x)
+    y = f(x)
     while x !== y && hash(x) ∉ rw.hist
         if y === nothing
             empty!(rw.hist)
@@ -267,26 +281,30 @@ function (rw::FixpointNoCycle)(x)
         end
         push!(rw.hist, y)
         x = y
-        y = @timer cached_repr(f) f(x)
+        y = f(x)
     end
     empty!(rw.hist)
     return x
 end
 
-struct Walk{ord, C, F, threaded}
+struct Walk{ord, C, F, M, threaded}
     rw::C
+    filter::F
     thread_cutoff::Int
-    maketerm::F
+    maketerm::M
 end
 
-function instrument(x::Walk{ord, C,F,threaded}, f) where {ord,C,F,threaded}
+function instrument(x::Walk{ord, C, F, M, threaded}, f) where {ord, C, F, M, threaded}
     irw = instrument(x.rw, f)
-    Walk{ord, typeof(irw), typeof(x.maketerm), threaded}(irw,
-                                                            x.thread_cutoff,
-                                                            x.maketerm)
+    return Walk{ord, typeof(irw), typeof(x.filter), typeof(x.maketerm), threaded}(
+        irw,
+        x.filter,
+        x.thread_cutoff,
+        x.maketerm
+    )
 end
 
-using .Threads
+import .Threads
 
 
 """
@@ -302,9 +320,10 @@ simplification of subexpressions before the containing expression.
 - `threaded`: If true, use multi-threading for large expressions
 - `thread_cutoff`: Minimum node count to trigger threading
 - `maketerm`: Function to construct terms (defaults to `maketerm`)
+- `filter`: Function which returns whether to search into a subtree
 
 # Examples
-```julia
+```julia-repl
 julia> r = @rule ~x + ~x => 2 * ~x
 julia> pw = Postwalk(r)
 julia> pw((x + x) * (y + y))  # Simplifies both additions
@@ -313,8 +332,8 @@ julia> pw((x + x) * (y + y))  # Simplifies both additions
 
 See also: [`Prewalk`](@ref)
 """
-function Postwalk(rw; threaded::Bool=false, thread_cutoff=100, maketerm=maketerm)
-    Walk{:post, typeof(rw), typeof(maketerm), threaded}(rw, thread_cutoff, maketerm)
+function Postwalk(rw; threaded::Bool = false, thread_cutoff = 100, maketerm = maketerm, filter = Returns(true))
+    return Walk{:post, typeof(rw), typeof(filter), typeof(maketerm), threaded}(rw, filter, thread_cutoff, maketerm)
 end
 
 """
@@ -330,9 +349,10 @@ transformation of the overall structure before processing subexpressions.
 - `threaded`: If true, use multi-threading for large expressions
 - `thread_cutoff`: Minimum node count to trigger threading
 - `maketerm`: Function to construct terms (defaults to `maketerm`)
+- `filter`: Function which returns whether to search into a subtree
 
 # Examples
-```julia
+```julia-repl
 julia> r = @rule sin(~x) => cos(~x)
 julia> pw = Prewalk(r)
 julia> pw(sin(sin(x)))  # Transforms outer sin first
@@ -341,8 +361,8 @@ cos(cos(x))
 
 See also: [`Postwalk`](@ref)
 """
-function Prewalk(rw; threaded::Bool=false, thread_cutoff=100, maketerm=maketerm)
-    Walk{:pre, typeof(rw), typeof(maketerm), threaded}(rw, thread_cutoff, maketerm)
+function Prewalk(rw; threaded::Bool = false, thread_cutoff = 100, maketerm = maketerm, filter = Returns(true))
+    return Walk{:pre, typeof(rw), typeof(filter), typeof(maketerm), threaded}(rw, filter, thread_cutoff, maketerm)
 end
 
 """
@@ -356,7 +376,7 @@ This is useful for making rewriters that preserve the input when no rule applies
 - `rw`: The rewriter to wrap
 
 # Examples
-```julia
+```julia-repl
 julia> r = @rule sin(~x) => cos(~x)
 julia> pt = PassThrough(r)
 julia> pt(sin(x))  # Returns cos(x)
@@ -368,64 +388,78 @@ struct PassThrough{C}
 end
 instrument(x::PassThrough, f) = PassThrough(instrument(x.rw, f))
 
-(p::PassThrough)(x) = (y=p.rw(x); y === nothing ? x : y)
+(p::PassThrough)(x) = (y = p.rw(x); y === nothing ? x : y)
 
-passthrough(x, default) = x === nothing ? default : x
-function (p::Walk{ord, C, F, false})(x) where {ord, C, F}
+function (p::Walk{ord, C, F, M, false})(x::BasicSymbolic{T}) where {ord, C, F, M, T}
     @assert ord === :pre || ord === :post
     if iscall(x)
         if ord === :pre
-            x = p.rw(x)
+            x = Const{T}(@something(p.rw(x), x))
         end
 
-        if iscall(x)
-            x = p.maketerm(typeof(x), operation(x), map(PassThrough(p),
-                            arguments(x)), metadata(x))
-        end
-
-        return ord === :post ? p.rw(x) : x
-    else
-        return p.rw(x)
-    end
-end
-
-function (p::Walk{ord, C, F, true})(x) where {ord, C, F}
-    @assert ord === :pre || ord === :post
-    if iscall(x)
-        if ord === :pre
-            x = p.rw(x)
-        end
-        if iscall(x)
-            _args = map(arguments(x)) do arg
-                if node_count(arg) > p.thread_cutoff
-                    Threads.@spawn p(arg)
-                else
-                    p(arg)
+        if iscall(x) && p.filter(x)
+            args = arguments(x)::ROArgsT{T}
+            op = PassThrough(p)
+            for i in eachindex(args)
+                arg = args[i]
+                newarg = op(arg)
+                if args isa ROArgsT{T}
+                    if arg === newarg || @manually_scope COMPARE_FULL => true isequal(arg, newarg)::Bool
+                        continue
+                    end
+                    args = copy(parent(args))::ArgsT{T}
                 end
+                args[i] = Const{T}(newarg)
             end
-            args = map((t,a) -> passthrough(t isa Task ? fetch(t) : t, a), _args, arguments(x))
-            t = p.maketerm(typeof(x), operation(x), args, metadata(x))
+            if args isa ArgsT{T}
+                x = p.maketerm(typeof(x), operation(x), args, metadata(x))
+            end
         end
-        return ord === :post ? p.rw(t) : t
+
+        return ord === :post ? Const{T}(@something(p.rw(x), x)) : x
     else
-        return p.rw(x)
+        return Const{T}(@something(p.rw(x), x))
     end
 end
+(p::Walk)(x) = x
 
-function instrument_io(x)
-    function io_instrumenter(r)
-        function (args...)
-            println("Rule: ", r)
-            println("Input: ", args)
-            res = r(args...)
-            println("Output: ", res)
-            res
+function (p::Walk{ord, C, F, M, true})(x::BasicSymbolic{T}) where {ord, C, F, M, T}
+    @assert ord === :pre || ord === :post
+    if iscall(x)
+        if ord === :pre
+            x = Const{T}(@something(p.rw(x), x))
         end
+        if iscall(x) && p.filter(x)
+            args = arguments(x)::ROArgsT{T}
+            op = PassThrough(p)
+            for i in eachindex(args)
+                arg = args[i]
+                newarg = if node_count(arg) > p.thread_cutoff
+                    Const{T}(Threads.@spawn op(arg); unsafe = true)
+                else
+                    Const{T}(op(arg))
+                end
+                if args isa ROArgsT{T}
+                    if arg === newarg || @manually_scope COMPARE_FULL => true isequal(arg, newarg)::Bool
+                        continue
+                    end
+                    args = copy(parent(args))::ArgsT{T}
+                end
+                args[i] = newarg
+            end
+            if args isa ArgsT{T}
+                for i in eachindex(args)
+                    if unwrap_const(args[i]) isa Task
+                        args[i] = Const{T}(fetch(unwrap_const(args[i])))
+                    end
+                end
+                x = p.maketerm(typeof(x), operation(x), args, metadata(x))
+            end
+        end
+        return ord === :post ? Const{T}(@something(p.rw(x), x)) : x
+    else
+        return Const{T}(@something(p.rw(x), x))
     end
-
-    instrument(x, io_instrumenter)
 end
 
 end # end module
-
-

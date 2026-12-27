@@ -138,6 +138,9 @@ if GROUP == "QA"
     @safetestset "AdjView JET" begin
         include("qa/adjview_jet.jl")
     end
+    @safetestset "Position permutations JET" begin
+        include("qa/position_permutations_jet.jl")
+    end
     @safetestset "Substitute broadcast JET" begin
         include("qa/substitute_broadcast_jet.jl")
     end

@@ -359,6 +359,24 @@ end
     end
 end
 
+@testset "Packed expansion of multi-addend sums" begin
+    @syms a b
+    rawsum(args...) = Term{SymReal}(+, collect(args); type = Real)
+
+    @test isequal(expand(rawsum(2a, 0.5a, b)), 2.5a + b)
+    @test isequal(expand(rawsum(2a, (1 // 3) * a, b)), (7 // 3) * a + b)
+
+    large = Int64(2)^53 + 1
+    @test isequal(expand(rawsum(b, 0.5a, -0.5a, large * a)), b + large * a)
+    @test isequal(expand(rawsum(0.5a, -0.5a, 0.5b, -0.5b)), SymbolicUtils.Const{SymReal}(0))
+
+    den = typemax(Int)
+    @test isequal(
+        expand(rawsum(a / den, a / 2, b)),
+        (1 // big(den) + 1 // 2) * a + b,
+    )
+end
+
 @testset "Rational{Int64} coefficient products that overflow Int64" begin
     @syms a b
     big_den = 1_000_000_000_000

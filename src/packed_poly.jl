@@ -50,9 +50,9 @@ exponents stored — `coeffs[i]` its coefficient, `keys[i]` the `hash` of its
 monomial. Invariant: every term has a distinct monomial, maintained by the
 hash index in `pmul`/`_padd_into!`.
 
-`padd`/`pmul`/`ppow`/`pscale` may return an input unchanged (`p^1`, `p*1`), so
-returned values alias their operands. Only `_pdrop_zeros!`/`_narrow_ppoly!`
-mutate a `PackedPoly`, and only before `_from_ppoly` reads it.
+`pmul`/`ppow`/`pscale` may return an input unchanged (`p^1`, `p*1`).
+`_padd_into!` requires an owned accumulator, but can share monomials with
+the addend because monomials are not mutated.
 
 A `keys` collision between two different monomials can leave duplicate terms;
 `add_worker` merges them when `_from_ppoly` converts back, so collisions cost
@@ -83,37 +83,34 @@ function pvar(::Type{T}, vid::Integer, e::Integer = 1) where {T}
     return PackedPoly{T}([mono], Number[1], UInt64[hash(mono)])
 end
 
-# out-of-place add: r = a + b.
-function padd(::Type{T}, a::PackedPoly, b::PackedPoly) where {T}
-    r = PackedPoly{T}()
-    sizehint!(r.monos, nterms(a) + nterms(b))
-    sizehint!(r.coeffs, nterms(a) + nterms(b))
-    sizehint!(r.keys, nterms(a) + nterms(b))
-    index = Dict{UInt64, Int}()
-    sizehint!(index, nterms(a) + nterms(b))
-    for i in 1:nterms(a)
-        push!(r.monos, a.monos[i])
-        push!(r.coeffs, a.coeffs[i])
-        push!(r.keys, a.keys[i])
-        index[a.keys[i]] = i
+function _padd_index!(index::Dict{UInt64, Int}, p::PackedPoly)
+    empty!(index)
+    for (i, key) in enumerate(p.keys)
+        index[key] = i
     end
-    _padd_into!(r, index, b)
-    _pdrop_zeros!(r)
-    return r
+    return index
 end
 
 # In-place add: r += b. `index` maps r's monomial hash -> term index.
 function _padd_into!(r::PackedPoly, index::Dict{UInt64, Int}, b::PackedPoly)
+    canceled = false
     for j in 1:nterms(b)
         idx = get(index, b.keys[j], 0)
         if idx != 0 && r.monos[idx] == b.monos[j]
-            r.coeffs[idx] = _coeff_add(r.coeffs[idx], b.coeffs[j])
+            c = _coeff_add(r.coeffs[idx], b.coeffs[j])
+            r.coeffs[idx] = c
+            canceled |= _iszero(c)
         else
             push!(r.monos, b.monos[j])
             push!(r.coeffs, b.coeffs[j])
             push!(r.keys, b.keys[j])
             index[b.keys[j]] = length(r.coeffs)
         end
+    end
+    # Drop zeros before the next addend so canceled coefficients do not affect its type.
+    if canceled
+        _pdrop_zeros!(r)
+        _padd_index!(index, r)
     end
     return r
 end
@@ -295,11 +292,12 @@ function _to_ppoly!(tab::PackedPolyTable{T}, expr::BasicSymbolic{T}, recurse::Bo
             @match variant begin
                 AddMulVariant.ADD => begin
                     poly = pconst(T, _maybe_widen(coeff, widen))
+                    index = _padd_index!(Dict{UInt64, Int}(), poly)
                     for (k, v) in dict
                         tpoly = _to_ppoly!(tab, k, recurse, widen)
                         cv = _maybe_widen(v, widen)
                         _isone(cv) || (tpoly = pscale(T, tpoly, cv))
-                        poly = padd(T, poly, tpoly)
+                        _padd_into!(poly, index, tpoly)
                     end
                     return poly
                 end
@@ -326,9 +324,16 @@ function _to_ppoly!(tab::PackedPolyTable{T}, expr::BasicSymbolic{T}, recurse::Bo
             elseif f === (*) || f === (+)
                 arg1, restargs = Iterators.peel(args)
                 poly = _to_ppoly!(tab, arg1, true, widen)
+                if f === (+)
+                    index = _padd_index!(Dict{UInt64, Int}(), poly)
+                    for arg in restargs
+                        _padd_into!(poly, index, _to_ppoly!(tab, arg, true, widen))
+                    end
+                    return poly
+                end
                 for arg in restargs
                     argpoly = _to_ppoly!(tab, arg, true, widen)
-                    poly = f === (*) ? pmul(T, poly, argpoly) : padd(T, poly, argpoly)
+                    poly = pmul(T, poly, argpoly)
                 end
                 return poly
             else

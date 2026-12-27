@@ -404,14 +404,14 @@ end
 
 @testset "Packed polynomial accumulator cancellation" begin
     r = SymbolicUtils.pzero(SymReal)
-    index = SymbolicUtils._poly_add_index(r)
+    index = @inferred SymbolicUtils._poly_add_index(r)
     term = SymbolicUtils.pvar(SymReal, 1)
     negterm = SymbolicUtils.pscale(SymReal, term, -1)
 
     compactions = 0
     for _ in 1:130
-        SymbolicUtils._poly_add_into!(r, index, term)
-        next_index = SymbolicUtils._compact_poly_add!(r, index)
+        @inferred SymbolicUtils._poly_add_into!(r, index, term)
+        next_index = @inferred SymbolicUtils._compact_poly_add!(r, index)
         if next_index !== index
             compactions += 1
             @test SymbolicUtils.nterms(r) == 1
@@ -420,10 +420,38 @@ end
         @test SymbolicUtils.nterms(r) <= 64
         SymbolicUtils._poly_add_into!(r, index, negterm)
         index = SymbolicUtils._compact_poly_add!(r, index)
-        @test isempty(index)
+        @test isempty(index.slots)
+        @test index.live == 0
         @test SymbolicUtils.nterms(r) <= 64
     end
     @test compactions >= 2
+end
+
+@testset "Packed polynomial accumulator hash collision" begin
+    a = SymbolicUtils.pvar(SymReal, 1)
+    b = SymbolicUtils.pvar(SymReal, 2)
+    key = UInt64(1)
+    a.keys[1] = b.keys[1] = key
+    h = 2.0^-54
+    r = SymbolicUtils.pzero(SymReal)
+    index = SymbolicUtils._poly_add_index(r)
+
+    SymbolicUtils._poly_add_into!(r, index, a)
+    SymbolicUtils._poly_add_into!(r, index, b)
+    @test index.collisions[key] == [1, 2]
+    rebuilt = SymbolicUtils._poly_add_index(r)
+    @test rebuilt.collisions[key] == [1, 2]
+    @test rebuilt.live == 2
+
+    for term in (SymbolicUtils.pscale(SymReal, b, -1), SymbolicUtils.pscale(SymReal, a, -1), SymbolicUtils.pscale(SymReal, a, h))
+        SymbolicUtils._poly_add_into!(r, index, term)
+    end
+    SymbolicUtils._pdrop_zeros!(r)
+    @test index.live == 1
+    @test isempty(index.collisions)
+    @test SymbolicUtils.nterms(r) == 1
+    @test only(r.monos) == only(a.monos)
+    @test only(r.coeffs) === h
 end
 
 @testset "Rational{Int64} coefficient products that overflow Int64" begin

@@ -47,16 +47,14 @@ end
 Sparse polynomial over the atoms of one `expand` call. `monos[i]` is term `i`'s
 monomial — a sorted `Vector{UInt64}` of packed (varid, exp) pairs, only nonzero
 exponents stored — `coeffs[i]` its coefficient, `keys[i]` the `hash` of its
-monomial. The hash index in `pmul`/`_poly_add_into!` keeps live monomials
-distinct except for hash collisions.
+monomial. `_poly_add_into!` tracks colliding hashes in auxiliary buckets.
 
 `pmul`/`ppow`/`pscale` may return an input unchanged (`p^1`, `p*1`).
 `_poly_add_into!` requires an owned accumulator, but can share monomials with
 the addend because monomials are not mutated.
 
-A `keys` collision between two different monomials can leave duplicate terms;
-`add_worker` merges them when `_from_ppoly` converts back, so collisions cost
-work but not correctness.
+A `keys` collision in `pmul` can leave duplicate terms, which `add_worker`
+merges when `_from_ppoly` converts back.
 """
 mutable struct PackedPoly{T}
     monos::Vector{Vector{UInt64}}
@@ -83,36 +81,85 @@ function pvar(::Type{T}, vid::Integer, e::Integer = 1) where {T}
     return PackedPoly{T}([mono], Number[1], UInt64[hash(mono)])
 end
 
+mutable struct _PolyAddIndex
+    slots::Dict{UInt64, Int}
+    collisions::Dict{UInt64, Vector{Int}}
+    live::Int
+end
+
+function _insert_poly_add_slot!(index::_PolyAddIndex, key::UInt64, slot::Int, idx::Int)
+    if slot == 0
+        index.slots[key] = idx
+    elseif slot > 0
+        index.slots[key] = -1
+        index.collisions[key] = Int[slot, idx]
+    else
+        push!(index.collisions[key], idx)
+    end
+    index.live += 1
+    return nothing
+end
+
 function _poly_add_index(p::PackedPoly)
-    index = Dict{UInt64, Int}()
-    sizehint!(index, nterms(p))
-    for (i, key) in enumerate(p.keys)
-        index[key] = i
+    slots = Dict{UInt64, Int}()
+    sizehint!(slots, nterms(p))
+    index = _PolyAddIndex(slots, Dict{UInt64, Vector{Int}}(), 0)
+    for (idx, key) in enumerate(p.keys)
+        _insert_poly_add_slot!(index, key, get(slots, key, 0), idx)
     end
     return index
 end
 
-# In-place add: r += b. `index` maps r's monomial hash -> term index.
-function _poly_add_into!(r::PackedPoly, index::Dict{UInt64, Int}, b::PackedPoly)
+# In-place add: r += b. Slot -1 denotes a collision bucket.
+function _poly_add_into!(r::PackedPoly, index::_PolyAddIndex, b::PackedPoly)
     for j in 1:nterms(b)
-        idx = get(index, b.keys[j], 0)
-        if idx != 0 && r.monos[idx] == b.monos[j]
+        key = b.keys[j]
+        mono = b.monos[j]
+        slot = get(index.slots, key, 0)
+        idx = 0
+        bucket_pos = 0
+        if slot > 0
+            r.monos[slot] == mono && (idx = slot)
+        elseif slot < 0
+            bucket = index.collisions[key]
+            for (pos, i) in enumerate(bucket)
+                if r.monos[i] == mono
+                    idx = i
+                    bucket_pos = pos
+                    break
+                end
+            end
+        end
+        if idx != 0
             r.coeffs[idx] = _coeff_add(r.coeffs[idx], b.coeffs[j])
             if _iszero(r.coeffs[idx])
-                delete!(index, b.keys[j])
+                index.live -= 1
+                if slot > 0
+                    delete!(index.slots, key)
+                else
+                    bucket = index.collisions[key]
+                    deleteat!(bucket, bucket_pos)
+                    if length(bucket) == 1
+                        index.slots[key] = only(bucket)
+                        delete!(index.collisions, key)
+                    elseif isempty(bucket)
+                        delete!(index.collisions, key)
+                        delete!(index.slots, key)
+                    end
+                end
             end
         else
-            push!(r.monos, b.monos[j])
+            push!(r.monos, mono)
             push!(r.coeffs, b.coeffs[j])
-            push!(r.keys, b.keys[j])
-            index[b.keys[j]] = length(r.coeffs)
+            push!(r.keys, key)
+            _insert_poly_add_slot!(index, key, slot, nterms(r))
         end
     end
     return r
 end
 
-function _compact_poly_add!(p::PackedPoly, index::Dict{UInt64, Int})
-    nterms(p) <= max(64, 2 * length(index)) && return index
+function _compact_poly_add!(p::PackedPoly, index::_PolyAddIndex)
+    nterms(p) <= max(64, 2 * index.live) && return index
     _pdrop_zeros!(p)
     return _poly_add_index(p)
 end

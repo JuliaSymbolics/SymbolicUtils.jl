@@ -554,3 +554,28 @@ end
     constant = ArrayOp{SymReal}([1], Const{SymReal}(0.0), +, nothing, Dict())
     @test unwrap_const.(scalarize(substitute(constant, Dict(A => B); fold = Val(true)))) == [0.0]
 end
+
+nested_total(v) = sum(v)
+SymbolicUtils.promote_symtype(::typeof(nested_total), T) = Real
+SymbolicUtils.promote_shape(::typeof(nested_total), sh) = SymbolicUtils.ShapeVecT()
+
+@testset "Nested ArrayOps scope their own indices" begin
+    # The inner ArrayOp reduces over `j`; the outer one must not loop over it.
+    @syms x[1:5] z[1:6] A[1:5, 1:6]
+    product = SymbolicUtils.@arrayop (l,) A[l, j] * z[j]
+    scaled = SymbolicUtils.@arrayop (i,) x[i] * nested_total(product)
+    fn = Func([x, z, A], [], scaled)
+    xs, zs, As = [1.0, 2.0, 3.0, 4.0, 5.0], collect(0.5:0.5:3.0), reshape(collect(1.0:30.0), 5, 6)
+    expected = xs .* sum(As * zs)
+    @test Base.invokelatest(eval(toexpr(fn)), xs, zs, As) ≈ expected
+    @test Base.invokelatest(eval(Code.fast_toexpr(fn, SymbolicUtils.IRStructure{SymReal}(), Dict{Any, Any}())), xs, zs, As) ≈ expected
+
+    # The inner ArrayOp reads `x` with its own `l`, not the outer loop's `x[i]`.
+    @syms w[1:5]
+    shared = SymbolicUtils.@arrayop (i,) x[i] * nested_total(SymbolicUtils.@arrayop((l,), x[l] * w[l]))
+    fn = Func([x, w], [], shared)
+    ws = [0.5, -1.0, 2.0, 3.0, -0.25]
+    expected = xs .* sum(xs .* ws)
+    @test Base.invokelatest(eval(toexpr(fn)), xs, ws) ≈ expected
+    @test Base.invokelatest(eval(Code.fast_toexpr(fn, SymbolicUtils.IRStructure{SymReal}(), Dict{Any, Any}())), xs, ws) ≈ expected
+end

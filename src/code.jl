@@ -490,6 +490,8 @@ end
 
 function unidealize_indices(expr::BasicSymbolic{T}, ranges, new_ranges) where {T}
     iscall(expr) || return expr
+    # A nested `ArrayOp` scopes its own indices; they are not loop variables of `expr`.
+    SymbolicUtils.isarrayop(expr) && return expr
     op = operation(expr)
     args = arguments(expr)
     if op !== getindex

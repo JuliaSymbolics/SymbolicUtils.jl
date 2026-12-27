@@ -62,11 +62,17 @@ mutable struct CodegenState{T}
     """
     const rewrites::Dict{Any, Any}
     misc_idx::Int
+    """
+    The length of `cache` when the outermost enclosing array loop was entered, or `-1` if
+    `expr` is not inside one. Cache entries after this point were generated inside the
+    loop and may depend on its index variables.
+    """
+    loop_start::Int
 
-    function CodegenState{T}(expr, block, ir, cache, rewrites, misc_idx) where {T}
+    function CodegenState{T}(expr, block, ir, cache, rewrites, misc_idx, loop_start = -1) where {T}
         # Verify that `block` is an `Expr(:block)`.
         @assert Meta.isexpr(block, :block)
-        return new{T}(expr, block, ir, cache, rewrites, misc_idx)
+        return new{T}(expr, block, ir, cache, rewrites, misc_idx, loop_start)
     end
 end
 
@@ -225,7 +231,7 @@ in the enclosing scope (the scope of `cs`). Calling `enter_scope` without a corr
 function enter_scope(cs::CodegenState{T}) where {T}
     new_scope = Expr(:block)
     bm = bookmark(cs)
-    scoped_cs = CodegenState{T}(new_scope, new_scope, cs.ir, cs.cache, cs.rewrites, cs.misc_idx)
+    scoped_cs = CodegenState{T}(new_scope, new_scope, cs.ir, cs.cache, cs.rewrites, cs.misc_idx, cs.loop_start)
 
     return scoped_cs, bm
 end
@@ -401,6 +407,23 @@ function hoist_invariant_arrays!(cs::CodegenState{T}, ex::BasicSymbolic{T}) wher
     return nothing
 end
 
+# Hide the entries of `cs.cache` generated inside an enclosing array loop that depend on
+# its index variables, and return them so they can be restored.
+function hide_loop_dependent!(cs::CodegenState{T}) where {T}
+    hidden = Pair{Int32, Symbol}[]
+    cs.loop_start < 0 && return hidden
+    recurse(x) = iscall(x) && !SymbolicUtils.isarrayop(x)
+    cache = cs.cache
+    for pos in (cs.loop_start + 1):length(cache)
+        k = cache.keys[pos]
+        haskey(cache.dict, k) || continue
+        SymbolicUtils.isarrayop(cs.ir[k]) && continue
+        SymbolicUtils.query_multiple(SymbolicUtils._is_index_variable, cs.ir, (k,); recurse) || continue
+        push!(hidden, k => hide!(cache, k))
+    end
+    return hidden
+end
+
 function codegen_function!(::Type{ArrayOp{T}}, cs::CodegenState{T}, expr::BasicSymbolic{T}, expr_idx::Integer) where {T}
     _allocator = get_allocator!(cs, zeros)
     output_buffer = codegen_allocator_call!(cs, _allocator, expr, expr_idx)
@@ -416,6 +439,10 @@ function codegen_function!(::Type{ArrayOp{T}}, cs::CodegenState{T}, expr::BasicS
     hoist_invariant_arrays!(cs, new_expr)
 
     scoped_cs, bm = enter_scope(cs)
+    # The loops below bind the canonical index variables again, so values computed from
+    # the index variables of an enclosing loop must not be reused in them.
+    hidden = hide_loop_dependent!(cs)
+    scoped_cs.loop_start = cs.loop_start < 0 ? length(cs.cache) : cs.loop_start
 
     inner_result = scoped_cs(new_expr)
 
@@ -476,6 +503,9 @@ function codegen_function!(::Type{ArrayOp{T}}, cs::CodegenState{T}, expr::BasicS
     end
 
     scoped_block = exit_scope!(scoped_cs, bm)
+    for (k, v) in hidden
+        restore!(cs.cache, k, v)
+    end
     push!(cur_expr.args, scoped_block)
 
     declare!(cs, :_, outer_expr)

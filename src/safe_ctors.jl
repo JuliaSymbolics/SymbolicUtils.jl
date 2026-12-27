@@ -175,8 +175,10 @@ function safe_div(a::Number, b::Number)::Number
     if (!(b isa Integer) && safe_isinteger(b))
         b = Int(b)
     end
-    if a isa Integer && b isa Integer
+    if a isa Int && b isa Int
         return a // b
+    elseif a isa Integer && b isa Integer
+        return invokelatest(//, a, b)
     end
     return a / b
 end
@@ -689,25 +691,30 @@ function split_index_regions(::Type{T}, regions, values) where {T}
             push!(new_values, Const{T}(value))
             continue
         end
-        region = map(ax -> ax isa AbstractVector{Bool} ? findall(ax) : ax, Tuple(region))
-        sh = shape(value)
-        if sh isa ShapeVecT && (length(sh) != length(region) || any(i -> length(sh[i]) != length(region[i]), eachindex(region)))
-            _throw_arraymaker_incompatible_shapes(region, value)
-        end
-        runs = Vector{NTuple{2, UnitRange{Int}}}[index_runs(ax) for ax in region]
-        for I in StableIndices(ShapeVecT(map(rs -> 1:length(rs), runs)))
-            new_region = ShapeVecT()
-            offsets = ShapeVecT()
-            for d in eachindex(runs)
-                dest, source = runs[d][I[d]]
-                push!(new_region, dest)
-                push!(offsets, source)
-            end
-            push!(new_regions, new_region)
-            push!(new_values, region_slice(T, value, Tuple(offsets)))
-        end
+        invokelatest(push_index_region!, new_regions, new_values, region, value)
     end
     return new_regions, new_values
+end
+
+function push_index_region!(new_regions, new_values::ArgsT{T}, region, value) where {T}
+    region = map(ax -> ax isa AbstractVector{Bool} ? findall(ax) : ax, Tuple(region))
+    sh = shape(value)
+    if sh isa ShapeVecT && (length(sh) != length(region) || any(i -> length(sh[i]) != length(region[i]), eachindex(region)))
+        _throw_arraymaker_incompatible_shapes(region, value)
+    end
+    runs = Vector{NTuple{2, UnitRange{Int}}}[index_runs(ax) for ax in region]
+    for I in StableIndices(ShapeVecT(map(rs -> 1:length(rs), runs)))
+        new_region = ShapeVecT()
+        offsets = ShapeVecT()
+        for d in eachindex(runs)
+            dest, source = runs[d][I[d]]
+            push!(new_region, dest)
+            push!(offsets, source)
+        end
+        push!(new_regions, new_region)
+        push!(new_values, region_slice(T, value, Tuple(offsets)))
+    end
+    return
 end
 
 function check_logical_axes(regions, shape::ShapeVecT)

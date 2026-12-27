@@ -73,8 +73,9 @@ end
 # `OverflowError`, e.g. when squaring a coefficient with a large denominator.
 # With `widen = true` every exact coefficient enters the polynomial as a
 # `BigInt`-based number so the same computation can be retried without overflow.
-_widen_coeff(x::Integer) = big(x)
-_widen_coeff(x::Rational) = Rational{BigInt}(x)
+_widen_coeff(x::Int) = big(x)
+_widen_coeff(x::Integer) = invokelatest(big, x)::Integer
+_widen_coeff(x::Rational) = invokelatest(Rational{BigInt}, x)::Rational{BigInt}
 _widen_coeff(x::Complex{<:Union{Integer, Rational}}) = complex(_widen_coeff(real(x)), _widen_coeff(imag(x)))
 _widen_coeff(x) = x
 _maybe_widen(x, widen::Bool) = widen ? _widen_coeff(x) : x
@@ -142,7 +143,7 @@ function _to_poly!(poly_to_bs::AbstractDict, bs_to_poly::AbstractDict, expr::Bas
                         else
                             tpoly = _to_poly!(poly_to_bs, bs_to_poly, k^v, recurse, widen)
                         end
-                        MA.operate!(*, poly, tpoly isa PolynomialT ? tpoly : MP.polynomial(tpoly))
+                        MA.operate!(*, poly, tpoly isa PolynomialT ? tpoly : make_polynomial(PolyCoeffT[1], [MP.monomial(tpoly)]))
                     end
                     return poly
                 end
@@ -154,7 +155,7 @@ function _to_poly!(poly_to_bs::AbstractDict, bs_to_poly::AbstractDict, expr::Bas
                 poly = _to_poly!(poly_to_bs, bs_to_poly, base, true, widen)
                 if poly isa PolyVarT
                     _isone(exp) && return poly
-                    return MP.polynomial(PolyCoeffT[1], [MP.monomial([poly], [Int(exp)])])
+                    return make_polynomial(PolyCoeffT[1], [MP.monomial([poly], [Int(exp)])])
                 end
                 _isone(exp) || (poly = poly^Int(exp))
                 new_expr = from_poly(poly_to_bs, poly)
@@ -173,7 +174,7 @@ function _to_poly!(poly_to_bs::AbstractDict, bs_to_poly::AbstractDict, expr::Bas
                 for arg in restargs
                     argpoly = _to_poly!(poly_to_bs, bs_to_poly, arg, true, widen)
                     if f === (*) && !(argpoly isa PolynomialT)
-                        argpoly = MP.polynomial(argpoly)
+                        argpoly = make_polynomial(PolyCoeffT[1], [MP.monomial(argpoly)])
                     end
                     MA.operate!(f, poly, argpoly)
                 end
@@ -193,13 +194,13 @@ function _to_poly!(poly_to_bs::AbstractDict, bs_to_poly::AbstractDict, expr::Bas
                 den = _maybe_widen(unwrap_const(den), widen)
                 if npoly isa PolyVarT
                     coeff = den isa Union{Integer, Rational} ? (1 // den) : (1 / den)
-                    return MP.polynomial(PolyCoeffT[coeff], [MP.monomial(npoly)])
+                    return make_polynomial(PolyCoeffT[coeff], [MP.monomial(npoly)])
                 elseif den isa Union{Integer, Rational}
                     coeffs = PolyCoeffT[c isa Union{Integer, Rational} ? (c // den) : (c / den) for c in MP.coefficients(npoly)]
-                    return MP.polynomial(coeffs, MP.monomials(npoly))
+                    return make_polynomial(coeffs, monomials_of(npoly))
                 else
                     coeffs = PolyCoeffT[c / den for c in MP.coefficients(npoly)]
-                    return MP.polynomial(coeffs, MP.monomials(npoly))
+                    return make_polynomial(coeffs, monomials_of(npoly))
                 end
             end
             if recurse
@@ -355,7 +356,7 @@ function poly_to_gcd_form(p::PolynomialT)
             mapreduce(typeof, promote_type, cs)
         cs = Vector{T}(cs)
     end
-    return MP.polynomial(cs, MP.monomials(p))
+    return MP.polynomial(cs, monomials_of(p))
 end
 
 function safe_gcd(p1::Union{PolyVarT, PolynomialT}, p2::Union{PolyVarT, PolynomialT})
@@ -448,18 +449,18 @@ function _simplify_div(num::BasicSymbolic{T}, den::BasicSymbolic{T}, widen::Bool
     # polynomials must use matching concrete coefficient types; otherwise
     # `div_multiple` mixes e.g. `Rational{BigInt}` and `Rational{Int64}`
     # coefficients and hits unimplemented MutableArithmetics buffered paths.
-    g1 = partial_poly1 isa PolynomialT ? poly_to_gcd_form(partial_poly1) : partial_poly1
-    g2 = partial_poly2 isa PolynomialT ? poly_to_gcd_form(partial_poly2) : partial_poly2
+    g1 = partial_poly1 isa PolynomialT ? invokelatest(poly_to_gcd_form, partial_poly1) : partial_poly1
+    g2 = partial_poly2 isa PolynomialT ? invokelatest(poly_to_gcd_form, partial_poly2) : partial_poly2
     # Int64 gcd arithmetic wraps on overflow and returns a non-divisor, a
     # spurious 1, or throws, so such cases use BigInt coefficients instead.
     if _overflow_prone(g1) && _overflow_prone(g2) && _int_gcd_may_overflow(g1, g2)
-        qs = _big_checked_cancel(g1, g2)
+        qs = invokelatest(_big_checked_cancel, g1, g2)
     else
-        factor = safe_gcd(partial_poly1, partial_poly2)
+        factor = invokelatest(safe_gcd, partial_poly1, partial_poly2)
         isone(factor) && return num, den
-        qs = _checked_cancel(g1, g2, factor)
+        qs = invokelatest(_checked_cancel, g1, g2, factor)
         if qs === nothing && _overflow_prone(factor)
-            qs = _big_checked_cancel(g1, g2)
+            qs = invokelatest(_big_checked_cancel, g1, g2)
         end
     end
     qs === nothing && return num, den

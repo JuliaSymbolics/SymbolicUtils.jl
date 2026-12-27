@@ -88,7 +88,7 @@ function _constant_rational_power(::Type{T}, a::Number, b::Rational) where {T}
     if _keep_exact_power(a, b)
         return Term{T}(^, ArgsT{T}((a, b)); type = promote_symtype(^, typeof(a), typeof(b)))
     end
-    return Const{T}(_fold_rational_power(a, b))
+    return Const{T}(invokelatest(_fold_rational_power, a, b))
 end
 
 # `Int` powers wrap and `Rational{Int}` powers throw on overflow, so an exact coefficient whose
@@ -103,6 +103,14 @@ function _exact_coeff_pow(coeff::ExactPowerBase, b::Integer)
     return _fits_in(R, r) ? convert(R, r) : r
 end
 _exact_coeff_pow(coeff, b) = coeff^b
+
+function _scale_exponents(dict::ACDict, b::Real)
+    dict = copy(dict)
+    for i in eachindex(dict.vals)
+        dict.vals[i] = invokelatest(*, b, dict.vals[i])::Number
+    end
+    return dict
+end
 
 function _has_complex_mul_factor(dict::ACDict)
     for i in 1:length(dict)
@@ -184,9 +192,7 @@ function ^(a::BasicSymbolic{T}, b::Union{AbstractArray{<:Number}, Number, BasicS
                 coeff_exp = b isa Rational && isinteger(b) ? numerator(b) : b
                 if coeff_exp isa Integer || safe_isinteger(b)
                     coeff = _exact_coeff_pow(coeff, coeff_exp)
-                    dict = copy(dict)
-                    map!(Base.Fix1(*, b), dict.vals, dict.vals)
-                    return BSImpl.AddMul{T}(coeff, dict, variant; shape, type)
+                    return BSImpl.AddMul{T}(coeff, _scale_exponents(dict, b), variant; shape, type)
                 elseif atype <: Complex || _has_complex_mul_factor(dict)
                     nothing
                 elseif _is_fractional_rational(b) && coeff isa Real && coeff > 0 && isfinite(coeff) && !_isone(coeff)
@@ -210,9 +216,7 @@ function ^(a::BasicSymbolic{T}, b::Union{AbstractArray{<:Number}, Number, BasicS
                     end
                 else
                     coeff = _exact_coeff_pow(coeff, coeff_exp)
-                    dict = copy(dict)
-                    map!(Base.Fix1(*, b), dict.vals, dict.vals)
-                    return BSImpl.AddMul{T}(coeff, dict, variant; shape, type)
+                    return BSImpl.AddMul{T}(coeff, _scale_exponents(dict, b), variant; shape, type)
                 end
             end
             _ => nothing

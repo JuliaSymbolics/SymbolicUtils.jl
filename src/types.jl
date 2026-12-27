@@ -198,8 +198,13 @@ Create a polynomial representing the constant 1.
 - A `PolynomialT` representing the constant polynomial 1 with an empty monomial vector
 """
 function onepoly()
-    return MP.polynomial(PolyCoeffT[1], [MP.constant_monomial(MonomialT)])
+    return make_polynomial(PolyCoeffT[1], [MP.constant_monomial(MonomialT)])
 end
+
+# `PolyCoeffT` is abstract, so inferring `MP.polynomial` would only tie the caller to
+# generic arithmetic methods, and any package adding one would invalidate it.
+make_polynomial(args...) = invokelatest(MP.polynomial, args...)::PolynomialT
+monomials_of(poly::PolynomialT) = invokelatest(MP.monomials, poly)::MonomialVecT
 
 """
     $(TYPEDEF)
@@ -496,7 +501,7 @@ See [`operation_getname`](@ref).
 operation_hasname(@nospecialize(f), args) = false
 operation_hasname(::typeof(getindex), args) = hasname(args[1])
 
-function SymbolicIndexingInterface.getname(x::BasicSymbolic{T}) where {T}
+function SymbolicIndexingInterface.getname(x::BasicSymbolic{T})::Symbol where {T}
     return @match x begin
         BSImpl.Sym(; name) => name
         BSImpl.Term(; f) && if f isa BasicSymbolic{T} end => getname(f)

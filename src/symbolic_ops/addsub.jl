@@ -98,7 +98,7 @@ add_worker(::Type{SymReal}, terms) = _run_addbuffer(SYMREAL_ADDBUFFER[], terms)
 add_worker(::Type{SafeReal}, terms) = _run_addbuffer(SAFEREAL_ADDBUFFER[], terms)
 
 function _added_shape(terms::Tuple)
-    return promote_shape(+, ntuple(shape ∘ Base.Fix1(getindex, terms), Val(length(terms)))...)
+    return promote_shape(+, map(shape, terms)...)
 end
 
 function _added_shape(terms)

@@ -409,7 +409,7 @@ function show_arrayop(io::IO, aop::BasicSymbolic)
             end
             print(io, "@arrayop")
             print(io, "(_[$(join(string.(output_idx), ","))] := $(expr))")
-            if reduce != +
+            if reduce !== (+)
                 print(io, " ($(reduce))")
             end
 

@@ -342,7 +342,7 @@ function _to_ppoly!(tab::PackedPolyTable{T}, expr::BasicSymbolic{T}, recurse::Bo
             if isconst(den)
                 npoly = _to_ppoly!(tab, num, recurse, widen)
                 d = _maybe_widen(unwrap_const(den), widen)
-                c = d isa Union{Integer, Rational} ? (1 // d) : (1 / d)
+                c = d isa Integer ? safe_div(1, d) : (1 / d)
                 return pscale(T, npoly, c)
             end
             if recurse

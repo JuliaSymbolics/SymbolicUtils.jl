@@ -631,6 +631,21 @@ function hash_maybe_fntype(T::TypeT, h::UInt)
     end
 end
 
+"""
+    $TYPEDSIGNATURES
+
+Hash an array of symbolics by its size and elements. `hash(::AbstractArray, ::UInt)` would
+recurse through the elements' metadata back into itself, which inference widens to
+`hash(::Array, ::UInt)`.
+"""
+function hash_symbolic_array(m::Array{<:BasicSymbolic}, h::UInt)
+    h = hash(size(m), h)
+    for x in m
+        h = hash(x, h)
+    end
+    return h
+end
+
 function value_typed_hash(m, h::UInt)
     @nospecialize m
     h = hash(typeof(m), h)
@@ -641,17 +656,17 @@ function value_typed_hash(m, h::UInt)
     elseif m isa BasicSymbolic{TreeReal}
         return hash_bsimpl(m, h, true)
     elseif m isa Vector{BasicSymbolic{SymReal}}
-        return hash(m, h)
+        return hash_symbolic_array(m, h)
     elseif m isa Vector{BasicSymbolic{SafeReal}}
-        return hash(m, h)
+        return hash_symbolic_array(m, h)
     elseif m isa Vector{BasicSymbolic{TreeReal}}
-        return hash(m, h)
+        return hash_symbolic_array(m, h)
     elseif m isa Matrix{BasicSymbolic{SymReal}}
-        return hash(m, h)
+        return hash_symbolic_array(m, h)
     elseif m isa Matrix{BasicSymbolic{SafeReal}}
-        return hash(m, h)
+        return hash_symbolic_array(m, h)
     elseif m isa Matrix{BasicSymbolic{TreeReal}}
-        return hash(m, h)
+        return hash_symbolic_array(m, h)
     elseif m isa Float64
         return hash(m, h)
     elseif m isa Int

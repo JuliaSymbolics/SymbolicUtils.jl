@@ -85,6 +85,7 @@ end
 
 function _poly_add_index(p::PackedPoly)
     index = Dict{UInt64, Int}()
+    sizehint!(index, nterms(p))
     for (i, key) in enumerate(p.keys)
         index[key] = i
     end
@@ -99,17 +100,6 @@ function _poly_add_into!(r::PackedPoly, index::Dict{UInt64, Int}, b::PackedPoly)
             r.coeffs[idx] = _coeff_add(r.coeffs[idx], b.coeffs[j])
             if _iszero(r.coeffs[idx])
                 delete!(index, b.keys[j])
-                last_idx = nterms(r)
-                if idx != last_idx
-                    moved_key = r.keys[last_idx]
-                    r.monos[idx] = r.monos[last_idx]
-                    r.coeffs[idx] = r.coeffs[last_idx]
-                    r.keys[idx] = moved_key
-                    index[moved_key] = idx
-                end
-                pop!(r.monos)
-                pop!(r.coeffs)
-                pop!(r.keys)
             end
         else
             push!(r.monos, b.monos[j])
@@ -119,6 +109,12 @@ function _poly_add_into!(r::PackedPoly, index::Dict{UInt64, Int}, b::PackedPoly)
         end
     end
     return r
+end
+
+function _compact_poly_add!(p::PackedPoly, index::Dict{UInt64, Int})
+    nterms(p) <= max(64, 2 * length(index)) && return index
+    _pdrop_zeros!(p)
+    return _poly_add_index(p)
 end
 
 # multiply all coefficients by `c` (fresh coeff vector)
@@ -304,8 +300,9 @@ function _to_ppoly!(tab::PackedPolyTable{T}, expr::BasicSymbolic{T}, recurse::Bo
                         cv = _maybe_widen(v, widen)
                         _isone(cv) || (tpoly = pscale(T, tpoly, cv))
                         _poly_add_into!(poly, index, tpoly)
+                        index = _compact_poly_add!(poly, index)
                     end
-                    return poly
+                    return _pdrop_zeros!(poly)
                 end
                 AddMulVariant.MUL => begin
                     poly = pconst(T, _maybe_widen(coeff, widen))
@@ -335,8 +332,9 @@ function _to_ppoly!(tab::PackedPolyTable{T}, expr::BasicSymbolic{T}, recurse::Bo
                     index = _poly_add_index(poly)
                     for arg in restargs
                         _poly_add_into!(poly, index, _to_ppoly!(tab, arg, true, widen))
+                        index = _compact_poly_add!(poly, index)
                     end
-                    return poly
+                    return _pdrop_zeros!(poly)
                 end
                 for arg in restargs
                     argpoly = _to_ppoly!(tab, arg, true, widen)

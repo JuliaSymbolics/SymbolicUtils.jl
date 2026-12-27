@@ -379,7 +379,8 @@ end
     @test isequal(expand(lhs), 8a + 4b + 7c)
 
     @syms x[1:100] y[1:100]
-    p = sum(x[i] for i in 1:100) * sum(y[i] for i in 1:100)
+    p = SymbolicUtils.add_worker(SymReal, [x[i] for i in 1:100]) *
+        SymbolicUtils.add_worker(SymReal, [y[i] for i in 1:100])
     tail = repeat([a, -a], 100)
     @test isequal(expand(rawsum(p, -p, b, tail...)), b)
 
@@ -390,18 +391,39 @@ end
     )
 end
 
+@testset "Packed expansion preserves surviving term order" begin
+    @syms x z
+    rawsum(args...) = Term{SymReal}(+, collect(args); type = Real)
+    rawmul(args...) = Term{SymReal}(*, collect(args); type = Real)
+    h = 2.0^-54
+    p = rawsum(z, x, -x^2, h * x^4, -z)
+    q = rawsum(x^7, x^6, x^4)
+    other = x^7 + x^5 - x^9 - x^6 + h * x^11 + h * x^10
+    @test isequal(expand(rawsum(rawmul(p, q), -other)), h * x^8)
+end
+
 @testset "Packed polynomial accumulator cancellation" begin
     r = SymbolicUtils.pzero(SymReal)
     index = SymbolicUtils._poly_add_index(r)
     term = SymbolicUtils.pvar(SymReal, 1)
     negterm = SymbolicUtils.pscale(SymReal, term, -1)
 
-    for _ in 1:100
+    compactions = 0
+    for _ in 1:130
         SymbolicUtils._poly_add_into!(r, index, term)
-        @test SymbolicUtils.nterms(r) == 1
+        next_index = SymbolicUtils._compact_poly_add!(r, index)
+        if next_index !== index
+            compactions += 1
+            @test SymbolicUtils.nterms(r) == 1
+        end
+        index = next_index
+        @test SymbolicUtils.nterms(r) <= 64
         SymbolicUtils._poly_add_into!(r, index, negterm)
-        @test SymbolicUtils.nterms(r) == 0
+        index = SymbolicUtils._compact_poly_add!(r, index)
+        @test isempty(index)
+        @test SymbolicUtils.nterms(r) <= 64
     end
+    @test compactions >= 2
 end
 
 @testset "Rational{Int64} coefficient products that overflow Int64" begin

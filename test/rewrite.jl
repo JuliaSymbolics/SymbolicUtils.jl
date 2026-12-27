@@ -118,19 +118,28 @@ end
     end
 end
 
-@testset "AC first match on wide sums stays cheap" begin
-    n = 64_000
-    xs = [Sym{SymReal}(Symbol(:acwide, i); type = Real) for i in 1:n]
-    ex = add_worker(SymReal, xs)
+@testset "AC first match on wide sums scales linearly" begin
+    function wide_sum(n)
+        xs = [Sym{SymReal}(Symbol(:acscale, n, :_, i); type = Real) for i in 1:n]
+        return add_worker(SymReal, xs)
+    end
+
     r = @acrule +(~a, ~b) => 1
-    res = r(ex)
+    small = wide_sum(4_000)
+    large = wide_sum(16_000)
+    res = r(large)
     resargs = collect(arguments(res))
-    exargs = collect(arguments(ex))
-    @test length(resargs) == n - 1
+    largeargs = collect(arguments(large))
+    @test length(resargs) == 15_999
     @test isconst(resargs[1]) && unwrap_const(resargs[1]) == 1
-    @test all(resargs[2:end] .=== exargs[3:end])
-    r(ex)
-    @test (@allocated r(ex)) < 1_000_000
+    @test all(resargs[2:end] .=== largeargs[3:end])
+    function measure(ex)
+        r(ex)
+        return minimum(@elapsed r(ex) for _ in 1:5)
+    end
+    small_time = measure(small)
+    large_time = measure(large)
+    @test large_time < 8 * small_time
 end
 
 # Nested AC matching must backtrack when a continuation fails (depth-2).

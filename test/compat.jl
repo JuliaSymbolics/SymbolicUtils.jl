@@ -36,12 +36,34 @@ end
         end
 
         with_isolated_symbolicutils() do
-            @test_throws Pkg.Resolve.ResolverError Pkg.add(
-                Pkg.PackageSpec(
-                    name = "Combinatorics", uuid = comb_uuid, version = v"1.0.3"
-                );
-                io = devnull,
-            )
+            err = try
+                Pkg.add(
+                    Pkg.PackageSpec(
+                        name = "Combinatorics", uuid = comb_uuid, version = v"1.0.3"
+                    );
+                    io = devnull,
+                )
+                nothing
+            catch err
+                err
+            end
+            @test err !== nothing
+            msg = err === nothing ? "" : sprint(showerror, err)
+            @test occursin("Unsatisfiable requirements", msg)
+            @test occursin("Combinatorics", msg)
+            @test occursin("1.0.3", msg)
         end
+
+        prev_project = Base.active_project()
+        err = try
+            with_isolated_symbolicutils() do
+                throw(ArgumentError("injected failure"))
+            end
+            nothing
+        catch err
+            err
+        end
+        @test err isa ArgumentError && err.msg == "injected failure"
+        @test Base.active_project() == prev_project
     end
 end

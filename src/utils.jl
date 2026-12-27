@@ -37,7 +37,7 @@ This function provides a safe implementation of exponentiation with special case
 - For symbolic values: delegates to `Base.:^` to maintain proper symbolic behavior
 Multiple dispatch ensures correct behavior for all combinations of numeric and symbolic arguments.
 """
-pow(x, y) = y == 0 ? 1 : y < 0 ? inv(x)^(-y) : x^y
+pow(x, y) = y == 0 ? 1 : (y isa Real && y < 0) ? inv(x)^(-y) : x^y
 pow(x::BasicSymbolic, y) = y == 0 ? 1 : Base.:^(x, y)
 pow(x, y::BasicSymbolic) = Base.:^(x, y)
 pow(x::BasicSymbolic, y::BasicSymbolic) = Base.:^(x, y)

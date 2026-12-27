@@ -367,6 +367,13 @@ end
     @test isequal(Mul{SymReal}(1, ACDict{SymReal}(y => 1)), y)  # coeff 1, power 1 -> bare vector
 end
 
+@testset "Array addition is independent of operand order" begin
+    off = SymbolicUtils.Sym{SymReal}(:off; type = Vector{Float64}, shape = ShapeVecT((2:4,)))
+    uv = SymbolicUtils.Sym{SymReal}(:uv; type = Vector{Float64}, shape = SymbolicUtils.Unknown(1))
+    @test shape(off + uv) == shape(uv + off) == ShapeVecT((2:4,))
+    @test isequal(off + uv, uv + off)
+end
+
 @testset "scalarize shares reused sub-expressions" begin
     @syms x[1:3]::Real R[1:3, 1:3]::Real
     xv = scalarize(x); Rm = scalarize(R)

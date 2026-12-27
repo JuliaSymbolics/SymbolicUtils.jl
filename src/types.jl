@@ -368,7 +368,7 @@ Return the Julia type that the given symbolic expression `x` represents.
 Can also be called on non-symbolic values, in which case it is equivalent to
 `typeof`.
 """
-function symtype(x::BasicSymbolic)
+@noinline function symtype(x::BasicSymbolic)
     # use `@match` instead of `x.type` since it is faster
     return @match x begin
         BSImpl.Const(; val) => typeof(val)
@@ -442,7 +442,7 @@ Base.@nospecializeinfer function _shape_notsymbolic(@nospecialize(x))
     @__generate_shape_notsymbolic
 end
 
-function shape(x::BasicSymbolic)
+@noinline function shape(x::BasicSymbolic)
     # use `@match` instead of `x.type` since it is faster
     return @match x begin
         BSImpl.Const(; val) => _shape_notsymbolic(val)::ShapeT
@@ -1097,7 +1097,7 @@ julia> promote_symtype(+, Real, Real)
 Real
 
 julia> promote_symtype(+, Complex, Real)
-Number
+Complex{Real}
 
 julia> @syms f(x)::Complex
 (f(::Number)::Complex,)
@@ -1115,7 +1115,12 @@ example, one method is implemented for unary `-` and one method for binary `-`. 
 has an `if..elseif` chain to handle possible types. Any call to `promote_type` should be
 typeasserted with `::TypeT`.
 """
-promote_symtype(f, Ts...) = Any
+function promote_symtype(@nospecialize(f), Ts...)
+    if any(T -> T isa UnionAll && T <: Complex, Ts)
+        return promote_symtype(f, map(_normalize_complex_type, Ts)...)
+    end
+    return Any
+end
 
 """
     promote_shape(f, shs::ShapeT...)

@@ -493,16 +493,11 @@ mutable struct IRStructureSearchBuffer{T, S <: AbstractSet{BasicSymbolic{T}}} <:
     const ir::IRStructure{T}
     const buffer::S
     const searched::BitSet
-    const search_parents::Dict{Int32, Union{Tuple{Int32}, Set{Int32}}}
-    const search_children::Dict{Int32, AdjView{Int32}}
     edge_version::UInt
 end
 
 function IRStructureSearchBuffer(ir::IRStructure{T}, buffer::S) where {T, S <: AbstractSet{BasicSymbolic{T}}}
-    return IRStructureSearchBuffer{T, S}(
-        ir, buffer, BitSet(), Dict{Int32, Union{Tuple{Int32}, Set{Int32}}}(),
-        Dict{Int32, AdjView{Int32}}(), ir.dependency_graph.outedge_version
-    )
+    return IRStructureSearchBuffer{T, S}(ir, buffer, BitSet(), ir.dependency_graph.outedge_version)
 end
 
 Base.length(s::IRStructureSearchBuffer) = length(s.buffer)
@@ -520,8 +515,6 @@ end
 
 function _clear_search!(s::IRStructureSearchBuffer)
     empty!(s.searched)
-    empty!(s.search_parents)
-    empty!(s.search_children)
     s.edge_version = s.ir.dependency_graph.outedge_version
     return s
 end
@@ -545,43 +538,24 @@ end
 
 function _invalidate_search!(s::IRStructureSearchBuffer, idxs)
     (isempty(idxs) || isempty(s.searched)) && return s
-    # Rewiring can connect cached nodes through unsearched intermediates.
     g = s.ir.dependency_graph
-    rewired = s.edge_version != g.outedge_version
-    budget = max(1024, 16 * length(s.searched))
-    visited = Set{Int32}()
+    # Rewiring can detach old search paths or introduce unsearched intermediates.
+    s.edge_version == g.outedge_version || return _clear_search!(s)
+
+    # With unchanged edges, cached dependency paths stay within `s.searched`.
     stack = Int32[]
     for idx in idxs
-        idx in visited && continue
-        !rewired && !(idx in s.searched) && !haskey(s.search_parents, idx) && continue
-        push!(visited, idx)
+        idx in s.searched || continue
+        delete!(s.searched, idx)
         push!(stack, idx)
-        rewired && length(visited) > budget && return _clear_search!(s)
     end
     while !isempty(stack)
-        cur = pop!(stack)
-        delete!(s.searched, cur)
         isempty(s.searched) && return _clear_search!(s)
-        parents = pop!(s.search_parents, cur, ())
-        if rewired
-            parents = Graphs.inneighbors(g, cur)
-        end
-        for parent in parents
-            parent in visited && continue
-            push!(visited, parent)
+        cur = pop!(stack)
+        for parent in Graphs.inneighbors(g, cur)
+            parent in s.searched || continue
+            delete!(s.searched, parent)
             push!(stack, parent)
-            rewired && length(visited) > budget && return _clear_search!(s)
-        end
-        children = pop!(s.search_children, cur, nothing)
-        children === nothing && continue
-        for child in children
-            users = get(s.search_parents, child, nothing)
-            if users isa Set{Int32}
-                delete!(users, cur)
-                isempty(users) && delete!(s.search_parents, child)
-            elseif users === (cur,)
-                delete!(s.search_parents, child)
-            end
         end
     end
     return s
@@ -631,25 +605,6 @@ function _unsearched_reachability!(
     return reachability
 end
 
-function _follow_search_edges!(s::IRStructureSearchBuffer, mask::BitVector, src::Int32)
-    children = Graphs.outneighbors(s.ir.dependency_graph, src)
-    isempty(children) && return
-    # Rewiring replaces the adjacency entry, so this view retains the searched edges.
-    s.search_children[src] = children
-    for child in children
-        mask[child] = true
-        parents = get(s.search_parents, child, nothing)
-        if parents === nothing
-            s.search_parents[child] = (src,)
-        elseif parents isa Set{Int32}
-            push!(parents, src)
-        elseif parents !== (src,)
-            s.search_parents[child] = Set{Int32}((only(parents), src))
-        end
-    end
-    return nothing
-end
-
 function search_variables!(
         buffer::IRStructureSearchBuffer{T, S}, expr::BasicSymbolic{T};
         is_atomic::F = default_is_atomic, recurse::G = iscall
@@ -675,7 +630,9 @@ function search_variables!(
     pop!(reachability)
 
     mask = get_cached_mask!(ir, length(ir))
-    _follow_search_edges!(buffer, mask, idx)
+    for arg_i in Graphs.outneighbors(ir.dependency_graph, idx)
+        mask[arg_i] = true
+    end
 
     for cur_i in Iterators.reverse(reachability)
         mask[cur_i] || continue
@@ -687,7 +644,9 @@ function search_variables!(
             continue
         end
         recurse(cur) || continue
-        _follow_search_edges!(buffer, mask, cur_i)
+        for arg_i in Graphs.outneighbors(ir.dependency_graph, cur_i)
+            mask[arg_i] = true
+        end
     end
 
     push!(buffer.searched, idx)

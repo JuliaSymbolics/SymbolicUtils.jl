@@ -832,21 +832,75 @@ end
     end
 end
 
+@testset "Removing a detached input after an IR rewire" begin
+    @syms a b c
+    root = sin(a)
+    for remove! in (s -> delete!(s, a), s -> setdiff!(s, [a]), s -> filter!(!isequal(a), s))
+        ir = IRStructure{SymReal}()
+        buffer = SU.IRStructureSearchBuffer(ir, Set{typeof(a)}())
+        SU.search_variables!(buffer, root)
+        SU.search_variables!(buffer, cos(c))
+        @test Set(buffer) == Set([a, c])
+
+        b_idx = populate_ir!(ir, b)
+        replace_edge!(ir, ir[root], ir[a], b_idx)
+        remove!(buffer)
+        @test Set(buffer) == Set([c])
+        SU.search_variables!(buffer, root)
+        @test Set(buffer) == Set([b, c])
+    end
+end
+
 @testset "Removing from a buffer during an enclosing search" begin
     @syms rx ry rz
-    ir = IRStructure{SymReal}()
-    other = SymbolicUtils.IRStructureSearchBuffer(ir, Set{typeof(rz)}())
-    SymbolicUtils.search_variables!(other, sin(rz))
-    out = Set{typeof(rx)}()
-    is_atomic = ex -> begin
-        if (isequal(ex, rx) || isequal(ex, ry)) && rz in other
-            delete!(other, rz)
+    for remove! in (s -> delete!(s, rz), s -> setdiff!(s, [rz]), s -> filter!(!isequal(rz), s))
+        ir = IRStructure{SymReal}()
+        other = SymbolicUtils.IRStructureSearchBuffer(ir, Set{typeof(rz)}())
+        SymbolicUtils.search_variables!(other, sin(rz))
+        out = Set{typeof(rx)}()
+        is_atomic = ex -> begin
+            if (isequal(ex, rx) || isequal(ex, ry)) && rz in other
+                remove!(other)
+            end
+            return SymbolicUtils.default_is_atomic(ex)
         end
-        return SymbolicUtils.default_is_atomic(ex)
+        SymbolicUtils.search_variables!(out, ir, atan(rx, ry); is_atomic)
+        @test isempty(other)
+        @test out == Set([rx, ry])
     end
-    SymbolicUtils.search_variables!(out, ir, atan(rx, ry); is_atomic)
-    @test isempty(other)
-    @test out == Set([rx, ry])
+end
+
+@testset "Search allocation and buffer retention on a shared DAG" begin
+    @syms a
+    ir = IRStructure{SymReal}()
+    layer = [sin(a + i) for i in 1:201]
+    for _ in 1:40
+        next = [atan(layer[i], layer[i + 1]) for i in 1:(length(layer) - 1)]
+        push!(next, sin(next[end]))
+        layer = next
+    end
+    root = foldl(atan, layer)
+    populate_ir!(ir, root)
+
+    out = Set{typeof(a)}()
+    buffer = SU.IRStructureSearchBuffer(ir, Set{typeof(a)}())
+    function search_once!()
+        empty!(out)
+        return SU.search_variables!(out, ir, root)
+    end
+    function search_again!()
+        empty!(buffer)
+        return SU.search_variables!(buffer, root)
+    end
+    search_once!()
+    search_again!()
+
+    @test (@allocated search_once!()) < 64 * 1024
+    @test out == Set([a])
+    @test (@allocated search_again!()) < 1024
+    @test Set(buffer) == Set([a])
+    empty!(buffer)
+    @test Base.summarysize(buffer) - Base.summarysize(ir) < 64 * 1024
 end
 
 @testset "Removing inputs preserves independent cached searches" begin

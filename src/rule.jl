@@ -17,8 +17,8 @@ const COMM_BACKTRACK_LIMIT = Ref(5)
 const COMM_BACKTRACK_BUDGET = Ref(2000)
 const COMM_BT_USED = TaskLocalValue{Base.RefValue{Int}}(() -> Ref(0))
 
-struct _PositionPermutations{T}
-    data::T
+struct _PositionPermutations
+    n::Int
     len::Int
 end
 
@@ -27,25 +27,25 @@ struct _PositionPermutationState
 end
 
 function _position_permutations(data, len::Integer)
-    return _PositionPermutations(data, Int(len))
+    return _PositionPermutations(length(data), Int(len))
 end
 
-Base.eltype(::Type{_PositionPermutations{T}}) where {T} = Vector{eltype(T)}
-Base.IteratorSize(::Type{<:_PositionPermutations}) = Base.SizeUnknown()
+Base.eltype(::Type{_PositionPermutations}) = Vector{Int}
+Base.IteratorSize(::Type{_PositionPermutations}) = Base.SizeUnknown()
 
-function _positions_result(p::_PositionPermutations, positions::Vector{Int})
-    return ([p.data[i] for i in positions], _PositionPermutationState(positions))
+function _positions_result(positions::Vector{Int})
+    return (copy(positions), _PositionPermutationState(positions))
 end
 
 function Base.iterate(p::_PositionPermutations)
-    0 <= p.len <= length(p.data) || return nothing
-    return _positions_result(p, collect(1:(p.len)))
+    0 <= p.len <= p.n || return nothing
+    return _positions_result(collect(1:(p.len)))
 end
 
 function Base.iterate(p::_PositionPermutations, state::_PositionPermutationState)
-    positions = _next_positions(state.positions, length(p.data))
+    positions = _next_positions(state.positions, p.n)
     positions === nothing && return nothing
-    return _positions_result(p, positions)
+    return _positions_result(positions)
 end
 
 function _used_before(positions::Vector{Int}, x::Int, last::Int)

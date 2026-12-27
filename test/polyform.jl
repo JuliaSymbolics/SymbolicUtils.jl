@@ -363,12 +363,25 @@ end
     @syms a b
     rawsum(args...) = Term{SymReal}(+, collect(args); type = Real)
 
+    @test isequal(expand(rawsum(a)), a)
     @test isequal(expand(rawsum(2a, 0.5a, b)), 2.5a + b)
     @test isequal(expand(rawsum(2a, (1 // 3) * a, b)), (7 // 3) * a + b)
 
     large = Int64(2)^53 + 1
     @test isequal(expand(rawsum(b, 0.5a, -0.5a, large * a)), b + large * a)
     @test isequal(expand(rawsum(0.5a, -0.5a, 0.5b, -0.5b)), SymbolicUtils.Const{SymReal}(0))
+
+    @syms c
+    sub = rawsum(a, b, c)
+    lhs = rawsum(sub, -b, 5c, 3b, -a, 7a, sub)
+    @test isequal(expand(lhs), 8a + 4b + 7c)
+    @test isequal(expand(sub), a + b + c)
+    @test isequal(expand(lhs), 8a + 4b + 7c)
+
+    @syms x[1:100] y[1:100]
+    p = sum(x[i] for i in 1:100) * sum(y[i] for i in 1:100)
+    tail = repeat([a, -a], 100)
+    @test isequal(expand(rawsum(p, -p, b, tail...)), b)
 
     den = typemax(Int)
     @test isequal(

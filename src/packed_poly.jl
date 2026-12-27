@@ -47,11 +47,12 @@ end
 Sparse polynomial over the atoms of one `expand` call. `monos[i]` is term `i`'s
 monomial — a sorted `Vector{UInt64}` of packed (varid, exp) pairs, only nonzero
 exponents stored — `coeffs[i]` its coefficient, `keys[i]` the `hash` of its
-monomial. Invariant: every term has a distinct monomial, maintained by the
-hash index in `pmul`/`_padd_into!`.
+monomial. The hash index in `pmul`/`_poly_add_into!` keeps live monomials
+distinct except for hash collisions. Canceled terms may remain until a sum
+is complete.
 
 `pmul`/`ppow`/`pscale` may return an input unchanged (`p^1`, `p*1`).
-`_padd_into!` requires an owned accumulator, but can share monomials with
+`_poly_add_into!` requires an owned accumulator, but can share monomials with
 the addend because monomials are not mutated.
 
 A `keys` collision between two different monomials can leave duplicate terms;
@@ -83,8 +84,8 @@ function pvar(::Type{T}, vid::Integer, e::Integer = 1) where {T}
     return PackedPoly{T}([mono], Number[1], UInt64[hash(mono)])
 end
 
-function _padd_index!(index::Dict{UInt64, Int}, p::PackedPoly)
-    empty!(index)
+function _poly_add_index(p::PackedPoly)
+    index = Dict{UInt64, Int}()
     for (i, key) in enumerate(p.keys)
         index[key] = i
     end
@@ -92,25 +93,20 @@ function _padd_index!(index::Dict{UInt64, Int}, p::PackedPoly)
 end
 
 # In-place add: r += b. `index` maps r's monomial hash -> term index.
-function _padd_into!(r::PackedPoly, index::Dict{UInt64, Int}, b::PackedPoly)
-    canceled = false
+function _poly_add_into!(r::PackedPoly, index::Dict{UInt64, Int}, b::PackedPoly)
     for j in 1:nterms(b)
         idx = get(index, b.keys[j], 0)
         if idx != 0 && r.monos[idx] == b.monos[j]
             c = _coeff_add(r.coeffs[idx], b.coeffs[j])
             r.coeffs[idx] = c
-            canceled |= _iszero(c)
+            # A later addend must not inherit a canceled coefficient's type.
+            _iszero(c) && delete!(index, b.keys[j])
         else
             push!(r.monos, b.monos[j])
             push!(r.coeffs, b.coeffs[j])
             push!(r.keys, b.keys[j])
             index[b.keys[j]] = length(r.coeffs)
         end
-    end
-    # Drop zeros before the next addend so canceled coefficients do not affect its type.
-    if canceled
-        _pdrop_zeros!(r)
-        _padd_index!(index, r)
     end
     return r
 end
@@ -292,14 +288,14 @@ function _to_ppoly!(tab::PackedPolyTable{T}, expr::BasicSymbolic{T}, recurse::Bo
             @match variant begin
                 AddMulVariant.ADD => begin
                     poly = pconst(T, _maybe_widen(coeff, widen))
-                    index = _padd_index!(Dict{UInt64, Int}(), poly)
+                    index = _poly_add_index(poly)
                     for (k, v) in dict
                         tpoly = _to_ppoly!(tab, k, recurse, widen)
                         cv = _maybe_widen(v, widen)
                         _isone(cv) || (tpoly = pscale(T, tpoly, cv))
-                        _padd_into!(poly, index, tpoly)
+                        _poly_add_into!(poly, index, tpoly)
                     end
-                    return poly
+                    return _pdrop_zeros!(poly)
                 end
                 AddMulVariant.MUL => begin
                     poly = pconst(T, _maybe_widen(coeff, widen))
@@ -325,11 +321,12 @@ function _to_ppoly!(tab::PackedPolyTable{T}, expr::BasicSymbolic{T}, recurse::Bo
                 arg1, restargs = Iterators.peel(args)
                 poly = _to_ppoly!(tab, arg1, true, widen)
                 if f === (+)
-                    index = _padd_index!(Dict{UInt64, Int}(), poly)
+                    isempty(restargs) && return poly
+                    index = _poly_add_index(poly)
                     for arg in restargs
-                        _padd_into!(poly, index, _to_ppoly!(tab, arg, true, widen))
+                        _poly_add_into!(poly, index, _to_ppoly!(tab, arg, true, widen))
                     end
-                    return poly
+                    return _pdrop_zeros!(poly)
                 end
                 for arg in restargs
                     argpoly = _to_ppoly!(tab, arg, true, widen)

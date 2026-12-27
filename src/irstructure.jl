@@ -489,15 +489,15 @@ function subset_ir(
     return new_ir
 end
 
-mutable struct IRStructureSearchBuffer{T, S <: AbstractSet{BasicSymbolic{T}}} <: AbstractSet{BasicSymbolic{T}}
-    const ir::IRStructure{T}
-    const buffer::S
-    const searched::BitSet
-    edge_version::UInt
+struct IRStructureSearchBuffer{T, S <: AbstractSet{BasicSymbolic{T}}} <: AbstractSet{BasicSymbolic{T}}
+    ir::IRStructure{T}
+    buffer::S
+    searched::BitSet
+    edge_version::Base.RefValue{UInt}
 end
 
 function IRStructureSearchBuffer(ir::IRStructure{T}, buffer::S) where {T, S <: AbstractSet{BasicSymbolic{T}}}
-    return IRStructureSearchBuffer{T, S}(ir, buffer, BitSet(), ir.dependency_graph.outedge_version)
+    return IRStructureSearchBuffer{T, S}(ir, buffer, BitSet(), Ref(ir.dependency_graph.outedge_version))
 end
 
 Base.length(s::IRStructureSearchBuffer) = length(s.buffer)
@@ -505,17 +505,12 @@ Base.iterate(s::IRStructureSearchBuffer, state...) = iterate(s.buffer, state...)
 Base.in(x::BasicSymbolic{T}, s::IRStructureSearchBuffer{T}) where {T} = in(x, s.buffer)
 
 function Base.empty(s::IRStructureSearchBuffer{T, S}) where {T, S}
-    return IRStructureSearchBuffer(s.ir, convert(S, empty(s.buffer)))
+    return IRStructureSearchBuffer{T, S}(s.ir, empty(s.buffer), empty(s.searched), Ref(s.edge_version[]))
 end
 
 function Base.empty!(s::IRStructureSearchBuffer)
     empty!(s.buffer)
-    return _clear_search!(s)
-end
-
-function _clear_search!(s::IRStructureSearchBuffer)
     empty!(s.searched)
-    s.edge_version = s.ir.dependency_graph.outedge_version
     return s
 end
 
@@ -533,30 +528,10 @@ function Base.delete!(s::IRStructureSearchBuffer{T}, x::BasicSymbolic{T}) where 
     # Deleting invalidates the cache. Find all nodes `isequal` to this one.
     defs = get(s.ir.weak_definitions, x, nothing)
     defs isa Vector{Int32} || return s
-    return _invalidate_search!(s, defs)
-end
-
-function _invalidate_search!(s::IRStructureSearchBuffer, idxs)
-    (isempty(idxs) || isempty(s.searched)) && return s
-    g = s.ir.dependency_graph
-    # Rewiring can detach old search paths or introduce unsearched intermediates.
-    s.edge_version == g.outedge_version || return _clear_search!(s)
-
-    # With unchanged edges, cached dependency paths stay within `s.searched`.
-    stack = Int32[]
-    for idx in idxs
-        idx in s.searched || continue
-        delete!(s.searched, idx)
-        push!(stack, idx)
-    end
-    while !isempty(stack)
-        isempty(s.searched) && return _clear_search!(s)
-        cur = pop!(stack)
-        for parent in Graphs.inneighbors(g, cur)
-            parent in s.searched || continue
-            delete!(s.searched, parent)
-            push!(stack, parent)
-        end
+    # Go through `defs`, walk the dependency tree backwards and delete any entries in
+    # `s.searched` that we find.
+    for def in defs
+        _invalidate_search!(s, def)
     end
     return s
 end
@@ -574,7 +549,11 @@ function Base.setdiff!(s::IRStructureSearchBuffer{T}, ss...) where {T}
             end
         end
     end
-    return _invalidate_search!(s, idxs)
+    isempty(idxs) && return s
+    for idx in idxs
+        _invalidate_search!(s, idx)
+    end
+    return s
 end
 
 function Base.filter!(pred::F, s::IRStructureSearchBuffer{T}) where {F, T}
@@ -588,7 +567,28 @@ function Base.filter!(pred::F, s::IRStructureSearchBuffer{T}) where {F, T}
             append!(idxs, defs)
         end
     end
-    return _invalidate_search!(s, idxs)
+    isempty(idxs) && return s
+    for idx in idxs
+        _invalidate_search!(s, idx)
+    end
+    return s
+end
+
+function _invalidate_search!(s::IRStructureSearchBuffer, idx::Int32)
+    g = s.ir.dependency_graph
+    # Rewiring can detach old cached paths.
+    s.edge_version[] == g.outedge_version || return empty!(s.searched)
+    idx in s.searched || return
+    stack = Int32[idx]
+    delete!(s.searched, idx)
+    while !isempty(stack) && !isempty(s.searched)
+        for parent in Graphs.inneighbors(g, pop!(stack))
+            parent in s.searched || continue
+            delete!(s.searched, parent)
+            push!(stack, parent)
+        end
+    end
+    return nothing
 end
 
 # DFS postorder from `cur` that doesn't enter nodes in `searched`
@@ -619,7 +619,7 @@ function search_variables!(
     ir = buffer.ir
     idx = populate_ir!(ir, expr)
     idx in buffer.searched && return
-    isempty(buffer.searched) && (buffer.edge_version = ir.dependency_graph.outedge_version)
+    isempty(buffer.searched) && (buffer.edge_version[] = ir.dependency_graph.outedge_version)
 
     reachability = get_cached_idxs!(ir)
     empty!(reachability)

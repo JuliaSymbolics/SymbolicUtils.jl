@@ -48,8 +48,7 @@ Sparse polynomial over the atoms of one `expand` call. `monos[i]` is term `i`'s
 monomial — a sorted `Vector{UInt64}` of packed (varid, exp) pairs, only nonzero
 exponents stored — `coeffs[i]` its coefficient, `keys[i]` the `hash` of its
 monomial. The hash index in `pmul`/`_poly_add_into!` keeps live monomials
-distinct except for hash collisions. Canceled terms may remain until a sum
-is complete.
+distinct except for hash collisions.
 
 `pmul`/`ppow`/`pscale` may return an input unchanged (`p^1`, `p*1`).
 `_poly_add_into!` requires an owned accumulator, but can share monomials with
@@ -97,10 +96,21 @@ function _poly_add_into!(r::PackedPoly, index::Dict{UInt64, Int}, b::PackedPoly)
     for j in 1:nterms(b)
         idx = get(index, b.keys[j], 0)
         if idx != 0 && r.monos[idx] == b.monos[j]
-            c = _coeff_add(r.coeffs[idx], b.coeffs[j])
-            r.coeffs[idx] = c
-            # A later addend must not inherit a canceled coefficient's type.
-            _iszero(c) && delete!(index, b.keys[j])
+            r.coeffs[idx] = _coeff_add(r.coeffs[idx], b.coeffs[j])
+            if _iszero(r.coeffs[idx])
+                delete!(index, b.keys[j])
+                last_idx = nterms(r)
+                if idx != last_idx
+                    moved_key = r.keys[last_idx]
+                    r.monos[idx] = r.monos[last_idx]
+                    r.coeffs[idx] = r.coeffs[last_idx]
+                    r.keys[idx] = moved_key
+                    index[moved_key] = idx
+                end
+                pop!(r.monos)
+                pop!(r.coeffs)
+                pop!(r.keys)
+            end
         else
             push!(r.monos, b.monos[j])
             push!(r.coeffs, b.coeffs[j])
@@ -295,7 +305,7 @@ function _to_ppoly!(tab::PackedPolyTable{T}, expr::BasicSymbolic{T}, recurse::Bo
                         _isone(cv) || (tpoly = pscale(T, tpoly, cv))
                         _poly_add_into!(poly, index, tpoly)
                     end
-                    return _pdrop_zeros!(poly)
+                    return poly
                 end
                 AddMulVariant.MUL => begin
                     poly = pconst(T, _maybe_widen(coeff, widen))
@@ -326,7 +336,7 @@ function _to_ppoly!(tab::PackedPolyTable{T}, expr::BasicSymbolic{T}, recurse::Bo
                     for arg in restargs
                         _poly_add_into!(poly, index, _to_ppoly!(tab, arg, true, widen))
                     end
-                    return _pdrop_zeros!(poly)
+                    return poly
                 end
                 for arg in restargs
                     argpoly = _to_ppoly!(tab, arg, true, widen)

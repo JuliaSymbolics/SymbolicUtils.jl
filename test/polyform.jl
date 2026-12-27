@@ -390,6 +390,20 @@ end
     )
 end
 
+@testset "Packed polynomial accumulator cancellation" begin
+    r = SymbolicUtils.pzero(SymReal)
+    index = SymbolicUtils._poly_add_index(r)
+    term = SymbolicUtils.pvar(SymReal, 1)
+    negterm = SymbolicUtils.pscale(SymReal, term, -1)
+
+    for _ in 1:100
+        SymbolicUtils._poly_add_into!(r, index, term)
+        @test SymbolicUtils.nterms(r) == 1
+        SymbolicUtils._poly_add_into!(r, index, negterm)
+        @test SymbolicUtils.nterms(r) == 0
+    end
+end
+
 @testset "Rational{Int64} coefficient products that overflow Int64" begin
     @syms a b
     big_den = 1_000_000_000_000

@@ -17,6 +17,89 @@ const COMM_BACKTRACK_LIMIT = Ref(5)
 const COMM_BACKTRACK_BUDGET = Ref(2000)
 const COMM_BT_USED = TaskLocalValue{Base.RefValue{Int}}(() -> Ref(0))
 
+struct _PositionPermutations{T}
+    data::T
+    len::Int
+end
+
+struct _PositionPermutationState
+    positions::Vector{Int}
+end
+
+function _position_permutations(data, len::Integer)
+    return _PositionPermutations(data, Int(len))
+end
+
+Base.eltype(::Type{_PositionPermutations{T}}) where {T} = Vector{eltype(T)}
+Base.IteratorSize(::Type{<:_PositionPermutations}) = Base.HasLength()
+
+function Base.length(p::_PositionPermutations)
+    n = length(p.data)
+    len = p.len
+    0 <= len <= n || return 0
+    return Int(prod((n - len + 1):n; init = 1))
+end
+
+function _positions_result(p::_PositionPermutations, positions::Vector{Int})
+    return ([p.data[i] for i in positions], _PositionPermutationState(positions))
+end
+
+function Base.iterate(p::_PositionPermutations)
+    0 <= p.len <= length(p.data) || return nothing
+    return _positions_result(p, collect(1:(p.len)))
+end
+
+function Base.iterate(p::_PositionPermutations, state::_PositionPermutationState)
+    positions = _next_positions(state.positions, length(p.data))
+    positions === nothing && return nothing
+    return _positions_result(p, positions)
+end
+
+function _used_before(positions::Vector{Int}, x::Int, last::Int)
+    for i in 1:last
+        positions[i] == x && return true
+    end
+    return false
+end
+
+function _next_full_permutation(current::Vector{Int})
+    positions = copy(current)
+    i = length(positions) - 1
+    while i >= 1 && positions[i] >= positions[i + 1]
+        i -= 1
+    end
+    i == 0 && return nothing
+    j = length(positions)
+    while positions[i] >= positions[j]
+        j -= 1
+    end
+    positions[i], positions[j] = positions[j], positions[i]
+    reverse!(positions, i + 1)
+    return positions
+end
+
+function _next_positions(current::Vector{Int}, n::Int)
+    len = length(current)
+    len == 0 && return nothing
+    len == n && return _next_full_permutation(current)
+    positions = copy(current)
+    for i in len:-1:1
+        for candidate in (current[i] + 1):n
+            _used_before(positions, candidate, i - 1) && continue
+            positions[i] = candidate
+            for j in (i + 1):len
+                replacement = 1
+                while _used_before(positions, replacement, j - 1)
+                    replacement += 1
+                end
+                positions[j] = replacement
+            end
+            return positions
+        end
+    end
+    return nothing
+end
+
 # Matcher patterns with Slot, DefSlot and Segment
 
 # matches one term
@@ -554,7 +637,7 @@ macro rule(expr)
         Rule(
             $(QuoteNode(expr)),
             lhs_pattern,
-            matcher(lhs_pattern, permutations),
+            matcher(lhs_pattern, _position_permutations),
             __MATCHES__ -> $(makeconsequent(rhs)),
             rule_depth($lhs_term)
         )
@@ -663,11 +746,11 @@ macro acrule(expr)
         rule = Rule(
             $(QuoteNode(expr)),
             lhs_pattern,
-            matcher(lhs_pattern, permutations),
+            matcher(lhs_pattern, _position_permutations),
             __MATCHES__ -> $(makeconsequent(rhs)),
             rule_depth($lhs_term)
         )
-        ACRule(permutations, rule, $arity)
+        ACRule(_position_permutations, rule, $arity)
     end
 end
 

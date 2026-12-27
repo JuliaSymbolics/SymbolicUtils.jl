@@ -1,5 +1,5 @@
 using SymbolicUtils
-using SymbolicUtils: unwrap_const, BasicSymbolic, vartype, Term, SymReal
+using SymbolicUtils: unwrap_const, BasicSymbolic, vartype, Term, SymReal, Sym, add_worker, isconst
 using Test
 include("utils.jl")
 
@@ -75,6 +75,70 @@ end
     @test res3 === (d, c, a, b) || res3 === (d, c, b, a)
     res4 = r6(c * (a + b) + d)
     @test res4 === (d, c, a, b) || res4 === (d, c, b, a)
+end
+
+
+@testset "Position permutations" begin
+    function permutation_oracle(data, len)
+        n = length(data)
+        len == 0 && return [eltype(data)[]]
+        (len < 0 || len > n) && return Vector{eltype(data)}[]
+        out = Vector{Vector{eltype(data)}}()
+        used = falses(n)
+        acc = Vector{eltype(data)}(undef, len)
+        function recurse(pos)
+            if pos > len
+                push!(out, copy(acc))
+                return
+            end
+            for i in 1:n
+                used[i] && continue
+                used[i] = true
+                acc[pos] = data[i]
+                recurse(pos + 1)
+                used[i] = false
+            end
+        end
+        recurse(1)
+        return out
+    end
+
+    for n in 0:5, len in -1:min(n + 1, 5)
+        data = collect(1:n)
+        itr = SymbolicUtils._position_permutations(data, len)
+        expected = permutation_oracle(data, len)
+        @test collect(itr) == expected
+        @test length(itr) == length(expected)
+    end
+
+    struct CountedElement
+        x::Int
+        count::Base.RefValue{Int}
+    end
+    Base.:(==)(x::CountedElement, y::CountedElement) = (x.count[] += 1; x.x == y.x)
+
+    count = Ref(0)
+    data = [CountedElement(i, count) for i in 1:1024]
+    itr = SymbolicUtils._position_permutations(data, 2)
+    @test iterate(itr) !== nothing
+    @test count[] == 0
+    iterate(itr)
+    @test (@allocated iterate(itr)) < 512
+end
+
+@testset "AC first match on wide sums stays cheap" begin
+    n = 64_000
+    xs = [Sym{SymReal}(Symbol(:acwide, i); type = Real) for i in 1:n]
+    ex = add_worker(SymReal, xs)
+    r = @acrule +(~a, ~b) => 1
+    res = r(ex)
+    resargs = collect(arguments(res))
+    exargs = collect(arguments(ex))
+    @test length(resargs) == n - 1
+    @test isconst(resargs[1]) && unwrap_const(resargs[1]) == 1
+    @test all(resargs[2:end] .=== exargs[3:end])
+    r(ex)
+    @test (@allocated r(ex)) < 1_000_000
 end
 
 # Nested AC matching must backtrack when a continuation fails (depth-2).

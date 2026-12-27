@@ -1,4 +1,4 @@
-using SymbolicUtils: OrderedDiGraph, AdjView, OrderedDiGraphEdgeIter
+using SymbolicUtils: OrderedDiGraph, AdjView, OrderedDiGraphEdgeIter, _set_new_vertex_outneighbors!
 using Graphs
 using Test
 using JET
@@ -126,6 +126,7 @@ end
     g = OrderedDiGraph{Int}(4)
     @test_opt add_vertex!(g)
     @test_opt add_edge!(g, 1, 3)
+    @test_opt _set_new_vertex_outneighbors!(g, 5, [1, 2, 3])
 end
 
 @testset "JET: copy, ==, zero" begin

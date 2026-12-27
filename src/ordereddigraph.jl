@@ -324,8 +324,6 @@ function Graphs.add_edge!(g::OrderedDiGraph{T}, e::Graphs.Edge{T}) where {T}
     (s in verts && d in verts) || return false
 
     @inbounds entry = g.fadjlist[s]
-    @inbounds bentry = g.badjlist[d]
-
     if entry isa Vector{T}
         push!(entry, d)
     else
@@ -340,6 +338,12 @@ function Graphs.add_edge!(g::OrderedDiGraph{T}, e::Graphs.Edge{T}) where {T}
     end
 
     g.ne += 1
+    _add_badjlist_entry!(g, d, s)
+    return true
+end
+
+@inline function _add_badjlist_entry!(g::OrderedDiGraph{T}, d::T, s::T) where {T}
+    @inbounds bentry = g.badjlist[d]
     # Record s in badjlist[d] only if not already present (deduplication).
     if !_fin(bentry, s)
         if bentry isa Set{T}
@@ -355,7 +359,17 @@ function Graphs.add_edge!(g::OrderedDiGraph{T}, e::Graphs.Edge{T}) where {T}
             end
         end
     end
-    return true
+    return nothing
+end
+
+# Take ownership of the ordered neighbor vector of a newly added vertex.
+function _set_new_vertex_outneighbors!(g::OrderedDiGraph{T}, s::T, neighbors::Vector{T}) where {T}
+    g.fadjlist[s] = neighbors
+    g.ne += length(neighbors)
+    for d in neighbors
+        _add_badjlist_entry!(g, d, s)
+    end
+    return nothing
 end
 
 function Graphs.add_edge!(g::OrderedDiGraph{T}, s::Integer, d::Integer) where {T}

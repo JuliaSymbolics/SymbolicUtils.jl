@@ -285,6 +285,8 @@ end
         @test count(==(x_idx), nbors) == 2
         @test nbors[2] == x_idx
         @test nbors[4] == x_idx
+        @test collect(Graphs.inneighbors(ir.dependency_graph, x_idx)) == [arr_idx]
+        @test Graphs.ne(ir.dependency_graph) == 4
     end
 
     @testset "After replace_node! (symbolic op)" begin
@@ -475,6 +477,23 @@ end
     irsub = IRSubstituter{true}(ir, rules)
     sub = SU.Substituter{true}(rules)
     @test isequal(irsub(expr), sub(expr))
+
+    @testset "Chained substitution" begin
+        n = 16
+        xs = [SU.Sym{SymReal}(Symbol(:chain_, i); type = Real) for i in 1:n]
+        ir = IRStructure{SymReal}()
+        rules = Dict{BasicSymbolic{SymReal}, BasicSymbolic{SymReal}}()
+        reference = empty(rules)
+        irsub = IRSubstituter{false}(ir, rules)
+        for k in (n - 2):-1:1
+            rhs = 2 * xs[k + 1] - xs[k + 2]
+            reference[xs[k]] = SU.Substituter{false}(reference)(rhs)
+            result = rules[xs[k]] = irsub(rhs)
+            @test isequal(result, reference[xs[k]])
+            @test collect(Graphs.outneighbors(ir.dependency_graph, ir[result])) ==
+                [ir[arg] for arg in arguments(result)]
+        end
+    end
 
     @testset "On dependent variables" begin
         @syms t foo(..)

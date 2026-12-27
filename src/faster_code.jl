@@ -4,7 +4,7 @@ include("stackdict.jl")
 
 # NOTE:
 # StackDict is an ordered container that tracks insertion order via a Vector of keys,
-# allowing checkpointing by recording the last inserted key and rolling back to that
+# allowing checkpointing by recording the stack length and rolling back to that
 # state by popping entries in reverse order.
 
 # NOTE:
@@ -174,7 +174,7 @@ function get_allocator!(cs::CodegenState, @nospecialize(default))
     return result
 end
 
-const CodegenBookmarkT = Int32
+const CodegenBookmarkT = Int
 
 """
     $TYPEDSIGNATURES
@@ -183,7 +183,7 @@ Return a bookmark for `cs`, typically used to introduce new scopes and end them 
 [`rollback!`](@ref).
 """
 function bookmark(cs::CodegenState)
-    return isempty(cs.cache) ? zero(Int32) : lastindex(cs.cache)
+    return length(cs.cache)
 end
 
 """
@@ -199,14 +199,11 @@ The supported way to obtain `bm` is as the bookmark returned by
 this function so scoped identifiers are no longer visible from the enclosing `CodegenState`.
 """
 function rollback!(cs::CodegenState, bm::CodegenBookmarkT)
-    last_cache_key = bm
-    if iszero(last_cache_key)
+    if iszero(bm)
         empty!(cs.cache)
     else
-        k = lastindex(cs.cache)
-        while k != last_cache_key
-            delete!(cs.cache, k)
-            k = lastindex(cs.cache)
+        while length(cs.cache) > bm
+            delete!(cs.cache, lastindex(cs.cache))
         end
     end
     return cs
@@ -389,7 +386,7 @@ The code generation in this function does not need to handle checking if `expr` 
 function codegen_function! end
 
 function hoist_invariant_arrays!(cs::CodegenState{T}, ex::BasicSymbolic{T}) where {T}
-    invariant(x) = !SymbolicUtils.query(SymbolicUtils._is_index_variable, cs.ir, x; recurse = x -> iscall(x) && !SymbolicUtils.isarrayop(x))
+    invariant(x) = !SymbolicUtils.query(_is_index_variable, cs.ir, x; recurse = x -> iscall(x) && !binds_array_indices(x))
     @match ex begin
         BSImpl.Term(; f, args) && if f === getindex end => begin
             arr = args[1]
@@ -407,18 +404,34 @@ function hoist_invariant_arrays!(cs::CodegenState{T}, ex::BasicSymbolic{T}) wher
     return nothing
 end
 
+function loop_index_dependent!(memo::Dict{Int32, Bool}, predicate::F, ir::IRStructure, idx::Int32) where {F}
+    cached = get(memo, idx, nothing)
+    cached === nothing || return cached
+
+    expr = ir[idx]
+    dependent = predicate(expr)
+    if !dependent && iscall(expr) && !binds_array_indices(expr)
+        for arg in Graphs.outneighbors(ir.dependency_graph, idx)
+            if loop_index_dependent!(memo, predicate, ir, arg)
+                dependent = true
+                break
+            end
+        end
+    end
+    return memo[idx] = dependent
+end
+
 # Hide the entries of `cs.cache` generated inside an enclosing array loop that depend on
 # its index variables, and return them so they can be restored.
-function hide_loop_dependent!(cs::CodegenState{T}) where {T}
+function hide_loop_dependent!(cs::CodegenState, predicate::F = _is_index_variable) where {F}
     hidden = Pair{Int32, Symbol}[]
     cs.loop_start < 0 && return hidden
-    recurse(x) = iscall(x) && !SymbolicUtils.isarrayop(x)
+    memo = Dict{Int32, Bool}()
     cache = cs.cache
     for pos in (cs.loop_start + 1):length(cache)
         k = cache.keys[pos]
         haskey(cache.dict, k) || continue
-        SymbolicUtils.isarrayop(cs.ir[k]) && continue
-        SymbolicUtils.query_multiple(SymbolicUtils._is_index_variable, cs.ir, (k,); recurse) || continue
+        loop_index_dependent!(memo, predicate, cs.ir, k) || continue
         push!(hidden, k => hide!(cache, k))
     end
     return hidden

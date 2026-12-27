@@ -136,6 +136,25 @@ end
     @test Base.invokelatest(g, fill(3.0, 20), ones(20)) == fill(3.0, 20)
 end
 
+@testset "Nested ArrayOp restores a reused index binding after writing into a view" begin
+    @syms x[1:3] w[1:3] observe(::Number)::Real
+    xs, ws = [2.0, 5.0, 11.0], [3.0, 7.0, 13.0]
+
+    @testset "Block width $width" for (width, rewrites) in (
+            (3, Dict{Any, Any}()), (1, Dict{Any, Any}(:scalarize_single_element_regions => false)),
+        )
+        block = @arrayop (j,) observe(x[j]) * w[j] j in 1:width
+        make_with_scalar(value) = @makearray a[1:17] begin
+            a[1:1] => [value]
+            a[(18 - width):17] => block
+        end
+        maker = @arrayop (i,) SU.term(sum, make_with_scalar(x[i]); type = Real, shape = SU.ShapeVecT()) i in 1:3
+        fn = Func([x, w, observe], [], maker)
+        f = eval(Code.fast_toexpr(fn, IRStructure{SymReal}(), rewrites))
+        @test Base.invokelatest(f, xs, ws, one) == xs .+ sum(ws[1:width])
+    end
+end
+
 @testset "a nested zero fill clears the parent's buffer" begin
     @syms p[1:20]::Real buf[1:20]::Real
     a = @arrayop (i,) sin(p[i])

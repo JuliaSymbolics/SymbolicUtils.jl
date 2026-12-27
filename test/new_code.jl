@@ -7,12 +7,49 @@ using SparseArrays
 using ReverseDiff
 using LinearAlgebra
 
-using SymbolicUtils: Const
+using SymbolicUtils: BasicSymbolic, Const
 import SymbolicUtils: replace_node!
 using Moshi.Match: @match
 import SymbolicUtils.BasicSymbolicImpl as BSImpl
 
 test_repr(a, b) = @test repr(Base.remove_linenums!(a)) == repr(Base.remove_linenums!(b))
+
+codegen_chain_step(x) = x + 1
+
+function codegen_scalar_chain(x, depth)
+    for _ in 1:depth
+        x = SymbolicUtils.term(codegen_chain_step, x; type = Real, shape = SymbolicUtils.ShapeVecT())
+    end
+    return x
+end
+
+@testset "Nested ArrayOp classifies shared cache dependencies once" begin
+    @syms x[1:3] w[1:3]
+    depth = 128
+    idx = SymbolicUtils.idxs_for_arrayop(SymReal)[1]
+    chain = codegen_scalar_chain(x[idx], depth)
+    ir = IRStructure{SymReal}()
+    block = Expr(:block)
+    cs = Code.CodegenState(block, block, ir)
+    cs.loop_start = 0
+    cs(chain)
+
+    classified = IdDict{BasicSymbolic{SymReal}, Int}()
+    function classify(expr)
+        classified[expr] = get(classified, expr, 0) + 1
+        return SymbolicUtils._is_index_variable(expr)
+    end
+    hidden = @inferred Code.hide_loop_dependent!(cs, classify)
+    @test length(hidden) == depth + 1
+    @test all(isone, values(classified))
+
+    inner = @arrayop (j,) w[j]^2
+    outer = @arrayop (i,) atan(codegen_scalar_chain(x[i], depth), sum(inner))
+    fn = Func([x, w], [], outer)
+    f = eval(Code.fast_toexpr(fn, IRStructure{SymReal}(), Dict{Any, Any}()))
+    xs, ws = [2.0, 5.0, 11.0], [3.0, 7.0, 13.0]
+    @test Base.invokelatest(f, xs, ws) ≈ atan.(xs .+ depth, sum(abs2, ws))
+end
 
 @testset "Code" begin
     @syms a b c d e p q t x(t) y(t) z(t)

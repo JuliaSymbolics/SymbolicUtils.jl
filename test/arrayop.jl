@@ -579,3 +579,18 @@ SymbolicUtils.promote_shape(::typeof(nested_total), sh) = SymbolicUtils.ShapeVec
     @test Base.invokelatest(eval(toexpr(fn)), xs, ws) ≈ expected
     @test Base.invokelatest(eval(Code.fast_toexpr(fn, SymbolicUtils.IRStructure{SymReal}(), Dict{Any, Any}())), xs, ws) ≈ expected
 end
+
+@testset "ArrayOp infers its range through a broadcast" begin
+    @syms x[1:3] y[1:3]
+    xs, ys = [2.0, 5.0, 11.0], [3.0, 7.0, 13.0]
+    row_sums = [sum(xi .+ ys) for xi in xs]
+    rows = @arrayop (i,) sum(x[i] .+ y)
+    fn = Func([x, y], [], rows)
+    @test Base.invokelatest(eval(toexpr(fn)), xs, ys) == row_sums
+    @test Base.invokelatest(eval(Code.fast_toexpr(fn, SymbolicUtils.IRStructure{SymReal}(), Dict{Any, Any}())), xs, ys) == row_sums
+
+    inner = @arrayop (j,) nested_total(x[j] .+ y)
+    outer = @arrayop (i,) atan(nested_total(x[i] .+ y), nested_total(inner))
+    fn = Func([x, y], [], outer)
+    @test Base.invokelatest(eval(Code.fast_toexpr(fn, SymbolicUtils.IRStructure{SymReal}(), Dict{Any, Any}())), xs, ys) ≈ atan.(row_sums, sum(row_sums))
+end

@@ -122,7 +122,8 @@ function _poly_add_into!(r::PackedPoly, index::_PolyAddIndex, b::PackedPoly)
             r.monos[slot] == mono && (idx = slot)
         elseif slot < 0
             bucket = index.collisions[key]
-            for (pos, i) in enumerate(bucket)
+            for pos in length(bucket):-1:1
+                i = bucket[pos]
                 if r.monos[i] == mono
                     idx = i
                     bucket_pos = pos

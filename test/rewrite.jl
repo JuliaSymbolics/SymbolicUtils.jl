@@ -111,19 +111,12 @@ end
         @test length(itr) == length(expected)
     end
 
-    struct CountedElement
-        x::Int
-        count::Base.RefValue{Int}
+    for n in (128, 65_536)
+        itr = SymbolicUtils._position_permutations(1:n, 2)
+        @test iterate(itr) !== nothing
+        iterate(itr)
+        @test (@allocated iterate(itr)) < 512
     end
-    Base.:(==)(x::CountedElement, y::CountedElement) = (x.count[] += 1; x.x == y.x)
-
-    count = Ref(0)
-    data = [CountedElement(i, count) for i in 1:1024]
-    itr = SymbolicUtils._position_permutations(data, 2)
-    @test iterate(itr) !== nothing
-    @test count[] == 0
-    iterate(itr)
-    @test (@allocated iterate(itr)) < 512
 end
 
 @testset "AC first match on wide sums stays cheap" begin

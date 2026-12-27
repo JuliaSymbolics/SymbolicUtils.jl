@@ -108,7 +108,6 @@ end
         itr = SymbolicUtils._position_permutations(data, len)
         expected = permutation_oracle(data, len)
         @test collect(itr) == expected
-        @test length(itr) == length(expected)
     end
 
     for n in (128, 65_536)

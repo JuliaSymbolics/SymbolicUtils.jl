@@ -7,7 +7,6 @@ using JET
     @test_opt iterate(itr)
     state = iterate(itr)[2]
     @test_opt iterate(itr, state)
-    @test_opt length(itr)
 
     full = SymbolicUtils._position_permutations(1:4, 4)
     @test_opt iterate(full)

@@ -31,14 +31,7 @@ function _position_permutations(data, len::Integer)
 end
 
 Base.eltype(::Type{_PositionPermutations{T}}) where {T} = Vector{eltype(T)}
-Base.IteratorSize(::Type{<:_PositionPermutations}) = Base.HasLength()
-
-function Base.length(p::_PositionPermutations)
-    n = length(p.data)
-    len = p.len
-    0 <= len <= n || return 0
-    return Int(prod((n - len + 1):n; init = 1))
-end
+Base.IteratorSize(::Type{<:_PositionPermutations}) = Base.SizeUnknown()
 
 function _positions_result(p::_PositionPermutations, positions::Vector{Int})
     return ([p.data[i] for i in positions], _PositionPermutationState(positions))

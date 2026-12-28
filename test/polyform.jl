@@ -479,6 +479,37 @@ end
     SymbolicUtils._poly_add_into!(r, index, SymbolicUtils.pscale(SymReal, a, -(1 + δ)))
     SymbolicUtils._pdrop_zeros!(r)
     @test isequal(SymbolicUtils._from_ppoly(tab, r), y + z - δ * x)
+
+    seed() = SymbolicUtils.PackedPoly{SymReal}(
+        [only(a.monos), only(b.monos), only(a.monos), only(c.monos)],
+        Number[2, 1, -1, 1], fill(key, 4)
+    )
+    r = seed()
+    index = SymbolicUtils._poly_add_index(r)
+    addend = SymbolicUtils.PackedPoly{SymReal}(
+        [only(c.monos), only(a.monos)], Number[-1, -(1 + δ)], fill(key, 2)
+    )
+    SymbolicUtils._poly_add_into!(r, index, addend)
+    SymbolicUtils._pdrop_zeros!(r)
+    @test isequal(SymbolicUtils._from_ppoly(tab, r), y - δ * x)
+
+    r = seed()
+    index = SymbolicUtils._poly_add_index(r)
+    c.keys[1] = key
+    SymbolicUtils._poly_add_into!(r, index, SymbolicUtils.pscale(SymReal, c, -1))
+    SymbolicUtils._poly_add_into!(r, index, SymbolicUtils.pscale(SymReal, a, -(1 + δ)))
+    SymbolicUtils._pdrop_zeros!(r)
+    @test isequal(SymbolicUtils._from_ppoly(tab, r), y)
+
+    r = SymbolicUtils.pscale(SymReal, a, 2)
+    index = SymbolicUtils._poly_add_index(r)
+    addend = SymbolicUtils.PackedPoly{SymReal}(
+        [only(a.monos), only(a.monos)], Number[-2, 3], fill(key, 2)
+    )
+    SymbolicUtils._poly_add_into!(r, index, addend)
+    @test index.live == 1
+    @test index.slots[key] == 1
+    @test r.coeffs == Number[3]
 end
 
 @testset "Rational{Int64} coefficient products that overflow Int64" begin

@@ -112,34 +112,49 @@ end
 
 # In-place add: r += b. Slot -1 denotes a collision bucket.
 function _poly_add_into!(r::PackedPoly, index::_PolyAddIndex, b::PackedPoly)
+    canceled_keys = nothing
     for j in 1:nterms(b)
         key = b.keys[j]
         mono = b.monos[j]
         slot = get(index.slots, key, 0)
         idx = slot > 0 ? slot : (slot < 0 ? last(index.collisions[key]) : 0)
         if idx != 0 && r.monos[idx] == mono
+            was_zero = _iszero(r.coeffs[idx])
             r.coeffs[idx] = _coeff_add(r.coeffs[idx], b.coeffs[j])
             if _iszero(r.coeffs[idx])
-                index.live -= 1
-                if slot > 0
-                    delete!(index.slots, key)
-                else
-                    bucket = index.collisions[key]
-                    pop!(bucket)
-                    if length(bucket) == 1
-                        index.slots[key] = only(bucket)
-                        delete!(index.collisions, key)
-                    elseif isempty(bucket)
-                        delete!(index.collisions, key)
-                        delete!(index.slots, key)
-                    end
+                if !was_zero
+                    index.live -= 1
+                    canceled_keys === nothing && (canceled_keys = UInt64[])
+                    push!(canceled_keys, key)
                 end
+            elseif was_zero
+                index.live += 1
             end
         else
             push!(r.monos, mono)
             push!(r.coeffs, b.coeffs[j])
             push!(r.keys, key)
             _insert_poly_add_slot!(index, key, slot, nterms(r))
+        end
+    end
+    if canceled_keys !== nothing
+        for key in canceled_keys
+            slot = get(index.slots, key, 0)
+            if slot > 0 && _iszero(r.coeffs[slot])
+                delete!(index.slots, key)
+            elseif slot < 0
+                bucket = index.collisions[key]
+                while !isempty(bucket) && _iszero(r.coeffs[last(bucket)])
+                    pop!(bucket)
+                end
+                if length(bucket) == 1
+                    index.slots[key] = only(bucket)
+                    delete!(index.collisions, key)
+                elseif isempty(bucket)
+                    delete!(index.collisions, key)
+                    delete!(index.slots, key)
+                end
+            end
         end
     end
     return r

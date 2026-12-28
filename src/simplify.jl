@@ -4,6 +4,8 @@ _normalize_integral_rationals(x) = x
 mutable struct RationalNormalizationMemo{T}
     remaining::Int
     cache::Union{Nothing, IdDict{BasicSymbolic{T}, BasicSymbolic{T}}}
+
+    RationalNormalizationMemo{T}() where {T} = new{T}(8, nothing)
 end
 
 function _normalize_integral_rational_leaf(x::BasicSymbolic{T}) where {T}
@@ -16,7 +18,7 @@ end
 
 function _normalize_integral_rationals(x::BasicSymbolic{T}) where {T}
     iscall(x) || return _normalize_integral_rational_leaf(x)
-    return _normalize_integral_rationals(x, RationalNormalizationMemo{T}(8, nothing))
+    return _normalize_integral_rationals(x, RationalNormalizationMemo{T}())
 end
 
 function _normalize_integral_rationals(

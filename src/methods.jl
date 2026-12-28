@@ -1504,10 +1504,6 @@ function _copy_broadcast!(buffer::BroadcastBuffer{T}, bc::Broadcast.Broadcasted{
     return BSImpl.ArrayOp{T}(output_idxs, expr, +, term; type, shape = sh)
 end
 
-@noinline function _throw_unequal_lengths(x, y)
-    throw(ArgumentError(LazyString("Arguments must have equal lengths. Got arguments with shapes ", x, " and ", y, ".")))
-end
-
 function promote_shape(::typeof(LinearAlgebra.dot), sha::ShapeT, shb::ShapeT)
     @nospecialize sha shb
     if sha isa ShapeVecT && shb isa ShapeVecT

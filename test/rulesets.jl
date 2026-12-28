@@ -5,6 +5,47 @@ using SymbolicUtils: Const, getdepth, Rewriters, Sym, Term, term, unwrap_const
 
 include("utils.jl")
 
+@testset "Normalize integral rationals in shared expressions" begin
+    normalize(x) = simplify(x; rewriter = identity, simplify_fractions = false)
+    @test normalize(4 // 2) === 2
+    @test normalize(3 // 2) === 3 // 2
+
+    for T in (SymReal, SafeReal, TreeReal)
+        x = Sym{T}(:x; type = Real)
+        y = Sym{T}(:y; type = Real)
+        call(args...) = term(hypot, args...; vartype = T, type = Real, shape = SymbolicUtils.ShapeVecT())
+        plain = call(x, y)
+        @test normalize(plain) === plain
+        empty = term(tuple; vartype = T, type = Tuple{})
+        @test normalize(empty) === empty
+
+        branch(tag, literal) = setmetadata(call(x, literal, 3 // 2), Int, tag)
+        left, right = branch(:left, 4 // 2), branch(:right, 4 // 2)
+        dag = call(left, right)
+        expected = call(branch(:left, 2), branch(:right, 2))
+        for _ in 1:12
+            dag = call(dag, dag)
+            expected = call(expected, expected)
+        end
+        root = normalize(setmetadata(dag, Int, :root))
+        @test isequal(root, expected)
+        @test getmetadata(root, Int) === :root
+        result = root
+        for _ in 1:12
+            args = arguments(result)
+            @test args[1] === args[2]
+            result = args[1]
+        end
+        a, b = arguments(result)
+        @test getmetadata(a, Int) === :left
+        @test getmetadata(b, Int) === :right
+        @test unwrap_const(arguments(a)[2]) === 2
+        @test unwrap_const(arguments(b)[3]) === 3 // 2
+        @test unwrap_const(arguments(left)[2]) === 2 // 1
+        @test normalize(root) === root
+    end
+end
+
 @testset "Exact rational powers in simplification" begin
     @syms x
     literal_power = term(^, 2, 1 // 2)

@@ -57,6 +57,14 @@ end
         1 + a + b + c + d + a * b + a * c + a * d + b * c + b * d + c * d +
             a * b * c + a * b * d + a * c * d + b * c * d + a * b * c * d
     )
+
+    # packed-polynomial regressions (#1308): the float or rational factor must
+    # promote the coefficient before the large integers multiply.
+    @syms x y
+    @test isequal(expand(term(*, 1.0, x, Int64(1) << 62, 4)), (Float64(2)^64) * x)
+    @test isequal(expand(term(*, 1 // 1, x, Int64(1) << 62, 4)), big(2)^64 * x)
+    @test isequal(expand((1.0e-310 * x + 1.0e-310 * y) / 1.0e-310), x + y)
+    @test isequal(expand(x^(Int64(1) << 32)), x^(Int64(1) << 32))
 end
 
 @testset "simplify_fractions with quick-cancel" begin

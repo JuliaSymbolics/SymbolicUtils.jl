@@ -30,12 +30,19 @@ function var_id!(t::PackedPolyTable{T}, x::BasicSymbolic{T})::Int where {T}
     end
 end
 
+struct _PackedExponentOverflow <: Exception
+end
+
+function Base.showerror(io::IO, ::_PackedExponentOverflow)
+    return print(io, "monomial exponent out of range")
+end
+
 # Pack (varid, exp) into one UInt64: varid in the high 32 bits, exp in the low
 # 32. varid is bounded by distinct atoms; exp is non-negative (negative powers
 # are routed to atoms by _to_ppoly!). Must throw rather than mask on e > 2^32:
 # a masked exponent silently drops or corrupts the variable.
 @inline function _pack_var(vid::Integer, e::Integer)::UInt64
-    (e < 0 || e > 0xffffffff) && throw(OverflowError("monomial exponent out of range"))
+    (e < 0 || e > 0xffffffff) && throw(_PackedExponentOverflow())
     return (UInt64(vid) << 32) | UInt64(e)
 end
 @inline _unpack_var(u::UInt64)::Int = Int(u >> 32)
@@ -118,10 +125,20 @@ function _padd_into!(r::PackedPoly, index::Dict{UInt64, Int}, b::PackedPoly)
     return r
 end
 
-# multiply all coefficients by `c` (fresh coeff vector)
+# multiply all coefficients by `c` (fresh coeff vector). Only the exact `Int`
+# one is the identity on every coefficient type without promotion; `1.0` or
+# `1//1` would otherwise be dropped and leave later integer products wrapping
+# to zero instead of promoting or throwing toward the widened retry.
 function pscale(::Type{T}, p::PackedPoly, c) where {T}
-    _isone(c) && return p
+    (c isa Integer && _isone(c)) && return p
     r = PackedPoly{T}(copy(p.monos), Number[_coeff_mul(x, c) for x in p.coeffs], copy(p.keys))
+    _pdrop_zeros!(r)
+    return r
+end
+
+# divide all coefficients by a constant without forming `1 / d` first
+function _pdivide_const(::Type{T}, p::PackedPoly, d) where {T}
+    r = PackedPoly{T}(copy(p.monos), Number[_coeff_div(x, d) for x in p.coeffs], copy(p.keys))
     _pdrop_zeros!(r)
     return r
 end
@@ -278,6 +295,39 @@ Base.@nospecializeinfer function _coeff_add(
     return a + b
 end
 
+# Per-coefficient division mirrors `_to_poly!`: exact numerator over exact
+# denominator keeps rational arithmetic, otherwise a plain division, so a
+# subnormal denominator divides each small numerator instead of overflowing
+# through `1 / d` before any scaling.
+Base.@nospecializeinfer function _coeff_div(
+        @nospecialize(a::Number), @nospecialize(b::Number)
+    )
+    if a isa Union{Integer, Rational} && b isa Union{Integer, Rational}
+        if a isa Int64
+            b isa Int64 && return a // b
+            b isa Rational{Int64} && return a // b
+        elseif a isa Rational{Int64}
+            b isa Int64 && return a // b
+            b isa Rational{Int64} && return a // b
+        end
+        return a // b
+    end
+    if a isa Int64
+        b isa Int64 && return a / b
+        b isa Rational{Int64} && return a / b
+        b isa Float64 && return a / b
+    elseif a isa Rational{Int64}
+        b isa Int64 && return a / b
+        b isa Rational{Int64} && return a / b
+        b isa Float64 && return a / b
+    elseif a isa Float64
+        b isa Int64 && return a / b
+        b isa Rational{Int64} && return a / b
+        b isa Float64 && return a / b
+    end
+    return a / b
+end
+
 # --- BasicSymbolic <-> PackedPoly conversion -------------------------------
 # `_to_ppoly!` must classify subexpressions as polynomial structure or opaque
 # atoms exactly as `_to_poly!` does; the two must change together.
@@ -298,7 +348,7 @@ function _to_ppoly!(tab::PackedPolyTable{T}, expr::BasicSymbolic{T}, recurse::Bo
                     for (k, v) in dict
                         tpoly = _to_ppoly!(tab, k, recurse, widen)
                         cv = _maybe_widen(v, widen)
-                        _isone(cv) || (tpoly = pscale(T, tpoly, cv))
+                        (cv isa Integer && _isone(cv)) || (tpoly = pscale(T, tpoly, cv))
                         poly = padd(T, poly, tpoly)
                     end
                     return poly
@@ -342,8 +392,7 @@ function _to_ppoly!(tab::PackedPolyTable{T}, expr::BasicSymbolic{T}, recurse::Bo
             if isconst(den)
                 npoly = _to_ppoly!(tab, num, recurse, widen)
                 d = _maybe_widen(unwrap_const(den), widen)
-                c = d isa Union{Integer, Rational} ? (1 // d) : (1 / d)
-                return pscale(T, npoly, c)
+                return _pdivide_const(T, npoly, d)
             end
             if recurse
                 expr = BSImpl.Div{T}(expand(num), expand(den), false; type, shape)

@@ -1,28 +1,33 @@
 import NaNMath
 import SpecialFunctions: gamma, loggamma, erf, erfc, erfcinv, erfi, erfcx,
-                         dawson, digamma, trigamma, invdigamma, polygamma,
-                         airyai, airyaiprime, airybi, airybiprime, besselj0,
-                         besselj1, bessely0, bessely1, besselj, bessely, besseli,
-                         besselk, hankelh1, hankelh2, polygamma, beta, logbeta, expint,
-                         expinti, sinint, cosint
+    dawson, digamma, trigamma, invdigamma, polygamma,
+    airyai, airyaiprime, airybi, airybiprime, besselj0,
+    besselj1, bessely0, bessely1, besselj, bessely, besseli,
+    besselk, hankelh1, hankelh2, polygamma, beta, logbeta, expint,
+    expinti, sinint, cosint
 
-const monadic = [deg2rad, rad2deg, asind, log1p, acsch,
-                 acos, asec, acosh, acsc, cscd, log, tand, log10, csch, asinh,
-                 abs2, cosh, sin, cos, atan, cospi, cbrt, acosd, acoth, acotd,
-                 asecd, exp, acot, sqrt, sind, sinpi, asech, log2, tan, exp10,
-                 sech, coth, asin, cotd, cosd, sinh, abs, csc, tanh, secd,
-                 atand, sec, acscd, cot, exp2, expm1, atanh, gamma,
-                 loggamma, erf, erfc, erfcinv, erfi, erfcx, dawson, digamma,
-                 trigamma, invdigamma, polygamma, airyai, airyaiprime, airybi,
-                 airybiprime, besselj0, besselj1, bessely0, bessely1, isfinite,
-                 NaNMath.sin, NaNMath.cos, NaNMath.tan, NaNMath.asin, NaNMath.acos,
-                 NaNMath.acosh, NaNMath.atanh, NaNMath.log, NaNMath.log2,
-                 NaNMath.log10, NaNMath.lgamma, NaNMath.log1p, NaNMath.sqrt, sign,
-                 signbit, ceil, floor, factorial, expint, expinti, sinint, cosint]
+const monadic = [
+    deg2rad, rad2deg, asind, log1p, acsch,
+    acos, asec, acosh, acsc, cscd, log, tand, log10, csch, asinh,
+    abs2, cosh, sin, cos, atan, cospi, cbrt, acosd, acoth, acotd,
+    asecd, exp, acot, sqrt, sind, sinpi, asech, log2, tan, exp10,
+    sech, coth, asin, cotd, cosd, sinh, abs, csc, tanh, secd,
+    atand, sec, acscd, cot, exp2, expm1, atanh, gamma,
+    angle, cis, cispi, hypot,
+    loggamma, erf, erfc, erfcinv, erfi, erfcx, dawson, digamma,
+    trigamma, invdigamma, polygamma, airyai, airyaiprime, airybi,
+    airybiprime, besselj0, besselj1, bessely0, bessely1, isfinite,
+    NaNMath.sin, NaNMath.cos, NaNMath.tan, NaNMath.asin, NaNMath.acos,
+    NaNMath.acosh, NaNMath.atanh, NaNMath.log, NaNMath.log2,
+    NaNMath.log10, NaNMath.lgamma, NaNMath.log1p, NaNMath.sqrt, sign,
+    signbit, ceil, floor, factorial, expint, expinti, sinint, cosint,
+]
 
-const diadic = [max, min, hypot, atan, NaNMath.atanh, mod, rem, copysign,
-                besselj, bessely, besseli, besselk, hankelh1, hankelh2,
-                polygamma, beta, logbeta, NaNMath.pow, expint]
+const diadic = [
+    max, min, hypot, atan, NaNMath.atanh, mod, rem, copysign,
+    besselj, bessely, besseli, besselk, hankelh1, hankelh2,
+    polygamma, beta, logbeta, NaNMath.pow, expint,
+]
 const previously_declared_for = Set([])
 
 const basic_monadic = [-, +]
@@ -52,19 +57,55 @@ end
     end
 end
 
-assert_like(@nospecialize(f), @nospecialize(T)) = nothing
-# a and b are objects, arguments gets recursively checked
-function assert_like(f, T, a, b...)
-    @nospecialize f T a b
-    islike(a, T) || throw(ArgumentError(LazyString(
-        "The function ", f, " cannot be applied to ", a,
-        " which is not a ", T, "-like object.",
-        " Define `islike(::", typeof(a), ", ::Type{", T,
-        "}) = true` to enable this.")))
-    assert_like(f, T, b...)
+@noinline function __assert_like_err(f, T, a)
+    @nospecialize f T a
+    throw(
+        ArgumentError(
+            LazyString(
+                "The function ", f, " cannot be applied to ", a,
+                " which is not a ", T, "-like object.",
+                " Define `islike(::", typeof(a), ", ::Type{", T,
+                "}) = true` to enable this."
+            )
+        )
+    )
 end
 
-islike(a, T) = symtype(a) <: T
+@inline assert_like(@nospecialize(f), @nospecialize(T)) = nothing
+# a and b are objects, arguments gets recursively checked
+@inline function assert_like(f, T, a, b...)
+    @nospecialize f T
+    islike(a, T) || __assert_like_err(f, T, a)
+    return assert_like(f, T, b...)
+end
+
+islike(a, T) = symtype(unwrap(a)) <: T
+
+function _matches_module_qual(x, mod_expr)
+    m = parentmodule(x)
+    if mod_expr isa Symbol
+        while true
+            nameof(m) === mod_expr && return true
+            pm = parentmodule(m)
+            pm === m && return false
+            m = pm
+        end
+    elseif Meta.isexpr(mod_expr, :., 2) && mod_expr.args[2] isa QuoteNode
+        return nameof(m) === mod_expr.args[2].value && _matches_module_qual(m, mod_expr.args[1])
+    end
+    return false
+end
+
+function _skip_number_method(f, skips)
+    fname = nameof(f)
+    fname in skips && return true
+    for s in skips
+        if Meta.isexpr(s, :., 2) && s.args[2] isa QuoteNode && s.args[2].value === fname
+            _matches_module_qual(f, s.args[1]) && return true
+        end
+    end
+    return false
+end
 
 # TODO: keep domains tighter than this
 """
@@ -79,7 +120,7 @@ This is a developer macro for symbolic-type implementations. It performs no
 runtime dispatch by itself; it emits methods for the numeric and symbolic
 promotion combinations supported by `T`.
 """
-function number_methods(T, rhs1, rhs2, options=nothing)
+function number_methods(T, rhs1, rhs2, options = nothing)
     exprs = []
 
     skip_basics = options !== nothing ? options == :skipbasics : false
@@ -90,19 +131,21 @@ function number_methods(T, rhs1, rhs2, options=nothing)
     rhs1 = :($assert_like(f, Number, a); $rhs1)
 
     for f in (skip_basics ? diadic : only_basics ? basic_diadic : vcat(basic_diadic, diadic))
-        nameof(f) in skips && continue
+        _skip_number_method(f, skips) && continue
         for S in previously_declared_for
-            push!(exprs, quote
-                      (f::$(typeof(f)))(a::$T, b::$S) = $rhs2
-                      (f::$(typeof(f)))(a::$S, b::$T) = $rhs2
-                  end)
+            push!(
+                exprs, quote
+                    (f::$(typeof(f)))(a::$T, b::$S) = $rhs2
+                    (f::$(typeof(f)))(a::$S, b::$T) = $rhs2
+                end
+            )
         end
 
         # TODO: modularize and make another macro?
         expr = quote
             (f::$(typeof(f)))(a::$T, b::$T) = $rhs2
-            (f::$(typeof(f)))(a::$T, b::Real)   = $rhs2
-            (f::$(typeof(f)))(a::Real, b::$T)   = $rhs2
+            (f::$(typeof(f)))(a::$T, b::Real) = $rhs2
+            (f::$(typeof(f)))(a::Real, b::$T) = $rhs2
             (f::$(typeof(f)))(a::$T, b::Number) = $rhs2
             (f::$(typeof(f)))(a::Number, b::$T) = $rhs2
         end
@@ -111,20 +154,20 @@ function number_methods(T, rhs1, rhs2, options=nothing)
 
         # Fix method ambiguity error on NaNMath >= 1.0.2 and promotion of `Integer`s on NaNMath < 1.0.2
         if f === NaNMath.pow
-            push!(exprs, :((f::$(typeof(f)))(a::$T, b::Integer) = a ^ b))
+            push!(exprs, :((f::$(typeof(f)))(a::$T, b::Integer) = a^b))
         end
     end
 
     for f in (skip_basics ? monadic : only_basics ? basic_monadic : vcat(basic_monadic, monadic))
-        nameof(f) in skips && continue
+        _skip_number_method(f, skips) && continue
         if f === isfinite
             push!(exprs, :((f::$(typeof(f)))(a::$T) = true))
         else
-            push!(exprs, :((f::$(typeof(f)))(a::$T)   = $rhs1))
+            push!(exprs, :((f::$(typeof(f)))(a::$T) = $rhs1))
         end
     end
     push!(exprs, :(push!($previously_declared_for, $T)))
-    Expr(:block, exprs...)
+    return Expr(:block, exprs...)
 end
 
 """
@@ -134,20 +177,25 @@ Emit arithmetic methods for `T` using the supplied unary and binary expression
 bodies. See [`number_methods`](@ref) for the generated dispatch combinations
 and supported `options` values.
 """
-macro number_methods(T, rhs1, rhs2, options=nothing)
-    number_methods(T, rhs1, rhs2, options) |> esc
+macro number_methods(T, rhs1, rhs2, options = nothing)
+    return number_methods(T, rhs1, rhs2, options) |> esc
 end
 
-@number_methods(BasicSymbolic{SymReal},
-                Term{SymReal}(f, ArgsT{SymReal}((Const{SymReal}(a),)); type = promote_symtype(f, symtype(a))),
-                Term{SymReal}(f, ArgsT{SymReal}((Const{SymReal}(a), Const{SymReal}(b))); type = promote_symtype(f, symtype(a), symtype(b))),
-                # Avoid declaring for `exp` since matrix exponential method exists
-                [+, -, *, /, //, \, ^, exp])
-@number_methods(BasicSymbolic{TreeReal},
-                Term{TreeReal}(f, ArgsT{TreeReal}((Const{TreeReal}(a),)); type = promote_symtype(f, symtype(a))),
-                Term{TreeReal}(f, ArgsT{TreeReal}((Const{TreeReal}(a), Const{TreeReal}(b))); type = promote_symtype(f, symtype(a), symtype(b))))
+@number_methods(
+    BasicSymbolic{SymReal},
+    Term{SymReal}(f, ArgsT{SymReal}((Const{SymReal}(a),)); type = promote_symtype(f, symtype(a))),
+    Term{SymReal}(f, ArgsT{SymReal}((Const{SymReal}(a), Const{SymReal}(b))); type = promote_symtype(f, symtype(a), symtype(b))),
+    # Avoid declaring for `exp` since matrix exponential method exists
+    [+, -, *, /, //, \, ^, exp]
+)
+@number_methods(
+    BasicSymbolic{TreeReal},
+    Term{TreeReal}(f, ArgsT{TreeReal}((Const{TreeReal}(a),)); type = promote_symtype(f, symtype(a))),
+    Term{TreeReal}(f, ArgsT{TreeReal}((Const{TreeReal}(a), Const{TreeReal}(b))); type = promote_symtype(f, symtype(a), symtype(b)))
+)
 
 for f in vcat(diadic, [+, -, *, ^, Base.add_sum, Base.mul_prod])
+    f === hypot && continue
     @eval function promote_symtype(::$(typeof(f)), T::TypeT, S::TypeT)
         if T === S
             return T
@@ -398,7 +446,7 @@ function promote_shape(::typeof(exp), sh::ShapeT)
         length(sh[1]) == length(sh[2]) || _throw_not_square(sh)
         return sh
     end
-    _unreachable()
+    return _unreachable()
 end
 
 function Base.exp(x::BasicSymbolic{T}) where {T}
@@ -411,7 +459,7 @@ error_f_symbolic(f, T) = error(LazyString(f, " is not defined for ", T, "."))
 
 function promote_shape(::typeof(rem2pi), sha::ShapeT, shb::ShapeT)
     is_array_shape(sha) && _throw_array(rem2pi, sha, shb)
-    ShapeVecT()
+    return ShapeVecT()
 end
 function Base.rem2pi(x::BasicSymbolic{T}, mode::Base.RoundingMode) where {T}
     type = symtype(x)
@@ -447,20 +495,26 @@ function Base.inv(x::BasicSymbolic{T}) where {T}
     if is_array_shape(sh)
         return Term{T}(inv, ArgsT{T}((x,)); type = type, shape = sh)
     else
-        return x ^ (-1)
+        return x^(-1)
     end
 end
 function Base.literal_pow(::typeof(^), x::BasicSymbolic{T}, ::Val{p}) where {T, p}
     _numeric_or_arrnumeric_symtype(x) || error_f_symbolic(^, symtype(x))
-    return Const{T}(x ^ p)
+    return Const{T}(x^p)
 end
 function promote_symtype(::typeof(Base.literal_pow), ::TypeT, T::TypeT, ::Type{Val{S}}) where {S}
     return promote_symtype(^, T, typeof(S))
 end
 
-promote_symtype(::Any, T) = promote_type(T, Real)
+function promote_symtype(@nospecialize(f), @nospecialize(T))
+    if T isa UnionAll && T <: Complex
+        return promote_symtype(f, _normalize_complex_type(T))
+    end
+    return promote_type(T, Real)
+end
+
 for f in monadic
-    if f in [sign, signbit, ceil, floor, factorial, exp]
+    if f in [sign, signbit, ceil, floor, factorial, exp, abs, abs2, angle, hypot, cis, cispi]
         continue
     end
     @eval function promote_symtype(::$(typeof(f)), T::TypeT)
@@ -475,6 +529,45 @@ for f in monadic
             return Real
         end
     end
+end
+
+for f in [abs, abs2, angle, hypot]
+    @eval function promote_symtype(::$(typeof(f)), T::TypeT)
+        if T <: Complex
+            rT = T.parameters[1]::TypeT
+            return rT <: AbstractFloat ? rT : Real
+        elseif T <: AbstractFloat
+            return T
+        else
+            return Real
+        end
+    end
+end
+function promote_symtype(::typeof(hypot), T::TypeT, S::TypeT)
+    P = promote_type_fast_path(T, S)
+    return promote_symtype(hypot, P)
+end
+
+for f in [cis, cispi]
+    @eval function promote_symtype(::$(typeof(f)), T::TypeT)
+        if T <: Complex
+            rT = T.parameters[1]::TypeT
+            return Complex{rT <: AbstractFloat ? rT : Real}::TypeT
+        elseif T <: AbstractFloat
+            return Complex{T}::TypeT
+        else
+            return Complex{Real}
+        end
+    end
+end
+
+function promote_symtype(::typeof(reim), T::TypeT)
+    R = promote_symtype(real, T)
+    return Tuple{R, R}::TypeT
+end
+function promote_shape(::typeof(reim), @nospecialize(sh::ShapeT))
+    is_array_shape(sh) && _throw_array(reim, sh)
+    return ShapeVecT((1:2,))
 end
 
 """
@@ -503,8 +596,16 @@ end
 
 for f in [real, imag]
     @eval function promote_symtype(::$(typeof(f)), T::TypeT)
-        if T <: Complex
+        if T === Number
+            return Real
+        elseif T === Complex{Real}
+            return Real
+        elseif T <: Complex
             return T.parameters[1]::TypeT
+        elseif T <: AbstractArray
+            eT = safe_eltype(T)
+            rT = promote_symtype($f, eT)
+            return rT === eT ? T : Array{rT, ndims(T)::Int}::TypeT
         else
             return T
         end
@@ -516,32 +617,115 @@ for f in [real, imag, conj]
         return sh
     end
 end
-function Base.real(s::BasicSymbolic{T}) where {T}
-    islike(s, Real) && return s
-    @match s begin
-        BSImpl.Const(; val) => Const{T}(real(val))
-        BSImpl.Term(; f, args) && if f === complex && length(args) == 2 end => args[1]
-        _ => Term{T}(real, ArgsT{T}((s,)); type = Real)
+
+function _all_real_add_keys(dict::ACDict)
+    for i in 1:length(dict)
+        symtype(dict.keys[i]) <: Real || return false
     end
+    return true
 end
+function _all_real_mul_factors(dict::ACDict)
+    for i in 1:length(dict)
+        k = dict.keys[i]
+        v = dict.vals[i]
+        (symtype(k) <: Real && v isa Real) || return false
+    end
+    return true
+end
+@inline function _proj_coeff(f, @nospecialize(c))
+    r = f(c)
+    return r isa Bool ? Int(r) : r
+end
+function _project_real_basis_add(::Type{T}, f, coeff, dict::ACDict{T}, type::TypeT, sh::ShapeT) where {T}
+    @nospecialize coeff sh
+    newdict = copy(dict)
+    vals = newdict.vals
+    for i in 1:length(vals)
+        vals[i] = _proj_coeff(f, vals[i])
+    end
+    _vecdict_filter!((k, v) -> !_iszero(v), newdict)
+    return Add{T}(_proj_coeff(f, coeff), newdict; type, shape = sh)
+end
+
+function Base.real(s::BasicSymbolic{T}) where {T}
+    @match s begin
+        BSImpl.Const(; val) => return Const{T}(real(val))
+        _ => nothing
+    end
+    sh = shape(s)
+    st = symtype(s)
+    if !is_array_shape(sh) && st <: Real
+        return s
+    elseif is_array_shape(sh) && safe_eltype(st) <: Real
+        return s
+    end
+    rtype = promote_symtype(real, st)
+    @match s begin
+        BSImpl.Term(; f, args) && if f === complex && length(args) == 2 end => return args[1]
+        BSImpl.Term(; f, args) && if f === conj && length(args) == 1 end => return real(args[1])
+        BSImpl.AddMul(; coeff, dict, variant) && if (T === SymReal || T === SafeReal) && !is_array_shape(sh) end => begin
+            if variant == AddMulVariant.MUL && _all_real_mul_factors(dict)
+                return Mul{T}(_proj_coeff(real, coeff), dict; type = rtype, shape = sh)
+            elseif variant == AddMulVariant.ADD && _all_real_add_keys(dict)
+                return _project_real_basis_add(T, real, coeff, dict, rtype, sh)
+            end
+        end
+        _ => nothing
+    end
+    return Term{T}(real, ArgsT{T}((s,)); type = rtype, shape = sh)
+end
+
 promote_symtype(::typeof(Base.conj), T::TypeT) = T
 function Base.conj(s::BasicSymbolic{T}) where {T}
-    eltype(symtype(s)) <: Real && return s
     @match s begin
-        BSImpl.Const(; val) => Const{T}(conj(val))
+        BSImpl.Const(; val) => return Const{T}(conj(val))
+        _ => nothing
+    end
+    sh = shape(s)
+    st = symtype(s)
+    safe_eltype(st) <: Real && return s
+    return @match s begin
+        BSImpl.Term(; f, args) && if f === conj && length(args) == 1 end => args[1]
         BSImpl.Term(; f, args, type, shape) && if f === complex && length(args) == 2 end => begin
-            BSImpl.Term{T}(f, ArgsT{T}(args[1], -args[2]); type, shape)
+            BSImpl.Term{T}(f, ArgsT{T}((args[1], -args[2])); type, shape)
         end
-        _ => Term{T}(conj, ArgsT{T}((s,)); type = symtype(s), shape = shape(s))
+        BSImpl.AddMul(; coeff, dict, variant) && if (T === SymReal || T === SafeReal) && !is_array_shape(sh) end => begin
+            if variant == AddMulVariant.MUL && _all_real_mul_factors(dict)
+                Mul{T}(conj(coeff), dict; type = st, shape = sh)
+            elseif variant == AddMulVariant.ADD && _all_real_add_keys(dict)
+                _project_real_basis_add(T, conj, coeff, dict, st, sh)
+            else
+                Term{T}(conj, ArgsT{T}((s,)); type = st, shape = sh)
+            end
+        end
+        _ => Term{T}(conj, ArgsT{T}((s,)); type = st, shape = sh)
     end
 end
+
 function Base.imag(s::BasicSymbolic{T}) where {T}
-    islike(s, Real) && return zero_of_vartype(T)
     @match s begin
-        BSImpl.Const(; val) => Const{T}(imag(val))
-        BSImpl.Term(; f, args) && if f === complex && length(args) == 2 end => args[2]
-        _ => Term{T}(imag, ArgsT{T}((s,)); type = Real)
+        BSImpl.Const(; val) => return Const{T}(imag(val))
+        _ => nothing
     end
+    sh = shape(s)
+    st = symtype(s)
+    if !is_array_shape(sh) && st <: Real
+        return zero_of_vartype(T)
+    end
+    rtype = promote_symtype(imag, st)
+    @match s begin
+        BSImpl.Term(; f, args) && if f === complex && length(args) == 2 end => return args[2]
+        BSImpl.Term(; f, args) && if f === conj && length(args) == 1 end => return -imag(args[1])
+        BSImpl.AddMul(; coeff, dict, variant) && if (T === SymReal || T === SafeReal) && !is_array_shape(sh) end => begin
+            if variant == AddMulVariant.MUL && _all_real_mul_factors(dict)
+                return Mul{T}(_proj_coeff(imag, coeff), dict; type = rtype, shape = sh)
+            elseif variant == AddMulVariant.ADD && _all_real_add_keys(dict)
+                return _project_real_basis_add(T, imag, coeff, dict, rtype, sh)
+            end
+        end
+        _ => nothing
+    end
+    return Term{T}(imag, ArgsT{T}((s,)); type = rtype, shape = sh)
 end
 
 function promote_symtype(::typeof(adjoint), T::TypeT)
@@ -663,40 +847,42 @@ macro __registered_xor_body()
     end |> esc
 end
 function Base.:(&)(x::BasicSymbolic{T}, y::BasicSymbolic{T}) where {T}
-    @__registered_and_body()
+    return @__registered_and_body()
 end
 function Base.:(&)(x::BasicSymbolic{T}, y::Bool) where {T}
-    @__registered_and_body()
+    return @__registered_and_body()
 end
 function Base.:(&)(x::Bool, y::BasicSymbolic{T}) where {T}
-    @__registered_and_body()
+    return @__registered_and_body()
 end
 function Base.:(|)(x::BasicSymbolic{T}, y::BasicSymbolic{T}) where {T}
-    @__registered_or_body()
+    return @__registered_or_body()
 end
 function Base.:(|)(x::BasicSymbolic{T}, y::Bool) where {T}
-    @__registered_or_body()
+    return @__registered_or_body()
 end
 function Base.:(|)(x::Bool, y::BasicSymbolic{T}) where {T}
-    @__registered_or_body()
+    return @__registered_or_body()
 end
 function Base.xor(x::BasicSymbolic{T}, y::BasicSymbolic{T}) where {T}
-    @__registered_xor_body()
+    return @__registered_xor_body()
 end
 function Base.xor(x::BasicSymbolic{T}, y::Bool) where {T}
-    @__registered_xor_body()
+    return @__registered_xor_body()
 end
 function Base.xor(x::Bool, y::BasicSymbolic{T}) where {T}
-    @__registered_xor_body()
+    return @__registered_xor_body()
 end
 
 # binary ops that return Bool
-for (f, Domain) in [(==) => Number, (!=) => Number,
-                    (<=) => Real,   (>=) => Real,
-                    (isless) => Real,
-                    (<) => Real,
-                    (& ) => Bool,   (| ) => Bool,
-                    xor => Bool]
+for (f, Domain) in [
+        (==) => Number, (!=) => Number,
+        (<=) => Real, (>=) => Real,
+        (isless) => Real,
+        (<) => Real,
+        (&) => Bool, (|) => Bool,
+        xor => Bool,
+    ]
     if f !== (==) && f !== (!=)
         @eval begin
             function promote_symtype(::$(typeof(f)), T::TypeT, S::TypeT)
@@ -720,19 +906,19 @@ for (f, Domain) in [(==) => Number, (!=) => Number,
             if !(symtype(a) <: $Domain)
                 throw(MethodError($f, (a, b)))
             end
-            Term{T}($f, ArgsT{T}((a, Const{T}(b))); type = Bool)
+            return Term{T}($f, ArgsT{T}((a, Const{T}(b))); type = Bool)
         end
         function (::$(typeof(f)))(a::$Domain, b::BasicSymbolic{T}) where {T}
-                if !(symtype(b) <: $Domain)
-                    throw(MethodError($f, (a, b)))
-                end
-                Term{T}($f, ArgsT{T}((Const{T}(a), b)); type = Bool)
+            if !(symtype(b) <: $Domain)
+                throw(MethodError($f, (a, b)))
+            end
+            return Term{T}($f, ArgsT{T}((Const{T}(a), b)); type = Bool)
         end
         function (::$(typeof(f)))(a::BasicSymbolic{T}, b::BasicSymbolic{T}) where {T}
-                if !(symtype(b) <: $Domain) || !(symtype(a) <: $Domain)
-                    throw(MethodError($f, (a, b)))
-                end
-                Term{T}($f, ArgsT{T}((a, b)); type = Bool)
+            if !(symtype(b) <: $Domain) || !(symtype(a) <: $Domain)
+                throw(MethodError($f, (a, b)))
+            end
+            return Term{T}($f, ArgsT{T}((a, b)); type = Bool)
         end
     end
 end
@@ -741,7 +927,7 @@ for f in [!, ~]
     @eval begin
         function promote_symtype(::$(typeof(f)), T::TypeT)
             @assert T === Bool
-            Bool
+            return Bool
         end
         function promote_shape(::$(typeof(f)), sha::ShapeT)
             @nospecialize sha
@@ -758,7 +944,7 @@ for f in [!, ~]
             if type !== Bool
                 throw(MethodError(!, (s,)))
             end
-            Term{T}(!, ArgsT{T}((s,)); type)
+            return Term{T}(!, ArgsT{T}((s,)); type)
         end
     end
 end
@@ -777,7 +963,7 @@ function Base.ifelse(_if::BasicSymbolic{T}, _then, _else) where {T}
     end
     type = promote_symtype(ifelse, symtype(_if), symtype(_then), symtype(_else))
     sh = promote_shape(ifelse, shape(_if), shape(_then), shape(_else))
-    Term{T}(ifelse, ArgsT{T}((_if, _then, _else)); type, shape = sh)
+    return Term{T}(ifelse, ArgsT{T}((_if, _then, _else)); type, shape = sh)
 end
 function promote_symtype(::typeof(ifelse), C::TypeT, T::TypeT, S::TypeT)
     C === Bool || throw(ArgumentError("Condition of `ifelse` must be a `Bool`"))
@@ -835,7 +1021,7 @@ for op in (:ifelse_eager, :ifelse_branching)
         function $op(_if::BasicSymbolic{T}, _then, _else) where {T}
             type = promote_symtype($op, symtype(_if), symtype(_then), symtype(_else))
             sh = promote_shape($op, shape(_if), shape(_then), shape(_else))
-            Term{T}($op, ArgsT{T}((_if, _then, _else)); type, shape = sh)
+            return Term{T}($op, ArgsT{T}((_if, _then, _else)); type, shape = sh)
         end
         function promote_symtype(::typeof($op), C::TypeT, T::TypeT, S::TypeT)
             return promote_symtype(ifelse, C, T, S)
@@ -865,7 +1051,7 @@ function Base.size(x::BasicSymbolic, i::Integer)
     elseif sh isa ShapeVecT
         return length(sh[i])
     end
-    _unreachable()
+    return _unreachable()
 end
 Base.axes(x::BasicSymbolic) = Tuple(shape(x))
 Base.axes(x::BasicSymbolic, i::Integer) = shape(x)[i]
@@ -898,7 +1084,7 @@ function Base.eachindex(x::BasicSymbolic)
         throw(ArgumentError(LazyString("Indices of variable ", x, " with unknown shape ", sh, " are not defined.")))
         # throw(ArgumentError("Indices of variable $x with unknown shape $sh are not defined."))
     end
-    CartesianIndices(Tuple(sh))
+    return CartesianIndices(Tuple(sh))
 end
 
 """
@@ -1031,10 +1217,10 @@ end
 - `Base.eachindex`: The standard Julia function for iterating over array indices
 """
 function stable_eachindex(x::BasicSymbolic)
-    StableIndices(shape(x)::ShapeVecT)
+    return StableIndices(shape(x)::ShapeVecT)
 end
 function Base.collect(x::BasicSymbolic)
-    scalarize(x, Val{true}())
+    return scalarize(x, Val{true}())
 end
 function Base.iterate(x::BasicSymbolic)
     sh = shape(x)
@@ -1058,7 +1244,7 @@ function Base.isempty(x::BasicSymbolic)
     elseif sh isa ShapeVecT
         return _length_from_shape(sh) == 0
     end
-    _unreachable()
+    return _unreachable()
 end
 
 promote_symtype(::Type{CartesianIndex}, xs::TypeT...) = CartesianIndex{length(xs)}
@@ -1078,7 +1264,7 @@ function Base.CartesianIndex(x::BasicSymbolic{T}, xs::BasicSymbolic{T}...) where
     @assert all(x -> symtype(x) <: Integer, xs)
     type = promote_symtype(CartesianIndex, symtype(x), symtype.(xs)...)
     sh = promote_shape(CartesianIndex, shape(x), shape.(xs)...)
-    BSImpl.Term{T}(CartesianIndex{length(xs) + 1}, ArgsT{T}((x, xs...)); type, shape = sh)
+    return BSImpl.Term{T}(CartesianIndex{length(xs) + 1}, ArgsT{T}((x, xs...)); type, shape = sh)
 end
 
 for (f, vT) in [(sign, Number), (ceil, Number), (floor, Number), (factorial, Integer)]
@@ -1093,10 +1279,12 @@ function promote_symtype(::typeof(signbit), T::TypeT)
     return Bool
 end
 
-function promote_symtype(::typeof(clamp),
-                         T::TypeT,
-                         S::TypeT,
-                         R::TypeT)
+function promote_symtype(
+        ::typeof(clamp),
+        T::TypeT,
+        S::TypeT,
+        R::TypeT
+    )
     if T <: Number && S <: Number && R <: Number
         return promote_type_fast_path(T, promote_type_fast_path(S, R))
     elseif T <: AbstractVector && S <: AbstractVector && R <: AbstractVector
@@ -1213,21 +1401,25 @@ broadcast_buffer(::Type{TreeReal}) = TREEREAL_BROADCAST_BUFFER[]
 function Broadcast.copy(bc::Broadcast.Broadcasted{SymBroadcast{T}}) where {T}
     buffer = broadcast_buffer(T)
     empty!(buffer)
-    _copy_broadcast!(buffer, bc)
+    return _copy_broadcast!(buffer, bc)
 end
 
 function _copy_broadcast!(buffer::BroadcastBuffer{T}, bc::Broadcast.Broadcasted{SymBroadcast{T}, A, typeof(Base.literal_pow), Tuple{Base.RefValue{typeof(^)}, B, Base.RefValue{Val{N}}}}) where {T, A, B, N}
-    _copy_broadcast!(buffer, Broadcast.Broadcasted{SymBroadcast{T}}(^, (bc.args[2], N), bc.axes))
+    return _copy_broadcast!(buffer, Broadcast.Broadcasted{SymBroadcast{T}}(^, (bc.args[2], N), bc.axes))
 end
 
 @noinline function _throw_nonsymbolic_nested_broadcast(bc)
-    throw(ArgumentError(LazyString(
-        "Cannot nest a non-symbolic broadcast inside a symbolic array broadcast. ",
-        "Symbolic array broadcasts cannot represent Julia's fused per-element evaluation ",
-        "of nested non-symbolic broadcasts (e.g. `y .+ randn.()`). ",
-        "Workaround: materialize the symbolic array first, e.g. `collect(x) .=> f.()` ",
-        "or `collect(x) .+ f.()`. Got nested broadcast: ", typeof(bc), "."
-    )))
+    throw(
+        ArgumentError(
+            LazyString(
+                "Cannot nest a non-symbolic broadcast inside a symbolic array broadcast. ",
+                "Symbolic array broadcasts cannot represent Julia's fused per-element evaluation ",
+                "of nested non-symbolic broadcasts (e.g. `y .+ randn.()`). ",
+                "Workaround: materialize the symbolic array first, e.g. `collect(x) .=> f.()` ",
+                "or `collect(x) .+ f.()`. Got nested broadcast: ", typeof(bc), "."
+            )
+        )
+    )
 end
 
 # Catch nested DefaultArrayStyle (etc.) broadcasts that would otherwise MethodError.
@@ -1252,7 +1444,7 @@ function _copy_broadcast!(buffer::BroadcastBuffer{T}, bc::Broadcast.Broadcasted{
             push!(buffer.canonical_args, Const{T}(arg))
         end
     end
-    canonical_args = view(buffer.canonical_args, (offset+1):(offset+length(bc.args)))
+    canonical_args = view(buffer.canonical_args, (offset + 1):(offset + length(bc.args)))
     # Do the thing here
     ndim = length(bc.axes)
     if ndim == 0
@@ -1275,7 +1467,7 @@ function _copy_broadcast!(buffer::BroadcastBuffer{T}, bc::Broadcast.Broadcasted{
             # unknown ndims, assume full shape
             limit = sh.ndims == -1 ? ndim : sh.ndims
             for i in 1:limit
-                push!(getindex_args,  length(bc.axes[i]) == 1 ? one_of_vartype(T) : subscripts[i])
+                push!(getindex_args, length(bc.axes[i]) == 1 ? one_of_vartype(T) : subscripts[i])
             end
         elseif sh isa ShapeVecT
             for (i, (target_ax, cur_ax)) in enumerate(zip(bc.axes, sh))
@@ -1312,16 +1504,12 @@ function _copy_broadcast!(buffer::BroadcastBuffer{T}, bc::Broadcast.Broadcasted{
     return BSImpl.ArrayOp{T}(output_idxs, expr, +, term; type, shape = sh)
 end
 
-@noinline function _throw_unequal_lengths(x, y)
-    throw(ArgumentError(LazyString("Arguments must have equal lengths. Got arguments with shapes ", x, " and ", y, ".")))
-end
-
 function promote_shape(::typeof(LinearAlgebra.dot), sha::ShapeT, shb::ShapeT)
     @nospecialize sha shb
     if sha isa ShapeVecT && shb isa ShapeVecT
         _length_from_shape(sha) == _length_from_shape(shb)
     end
-    ShapeVecT()
+    return ShapeVecT()
 end
 
 function promote_symtype(::typeof(LinearAlgebra.dot), T::TypeT, S::TypeT)
@@ -1336,7 +1524,7 @@ end
 
 function LinearAlgebra.dot(x::BasicSymbolic{T}, y::BasicSymbolic{T}) where {T}
     shx = shape(x)
-    if is_array_shape(shx)
+    return if is_array_shape(shx)
         sh = promote_shape(LinearAlgebra.dot, shx, shape(y))
         type = promote_symtype(LinearAlgebra.dot, symtype(x), symtype(y))
         BSImpl.Term{T}(LinearAlgebra.dot, ArgsT{T}((x, y)); type, shape = sh)
@@ -1355,10 +1543,10 @@ function LinearAlgebra.dot(x::BasicSymbolic{T}, y::Number) where {T}
     return conj(x) * y
 end
 function LinearAlgebra.dot(x::AbstractArray, y::BasicSymbolic{T}) where {T}
-    LinearAlgebra.dot(Const{T}(x), y)
+    return LinearAlgebra.dot(Const{T}(x), y)
 end
 function LinearAlgebra.dot(x::BasicSymbolic{T}, y::AbstractArray) where {T}
-    LinearAlgebra.dot(x, Const{T}(y))
+    return LinearAlgebra.dot(x, Const{T}(y))
 end
 
 promote_symtype(::typeof(LinearAlgebra.mul!), Ts...) = Ts[1]
@@ -1394,7 +1582,7 @@ end
 function LinearAlgebra.det(A::BasicSymbolic{T}) where {T}
     type = promote_symtype(LinearAlgebra.det, symtype(A))
     sh = promote_shape(LinearAlgebra.det, shape(A))
-    BSImpl.Term{T}(LinearAlgebra.det, ArgsT{T}((A,)); type, shape = sh)
+    return BSImpl.Term{T}(LinearAlgebra.det, ArgsT{T}((A,)); type, shape = sh)
 end
 
 function promote_symtype(::typeof(LinearAlgebra.norm), T::TypeT)
@@ -1403,7 +1591,7 @@ function promote_symtype(::typeof(LinearAlgebra.norm), T::TypeT)
     elseif T <: Complex
         return T.parameters[1]::TypeT
     elseif T === Number
-        return T
+        return Real
     elseif T <: AbstractArray
         return promote_symtype(LinearAlgebra.norm, T.parameters[1]::TypeT)
     else
@@ -1493,7 +1681,7 @@ Base.isequal(a::Mapper, b::Mapper) = isequal(a.f, b.f)
 Base.hash(m::Mapper, h::UInt) = hash(m.f, hash(MAPPER_SALT, h))
 
 function (f::Mapper)(xs...)
-    map(f.f, xs...)
+    return map(f.f, xs...)
 end
 
 function __safe_ndims(@nospecialize(T::TypeT))
@@ -1508,7 +1696,6 @@ function __safe_ndims(@nospecialize(T::TypeT))
     end
 end
 
-@inline __getfirstparam(T::TypeT) = T.parameters[1]::TypeT
 # TODO: This method doesn't handle the case when all are tuples. Instead of
 # a tuple type, this will return a `Vector{..}`.
 function promote_symtype(f::Mapper, T::TypeT, Ts::TypeT...)
@@ -1534,10 +1721,15 @@ function promote_symtype(f::Mapper, T::TypeT, Ts::TypeT...)
 end
 
 @noinline function _throw_map_unequal_shapes_same_ndims(shs::ShapeT...)
-    throw(ArgumentError(LazyString(
-        "If all arguments to `map` have the same `ndims`,",
-        " they must have the same shape.",
-        " Found arguments of shapes ", shs, ".")))
+    throw(
+        ArgumentError(
+            LazyString(
+                "If all arguments to `map` have the same `ndims`,",
+                " they must have the same shape.",
+                " Found arguments of shapes ", shs, "."
+            )
+        )
+    )
 end
 
 function promote_shape(::Mapper, sh::ShapeT, shs::ShapeT...)
@@ -1720,18 +1912,18 @@ converts the symbolic container to the arguments passed to `map`, and
 must be used while defining the corresponding symbolic type.
 """
 macro map_methods(T, arg_f, result_f)
-    quote
+    return quote
         function (::$(typeof(Base.map)))(f, x::$T, xs...)
-            $result_f($map(f, $arg_f(x), xs...))
+            return $result_f($map(f, $arg_f(x), xs...))
         end
         function (::$(typeof(Base.map)))(f::$BasicSymbolic, x::$T, xs...)
-            $result_f($map(f, $arg_f(x), xs...))
+            return $result_f($map(f, $arg_f(x), xs...))
         end
         function (::$(typeof(Base.map)))(f, x1, x::$T, xs...)
-            $result_f($map(f, x1, $arg_f(x), xs...))
+            return $result_f($map(f, x1, $arg_f(x), xs...))
         end
         function (::$(typeof(Base.map)))(f::$BasicSymbolic{V}, x1::$BasicSymbolic{V}, x::$T, xs...) where {V}
-            $result_f($map(f, x1, $arg_f(x), xs...))
+            return $result_f($map(f, x1, $arg_f(x), xs...))
         end
     end |> esc
 end
@@ -1765,7 +1957,7 @@ Base.hash(m::Mapreducer, h::UInt) =
     hash(m.init, hash(m.dims, hash(m.reduce, hash(m.f, hash(MAPREDUCER_SALT, h)))))
 
 function (f::Mapreducer{F, R, D, I})(xs...) where {F, R, D, I}
-    if I === Nothing
+    return if I === Nothing
         mapreduce(f.f, f.reduce, xs...; dims = f.dims)
     else
         mapreduce(f.f, f.reduce, xs...; dims = f.dims, init = f.init)
@@ -1856,7 +2048,7 @@ function _mapreduce_method(fT, redT, xTs...; varargT = Any, splat = true, kw...)
         push!(args, :($name::$xT))
     end
     splat && push!(args, :(xs::Vararg{$varargT}))
-    EL.codegen_ast(EL.JLFunction(; name = :(::$(typeof(mapreduce))), args, kwargs = [:(kw...)], kw...))
+    return EL.codegen_ast(EL.JLFunction(; name = :(::$(typeof(mapreduce))), args, kwargs = [:(kw...)], kw...))
 end
 
 """
@@ -1907,7 +2099,7 @@ function operator_to_term(::Operator, ex::BasicSymbolic{T}) where {T}
 end
 
 function Base.Symbol(ex::BasicSymbolic{T}) where {T}
-    @match ex begin
+    return @match ex begin
         BSImpl.Term(; f) && if f isa Operator end => Symbol(string(operator_to_term(f, ex)::BasicSymbolic{T}))
         _ => Symbol(string(ex))
     end
@@ -1943,7 +2135,7 @@ for S in (StaticArraysCore.StaticArray, Base.ReshapedArray)
 end
 
 function promote_symtype(::typeof(issubset), T::TypeT, S::TypeT)
-    Bool
+    return Bool
 end
 function promote_shape(::typeof(issubset), sha::ShapeT, shb::ShapeT)
     @nospecialize sha shb
@@ -1963,8 +2155,10 @@ for T1 in [AbstractArray, :(BasicSymbolic{T})], T2 in [AbstractArray, :(BasicSym
 end
 
 for f in [union, intersect]
-    @eval function promote_symtype(::$(typeof(f)), T::TypeT,
-                             S::TypeT)
+    @eval function promote_symtype(
+            ::$(typeof(f)), T::TypeT,
+            S::TypeT
+        )
         return Vector{promote_type(T.parameters[1]::TypeT, S.parameters[1]::TypeT)}
     end
     @eval function promote_shape(::$(typeof(f)), sha::ShapeT, shb::ShapeT)
@@ -1987,9 +2181,15 @@ end
 
 function promote_symtype(::typeof(complex), T::TypeT)
     if T <: Real
-        return Complex{T}
+        return Complex{T}::TypeT
+    elseif T === Number
+        return Complex{Real}
     elseif T <: Number
         return T
+    elseif T <: AbstractArray
+        eT = safe_eltype(T)
+        cT = promote_symtype(complex, eT)
+        return cT === eT ? T : Array{cT, ndims(T)::Int}::TypeT
     else
         error(LazyString("Invalid type for `complex`: ", T, "."))
     end
@@ -1997,7 +2197,7 @@ end
 function promote_symtype(::typeof(complex), T::TypeT, S::TypeT)
     @assert T <: Real
     @assert S <: Real
-    Complex{promote_type_fast_path(T, S)}
+    return Complex{promote_type_fast_path(T, S)}::TypeT
 end
 promote_shape(::typeof(complex), @nospecialize(sh::ShapeT)) = sh
 function promote_shape(::typeof(complex), @nospecialize(sha::ShapeT), @nospecialize(shb::ShapeT))
@@ -2034,7 +2234,7 @@ end
 function promote_symtype(::typeof(LinearAlgebra.cross), x::TypeT, y::TypeT)
     x <: AbstractVector || error("`LinearAlgebra.cross` expects vectors. Got value of symtype $x.")
     y <: AbstractVector || error("`LinearAlgebra.cross` expects vectors. Got value of symtype $y.")
-    Vector{promote_symtype(*, x.parameters[1]::TypeT, y.parameters[1]::TypeT)}
+    return Vector{promote_symtype(*, x.parameters[1]::TypeT, y.parameters[1]::TypeT)}
 end
 
 function promote_shape(::typeof(LinearAlgebra.cross), shx::ShapeT, shy::ShapeT)
@@ -2055,7 +2255,7 @@ function promote_shape(::typeof(LinearAlgebra.cross), shx::ShapeT, shy::ShapeT)
 end
 
 function _cross_product(::Type{T}, x, y) where {T}
-    BSImpl.Const{T}(ArgsT{T}((x[2] * y[3] - x[3] * y[2], -x[1] * y[3] + x[3] * y[1], x[1] * y[2] - x[2] * y[1])))
+    return BSImpl.Const{T}(ArgsT{T}((x[2] * y[3] - x[3] * y[2], -x[1] * y[3] + x[3] * y[1], x[1] * y[2] - x[2] * y[1])))
 end
 function LinearAlgebra.cross(x::BasicSymbolic{T}, y::Union{BasicSymbolic{T}, AbstractVector{<:Number}, AbstractVector{BasicSymbolic{T}}}) where {T}
     if y isa Vector{BasicSymbolic{T}}
@@ -2065,7 +2265,7 @@ function LinearAlgebra.cross(x::BasicSymbolic{T}, y::Union{BasicSymbolic{T}, Abs
     end
     promote_symtype(LinearAlgebra.cross, symtype(x), st_y)
     promote_shape(LinearAlgebra.cross, shape(x), shape(y))
-    _cross_product(T, x, y)
+    return _cross_product(T, x, y)
 end
 function LinearAlgebra.cross(x::Union{AbstractVector{<:Number}, AbstractVector{BasicSymbolic{T}}}, y::BasicSymbolic{T}) where {T}
     if x isa Vector{BasicSymbolic{T}}
@@ -2075,7 +2275,7 @@ function LinearAlgebra.cross(x::Union{AbstractVector{<:Number}, AbstractVector{B
     end
     promote_symtype(LinearAlgebra.cross, symtype(x), symtype(y))
     promote_shape(LinearAlgebra.cross, shape(x), shape(y))
-    _cross_product(T, x, y)
+    return _cross_product(T, x, y)
 end
 
 struct Fill
@@ -2144,7 +2344,7 @@ function (fn::SymbolicRound{T})(val) where {T}
 end
 
 function Base.round(::Type{T}, ex::BasicSymbolic{R}, mode::Base.RoundingMode) where {T, R}
-    SymbolicRound{T, typeof(mode)}(mode)(ex)
+    return SymbolicRound{T, typeof(mode)}(mode)(ex)
 end
 function Base.round(::Type{T}, ex::BasicSymbolic{R}, mode::Base.RoundingMode) where {T >: Missing, R}
     return SymbolicRound{T, typeof(mode)}(mode)(ex)
@@ -2166,7 +2366,7 @@ function promote_symtype(::typeof(reshape), Tarr::TypeT, Tidxs::TypeT...)
     return Array{safe_eltype(Tarr), length(Tidxs)}
 end
 
-function _extract_perfect_square(x)
+function _extract_perfect_square(x, variant)
     val = unwrap_const(x)
     (val isa Integer || val isa Rational) || return nothing
     val < 0 && return nothing
@@ -2179,8 +2379,8 @@ function _extract_perfect_square(x)
     r_narrow = _narrow(r)
     (isone(c) && r_narrow == val) && return nothing
     isone(r_narrow) && return c
-    radical = term(sqrt, r_narrow)
-    isone(c) ? radical : c * radical
+    radical = term(sqrt, r_narrow; vartype = variant)
+    return isone(c) ? radical : c * radical
 end
 
 """
@@ -2195,7 +2395,7 @@ function _primes_up_to(n)
     sieve[1] = false
     for i in 2:isqrt(n)
         if sieve[i]
-            for j in i^2:i:n
+            for j in (i^2):i:n
                 sieve[j] = false
             end
         end
@@ -2239,5 +2439,5 @@ end
 _narrow(n::Integer) = typemin(Int) <= n <= typemax(Int) ? Int(n) : n
 function _narrow(x::Rational)
     n, d = _narrow(numerator(x)), _narrow(denominator(x))
-    isone(d) ? n : n // d
+    return isone(d) ? n : n // d
 end

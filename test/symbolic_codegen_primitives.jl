@@ -28,7 +28,7 @@ end
     @syms x::Real y::Real
     f = Code.symFunc([x, y], x + y)
     ir = IRStructure{SymReal}()
-    expr = Code.fast_toexpr(f, ir, Dict{Any,Any}())
+    expr = Code.fast_toexpr(f, ir, Dict{Any, Any}())
     fn = eval(expr)
     @test fn(3.0, 4.0) ≈ 7.0
     @test fn(-1.0, 1.0) ≈ 0.0
@@ -40,12 +40,14 @@ end
     f = Code.symFunc([x, y], body)
     ir = IRStructure{SymReal}()
     Av = [1.0 2.0; 3.0 4.0]
-    expr = Code.fast_toexpr(f, ir, Dict{Any,Any}())
-    fn = eval(quote
-        let A = $Av
-            $expr
+    expr = Code.fast_toexpr(f, ir, Dict{Any, Any}())
+    fn = eval(
+        quote
+            let A = $Av
+                $expr
+            end
         end
-    end)
+    )
     @test fn(1.0, 2.0) ≈ [5.0, 11.0]
     @test fn(0.0, 1.0) ≈ [2.0, 4.0]
 end
@@ -55,7 +57,7 @@ end
     shared = x + y
     f = Code.symFunc([x, y], shared * shared)
     ir = IRStructure{SymReal}()
-    expr = Code.fast_toexpr(f, ir, Dict{Any,Any}())
+    expr = Code.fast_toexpr(f, ir, Dict{Any, Any}())
     fn = eval(expr)
     @test fn(2.0, 3.0) ≈ 25.0
 end
@@ -68,17 +70,19 @@ end
     # as function-parameter names (only valid inside the function body). The
     # second fast_toexpr would then emit `__cse = __argₛᵧₘXXX` for `x`, so the
     # generated `x + y` expression would reference undefined names.
-    rewrites = Dict{Any,Any}()
+    rewrites = Dict{Any, Any}()
     ir1 = IRStructure{SymReal}()
     Code.fast_toexpr(f, ir1, rewrites)   # populates rewrites; must not pollute x/y entries
 
     ir2 = IRStructure{SymReal}()
     expr_xy = Code.fast_toexpr(x + y, ir2, rewrites)
-    result = eval(quote
-        let x = 3.0, y = 4.0
-            $expr_xy
+    result = eval(
+        quote
+            let x = 3.0, y = 4.0
+                $expr_xy
+            end
         end
-    end)
+    )
     @test result ≈ 7.0
 end
 
@@ -111,12 +115,14 @@ end
     @syms x::Real y::Real
     asgn = Code.symAssignment(x, x + y)
     ir = IRStructure{SymReal}()
-    expr = Code.fast_toexpr(asgn, ir, Dict{Any,Any}())
-    result = eval(quote
-        let x = 3.0, y = 4.0
-            $expr
+    expr = Code.fast_toexpr(asgn, ir, Dict{Any, Any}())
+    result = eval(
+        quote
+            let x = 3.0, y = 4.0
+                $expr
+            end
         end
-    end)
+    )
     @test result ≈ 7.0
 end
 
@@ -127,12 +133,14 @@ end
     asgn = Code.symAssignment(out, body)
     ir = IRStructure{SymReal}()
     Av = [1.0 2.0; 3.0 4.0]
-    expr = Code.fast_toexpr(asgn, ir, Dict{Any,Any}())
-    result = eval(quote
-        let A = $Av, x = 1.0, y = 2.0, out = zeros(2)
-            $expr
+    expr = Code.fast_toexpr(asgn, ir, Dict{Any, Any}())
+    result = eval(
+        quote
+            let A = $Av, x = 1.0, y = 2.0, out = zeros(2)
+                $expr
+            end
         end
-    end)
+    )
     @test result ≈ [5.0, 11.0]
 end
 
@@ -143,7 +151,7 @@ end
     f = Code.symFunc([x, y], asgn)
     @test SymbolicUtils.symtype(f) == FnType{Tuple{Real, Real}, Real, Nothing}
     ir = IRStructure{SymReal}()
-    expr = Code.fast_toexpr(f, ir, Dict{Any,Any}())
+    expr = Code.fast_toexpr(f, ir, Dict{Any, Any}())
     fn = eval(expr)
     @test fn(3.0, 4.0) ≈ 7.0
 end
@@ -155,11 +163,13 @@ end
     expr = Code.fast_toexpr(asgn, ir, Dict{Any, Any}(:readable_variables => true))
     test_repr(
         expr, quote
-            local var"##cse#0" = (var"x(t)" = begin
-                local var"##cse#0" = 1
-                local var"##cse#1" = t
-                local var"##cse#2" = $(+)(var"##cse#0", var"##cse#1")
-            end)
+            local var"##cse#0" = (
+                var"x(t)" = begin
+                    local var"##cse#0" = 1
+                    local var"##cse#1" = t
+                    local var"##cse#2" = $(+)(var"##cse#0", var"##cse#1")
+                end
+            )
         end
     )
 end
@@ -194,12 +204,14 @@ end
     # let x = y + 1; x * 2 end  →  (y+1)*2
     l = Code.symLet([Code.symAssignment(x, y + 1)], x * 2)
     ir = IRStructure{SymReal}()
-    expr = Code.fast_toexpr(l, ir, Dict{Any,Any}())
-    result = eval(quote
-        let x = 0.0, y = 3.0
-            $expr
+    expr = Code.fast_toexpr(l, ir, Dict{Any, Any}())
+    result = eval(
+        quote
+            let x = 0.0, y = 3.0
+                $expr
+            end
         end
-    end)
+    )
     @test result ≈ 8.0   # (3+1)*2
 end
 
@@ -210,12 +222,14 @@ end
     asgn2 = Code.symAssignment(z, x * 2)
     l = Code.symLet([asgn1, asgn2], z + x)
     ir = IRStructure{SymReal}()
-    expr = Code.fast_toexpr(l, ir, Dict{Any,Any}())
-    result = eval(quote
-        let x = 0.0, y = 3.0, z = 0.0
-            $expr
+    expr = Code.fast_toexpr(l, ir, Dict{Any, Any}())
+    result = eval(
+        quote
+            let x = 0.0, y = 3.0, z = 0.0
+                $expr
+            end
         end
-    end)
+    )
     @test result ≈ 12.0  # (3+1)*2 + (3+1) = 8 + 4
 end
 
@@ -223,12 +237,14 @@ end
     @syms x::Real y::Real
     l = Code.symLet(typeof(x)[], x + y)
     ir = IRStructure{SymReal}()
-    expr = Code.fast_toexpr(l, ir, Dict{Any,Any}())
-    result = eval(quote
-        let x = 3.0, y = 4.0
-            $expr
+    expr = Code.fast_toexpr(l, ir, Dict{Any, Any}())
+    result = eval(
+        quote
+            let x = 3.0, y = 4.0
+                $expr
+            end
         end
-    end)
+    )
     @test result ≈ 7.0
 end
 
@@ -238,12 +254,14 @@ end
     ir = IRStructure{SymReal}()
     # `test_repr` won't work without `:readable_variables => true`, but that
     # also masks the codegen intricacies with self-referential assignments.
-    expr = Code.fast_toexpr(l, ir, Dict{Any,Any}())
-    result = eval(quote
-        let x = 3.0, y = 4.0
-            $expr
+    expr = Code.fast_toexpr(l, ir, Dict{Any, Any}())
+    result = eval(
+        quote
+            let x = 3.0, y = 4.0
+                $expr
+            end
         end
-    end)
+    )
     @test result ≈ 11.0
 end
 
@@ -252,9 +270,9 @@ end
     # f(x,y) = let tmp = x+y; tmp*tmp end  →  (x+y)^2
     l = Code.symLet([Code.symAssignment(tmp, x + y)], tmp * tmp)
     f = Code.symFunc([x, y], l)
-    @test SymbolicUtils.symtype(f) == FnType{Tuple{Real,Real}, Real, Nothing}
+    @test SymbolicUtils.symtype(f) == FnType{Tuple{Real, Real}, Real, Nothing}
     ir = IRStructure{SymReal}()
-    expr = Code.fast_toexpr(f, ir, Dict{Any,Any}())
+    expr = Code.fast_toexpr(f, ir, Dict{Any, Any}())
     fn = eval(expr)
     @test fn(2.0, 3.0) ≈ 25.0
     @test fn(1.0, 0.0) ≈ 1.0
@@ -285,7 +303,7 @@ end
     f = Code.symFunc([da], x + y)
     @test SymbolicUtils.symtype(f) == FnType{Tuple{Vector{Real}}, Real, Nothing}
     ir = IRStructure{SymReal}()
-    expr = Code.fast_toexpr(f, ir, Dict{Any,Any}())
+    expr = Code.fast_toexpr(f, ir, Dict{Any, Any}())
     fn = eval(expr)
     @test fn([3.0, 4.0]) ≈ 7.0
     @test fn([1.0, -1.0]) ≈ 0.0
@@ -298,7 +316,7 @@ end
     f = Code.symFunc([x, da], x + a + b)
     @test SymbolicUtils.symtype(f) == FnType{Tuple{Real, Vector{Real}}, Real, Nothing}
     ir = IRStructure{SymReal}()
-    expr = Code.fast_toexpr(f, ir, Dict{Any,Any}())
+    expr = Code.fast_toexpr(f, ir, Dict{Any, Any}())
     fn = eval(expr)
     @test fn(1.0, [2.0, 3.0]) ≈ 6.0
     @test fn(10.0, [0.0, -5.0]) ≈ 5.0
@@ -308,16 +326,18 @@ end
     @syms arr[1:2]::Real x::Real y::Real
     da = Code.symDestructuredArgs(arr, [x, y])
     f = Code.symFunc([da], x + y)
-    rewrites = Dict{Any,Any}()
+    rewrites = Dict{Any, Any}()
     ir1 = IRStructure{SymReal}()
     Code.fast_toexpr(f, ir1, rewrites)   # must not leave arr, x, y in rewrites
     ir2 = IRStructure{SymReal}()
     expr_xy = Code.fast_toexpr(x + y, ir2, rewrites)
-    result = eval(quote
-        let x = 3.0, y = 4.0
-            $expr_xy
+    result = eval(
+        quote
+            let x = 3.0, y = 4.0
+                $expr_xy
+            end
         end
-    end)
+    )
     @test result ≈ 7.0
 end
 

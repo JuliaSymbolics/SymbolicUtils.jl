@@ -65,8 +65,10 @@ fireterm(v) = term(fire, v; type = Real, shape = SymbolicUtils.shape(v))
     # CSE binds the conditional itself to a temporary...
     csex = cse(z + 2z)
     @test csex isa Let
-    @test count(p -> p isa Assignment && iscall(p.rhs) &&
-        operation(p.rhs) === ifelse_branching, csex.pairs) == 1
+    @test count(
+        p -> p isa Assignment && iscall(p.rhs) &&
+            operation(p.rhs) === ifelse_branching, csex.pairs
+    ) == 1
     # ...so referencing it twice evaluates the taken branch once and the untaken
     # branch (`boom`) not at all.
     f = compile(z + 2z, x)

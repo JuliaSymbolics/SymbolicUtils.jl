@@ -1,8 +1,133 @@
 using Random: shuffle, seed!
+using TermInterface: maketerm
 using SymbolicUtils
-using SymbolicUtils: getdepth, Rewriters, Term, unwrap_const
+using SymbolicUtils: Const, getdepth, Rewriters, Sym, Term, term, unwrap_const
 
 include("utils.jl")
+
+@testset "Exact rational powers in simplification" begin
+    @syms x
+    literal_power = term(^, 2, 1 // 2)
+    @test isequal(simplify(literal_power), literal_power)
+    meta = Base.ImmutableDict{DataType, Any}(Int, 1)
+    rebuilt = maketerm(typeof(literal_power), ^, arguments(literal_power), meta)
+    @test isequal(rebuilt, literal_power)
+    @test iscall(rebuilt) && getmetadata(rebuilt, Int) == 1
+    @test unwrap_const(maketerm(typeof(literal_power), ^, (1 // 3, 2 // 1), nothing)) === 1 // 9
+    @test unwrap_const(maketerm(typeof(literal_power), ^, (3, 2 // 1), nothing)) === 9
+    @test unwrap_const(simplify(term(^, 2, 0.5))) === sqrt(2)
+    residual = simplify(((2x)^(1 // 2))^2 - 2x)
+    @test unwrap_const(substitute(residual, Dict(x => 1); fold = Val(true))) === 0
+end
+
+@testset "Rebuilding integral rational powers" begin
+    @syms x
+    for wrap in (identity, Const{SymReal})
+        large = unwrap_const(maketerm(typeof(x), ^, (wrap(3), wrap(40 // 1)), nothing))
+        @test large isa BigInt && large == big(3)^40
+        @test let ratio = unwrap_const(maketerm(typeof(x), ^, (wrap(3 // 2), wrap(40 // 1)), nothing))
+            ratio isa Rational{BigInt} && ratio == (big(3) // 2)^40
+        end
+        @test unwrap_const(maketerm(typeof(x), ^, (wrap(2), wrap(-1 // 1)), nothing)) === 1 // 2
+        @test_throws DomainError maketerm(typeof(x), ^, (wrap(-2), wrap(1 // 2)), nothing)
+    end
+    @test unwrap_const(substitute(term(^, x, -1 // 1), Dict(x => 2))) === 1 // 2
+    for (base, exponent) in ((π, -1 // 1), (0, -1 // 1), (0 + 0im, -1 // 1), (0 // 1, -1 // 1), (complex(-0.0, 0.0), 3 // 1))
+        expected = base^exponent
+        @test isequal(unwrap_const(substitute(term(^, x, exponent), Dict(x => base))), expected)
+        for wrap in (identity, Const{SymReal})
+            @test isequal(unwrap_const(maketerm(typeof(x), ^, (wrap(base), wrap(exponent)), nothing)), expected)
+        end
+    end
+    @test unwrap_const(substitute(term(^, x, -1 // 1), Dict(x => true))) === 1 // 1
+    @test unwrap_const(maketerm(typeof(x), ^, (Const{SymReal}(true), Const{SymReal}(-1 // 1)), nothing)) === 1 // 1
+end
+
+@testset "Symbolic variants of exact square roots" begin
+    for variant in (SafeReal, TreeReal)
+        expected = 2 * term(sqrt, 2; vartype = variant)
+        for exponent in (big(1) // 2, Int32(1) // Int32(2))
+            @test let result = simplify(term(^, 8, exponent; vartype = variant))
+                vartype(result) === variant && isequal(result, expected)
+            end
+        end
+        @test isequal(simplify(term(sqrt, 8; vartype = variant)), expected)
+    end
+end
+
+@testset "Rebuilding negative fractional powers of zero" begin
+    @syms x
+    for exponent in (-1 // 2, -2 // 3)
+        for wrap in (identity, Const{SymReal})
+            p = maketerm(typeof(x), ^, (wrap(0), wrap(exponent)), nothing)
+            @test isequal(unwrap_const.((p, p - p, p * 0)), (Inf, NaN, NaN))
+        end
+        p = substitute(term(^, x, exponent), Dict(x => 0))
+        @test isequal(unwrap_const.((p, p - p, p * 0)), (Inf, NaN, NaN))
+    end
+end
+
+@testset "Substituting zero into fractional reciprocals" begin
+    for variant in (SymReal, SafeReal)
+        x = Sym{variant}(:x; type = Real)
+        replacements = Dict(x => 0)
+        for base in (x, 2x), exponent in (-1 // 2, -2 // 3)
+            expr = base^exponent
+            p = substitute(expr, replacements)
+            @test unwrap_const(p) === 1 // 0
+            @test_throws DivideError unwrap_const(p * 0)
+            @test unwrap_const(substitute(expr, replacements; fold = Val(true))) === Inf
+        end
+    end
+end
+
+@testset "Fractional powers of large integer products" begin
+    for variant in (SymReal, SafeReal), value in (Int32(100_000), Int64(4_000_000_000))
+        x, y = Sym{variant}(:x; type = Real), Sym{variant}(:y; type = Real)
+        replacements = Dict(x => value, y => value)
+        for fold in (Val(false), Val(true))
+            root = unwrap_const(substitute((x * y)^(1 // 2), replacements; fold))
+            @test root ≈ Float64(value) rtol = 4eps(Float64)
+        end
+        root = unwrap_const(substitute((2x * y)^(1 // 2), replacements; fold = Val(true)))
+        @test root ≈ sqrt(2) * value rtol = 4eps(Float64)
+    end
+    @syms x
+    n = 4_000_000_000
+    for (scale, value) in ((-n, -n), (complex(n, n), n))
+        root = unwrap_const(substitute((scale * x)^(1 // 2), Dict(x => value); fold = Val(true)))
+        @test root ≈ sqrt(big(scale) * value) rtol = 4eps(Float64)
+    end
+end
+
+@testset "Scaled SafeReal square roots" begin
+    s = Sym{SafeReal}(:s; type = Real)
+    q = simplify((4 * s^2)^(1 // 2))
+    @test isequal(q, 2 * term(abs, s; vartype = SafeReal))
+    for value in (-3, 3)
+        @test unwrap_const(substitute(q, Dict(s => value); fold = Val(true))) == 6
+    end
+end
+
+@testset "Scaled powers of a single large integer factor" begin
+    for variant in (SymReal, SafeReal)
+        x = Sym{variant}(:x; type = Real)
+        square_root = (4x^2)^(1 // 2)
+        cube_root = (8x^2)^(1 // 3)
+        odd_root = (4x^3)^(1 // 2)
+        for n in (Int32(50_000), Int32(100_000)), value in (n, -n), prepare in (identity, simplify)
+            at(p) = unwrap_const(substitute(prepare(p), Dict(x => value); fold = Val(true)))
+            @test at(square_root) == 2abs(big(value))
+            @test at(cube_root) ≈ cbrt(8big(value)^2) rtol = 4eps(Float64)
+            value > 0 && @test at(odd_root) ≈ 2sqrt(big(value)^3) rtol = 4eps(Float64)
+        end
+        # an `abs` factor must not be wrapped again: `abs(abs(x))` cannot be simplified for `SafeReal`
+        nested = simplify((4 * term(abs, x; vartype = variant)^2)^(1 // 2))
+        @test unwrap_const(substitute(nested, Dict(x => -3); fold = Val(true))) == 6
+        u = Sym{variant}(:u; type = Number)
+        @test isequal((4u^2)^(1 // 2), term(^, 4, 1 // 2; vartype = variant) * u)
+    end
+end
 
 @testset "Chain, Postwalk and Fixpoint" begin
     @syms w z α::Real β::Real
@@ -91,9 +216,9 @@ end
         r, th, phi = (SymbolicUtils.Sym{SymbolicUtils.SymReal}(name; type = Real) for name in names)
         expressions = (
             cos(th)^2 + cos(phi)^2 * sin(th)^2 + sin(th)^2 * sin(phi)^2,
-            -r*cos(th)*sin(th) + r*cos(th)*cos(phi)^2*sin(th) + r*cos(th)*sin(th)*sin(phi)^2,
-            r^2*sin(th)^2 + r^2*cos(th)^2*cos(phi)^2 + r^2*cos(th)^2*sin(phi)^2,
-            r^2*cos(phi)^2*sin(th)^2 + r^2*sin(th)^2*sin(phi)^2,
+            -r * cos(th) * sin(th) + r * cos(th) * cos(phi)^2 * sin(th) + r * cos(th) * sin(th) * sin(phi)^2,
+            r^2 * sin(th)^2 + r^2 * cos(th)^2 * cos(phi)^2 + r^2 * cos(th)^2 * sin(phi)^2,
+            r^2 * cos(phi)^2 * sin(th)^2 + r^2 * sin(th)^2 * sin(phi)^2,
         )
 
         @test unwrap_const(simplify(expressions[1])) == 1
@@ -106,15 +231,15 @@ end
 @testset "Trig factoring applies inside larger sums" begin
     @syms a::Real c::Real r::Real x::Real
     expressions = (
-        c + r*cos(x)^2 - r*sin(x)^2,
-        a + r*sin(x)^2 - r*cos(x)^2,
-        c + r*tan(x)^2 - r*sec(x)^2,
-        c + r*cot(x)^2 - r*csc(x)^2,
-        a + r*cosh(x)^2 - r*sinh(x)^2,
+        c + r * cos(x)^2 - r * sin(x)^2,
+        a + r * sin(x)^2 - r * cos(x)^2,
+        c + r * tan(x)^2 - r * sec(x)^2,
+        c + r * cot(x)^2 - r * csc(x)^2,
+        a + r * cosh(x)^2 - r * sinh(x)^2,
     )
     expected = (
-        c + r*cos(2x),
-        a - r*cos(2x),
+        c + r * cos(2x),
+        a - r * cos(2x),
         c - r,
         c - r,
         a + r,
@@ -123,11 +248,11 @@ end
     for (expression, result) in zip(expressions, expected)
         @test isequal(simplify(expression), result)
     end
-    @test isequal(simplify(sum(r*sin(i*x)^2 + r*cos(i*x)^2 for i in 1:5)), 5r)
+    @test isequal(simplify(sum(r * sin(i * x)^2 + r * cos(i * x)^2 for i in 1:5)), 5r)
 end
 
 @testset "LiteralReal" begin
-    @syms x1 x2 vartype=TreeReal
+    @syms x1 x2 vartype = TreeReal
     s = cos(x1 * 3.2) - x2 * 5.8 + x2 * 1.2
     @eqtest s == cos(x1 * 3.2) - x2 * 5.8 + x2 * 1.2
 
@@ -196,9 +321,9 @@ end
         abs(cos(t)) < 0.2 && continue
         abs(sin(t)) < 0.2 && continue
         @test Float64(unwrap_const(substitute(simplify(tan(x)^2 - sec(x)^2), Dict(x => t)))) ≈
-              (tan(t)^2 - sec(t)^2) atol=1e-10
+            (tan(t)^2 - sec(t)^2) atol = 1.0e-10
         @test Float64(unwrap_const(substitute(simplify(cot(x)^2 - csc(x)^2), Dict(x => t)))) ≈
-              (cot(t)^2 - csc(t)^2) atol=1e-10
+            (cot(t)^2 - csc(t)^2) atol = 1.0e-10
     end
 
     # 1 - cos² / sin² and scaled a - a*trig²
@@ -206,8 +331,8 @@ end
     @eqtest simplify(1 - sin(x)^2) == cos(x)^2
     @eqtest simplify(2 - 2cos(x)^2) == 2sin(x)^2
     @eqtest simplify(2 - 2sin(x)^2) == 2cos(x)^2
-    @eqtest simplify(a - a*sin(x)^2) == a*cos(x)^2
-    @eqtest simplify(a - a*cos(x)^2) == a*sin(x)^2
+    @eqtest simplify(a - a * sin(x)^2) == a * cos(x)^2
+    @eqtest simplify(a - a * cos(x)^2) == a * sin(x)^2
     @eqtest simplify(3 - 2cos(x)^2) == 3 - 2cos(x)^2
     # 2a - 2a*cos² needs a scaled-coeff rule; omitted (perf vs coverage trade-off)
 
@@ -244,10 +369,10 @@ end
 
     # Fractional and nested powers shouldn't unconditionally fold
     # See https://github.com/JuliaSymbolics/SymbolicUtils.jl/pull/1077
-    @eqtest simplify((a^2)^(1//2)) == abs(a)
-    @eqtest simplify((b^2)^(1/2)) == abs(b)
-    @eqtest simplify((a^2.0)^(1//2)) == abs(a)
-    @eqtest simplify((b^2.0)^(1/2)) == abs(b)
+    @eqtest simplify((a^2)^(1 // 2)) == abs(a)
+    @eqtest simplify((b^2)^(1 / 2)) == abs(b)
+    @eqtest simplify((a^2.0)^(1 // 2)) == abs(a)
+    @eqtest simplify((b^2.0)^(1 / 2)) == abs(b)
 
     # log/exp inverses — https://github.com/JuliaSymbolics/SymbolicUtils.jl/issues/1047
     @eqtest simplify(log(exp(a))) == a
@@ -265,7 +390,7 @@ end
     @eqtest simplify(abs(r)^2) == r^2
     @eqtest simplify(abs(abs(r))) == abs(r)
     @eqtest simplify(sqrt(r^2)) == abs(r)
-    @eqtest simplify((r^2)^(1//2)) == abs(r)
+    @eqtest simplify((r^2)^(1 // 2)) == abs(r)
     @eqtest simplify(abs(-2 * r)) == abs(2 * r)
     @test unwrap_const(simplify(term(abs, -2))) == 2
     @test unwrap_const(simplify(substitute(abs(z), Dict(z => -2)))) == 2
@@ -274,7 +399,7 @@ end
     @eqtest simplify(abs(z)^2) == abs(z)^2
     # sqrt(z^2) = ±z ≠ |z| for complex z — do not fold either spelling
     @eqtest simplify(sqrt(z^2)) == sqrt(z^2)
-    @eqtest simplify((z^2)^(1//2)) == sqrt(z^2)
+    @eqtest simplify((z^2)^(1 // 2)) == sqrt(z^2)
 end
 
 @testset "simplify_fractions" begin
@@ -284,8 +409,14 @@ end
 
 @testset "Depth" begin
     @syms x
-    R = Rewriters.Postwalk(Rewriters.Chain([@rule(sin(~x) => cos(~x)),
-        @rule(1 + ~x => ~x - 1)]))
+    R = Rewriters.Postwalk(
+        Rewriters.Chain(
+            [
+                @rule(sin(~x) => cos(~x)),
+                @rule(1 + ~x => ~x - 1),
+            ]
+        )
+    )
     @eqtest R(sin(sin(sin(x + 1)))) == cos(cos(cos(x - 1)))
     #@eqtest R(sin(sin(sin(x + 1))), depth=2) == cos(cos(sin(x + 1)))
 end
@@ -306,11 +437,15 @@ end
 
 @testset "Threading" begin
     @syms a b c d
-    ex = (((0.6666666666666666 / (c / 1)) + ((1 * a) / (c / 1))) +
-          (1.0 / (((1 * d) / (1 + b)) * (1 / b)))) +
-         ((((1 * a) + (1 * a)) / ((2.0 * (d + 1)) / 1.0)) +
-          ((((d * 1) / (1 + c)) * 2.0) / ((1 / d) + (1 / c))))
-    @eqtest simplify(ex) == simplify(ex, threaded=true, thread_subtree_cutoff=3)
+    ex = (
+        ((0.6666666666666666 / (c / 1)) + ((1 * a) / (c / 1))) +
+            (1.0 / (((1 * d) / (1 + b)) * (1 / b)))
+    ) +
+        (
+        (((1 * a) + (1 * a)) / ((2.0 * (d + 1)) / 1.0)) +
+            ((((d * 1) / (1 + c)) * 2.0) / ((1 / d) + (1 / c)))
+    )
+    @eqtest simplify(ex) == simplify(ex, threaded = true, thread_subtree_cutoff = 3)
     @test SymbolicUtils.node_count(a + b * c / d) == 7
 end
 
@@ -319,13 +454,23 @@ end
     # `nothing` (same as serial); otherwise Const{nothing} breaks getindex rebuilds.
     @syms T[1:2] Ca[1:2] CO3[1:2] Ω[1:2]
     @syms atmtoPa aspₐ bsp csp dsp rsp sal_val pressure
-    eq = Ω[2] - (Ca[2] * CO3[2] * exp((-atmtoPa * (aspₐ - bsp * (T[2])) * pressure +
-                                        (atmtoPa^2) * (csp - dsp * (T[2])) * (pressure^2)) /
-                                       (rsp * (T[2])))) /
-                (1.5 * exp(316.9463 + sqrt(sal_val) * (1.6233 + -118.64 / (T[2])) -
-                           0.06999 * sal_val - 48.7537 * log((T[2])) + -13348.09 / (T[2])))
-    serial = simplify(eq; expand=false, threaded=false)
-    threaded = simplify(eq; expand=false, threaded=true, thread_subtree_cutoff=3)
+    eq = Ω[2] - (
+        Ca[2] * CO3[2] * exp(
+            (
+                -atmtoPa * (aspₐ - bsp * (T[2])) * pressure +
+                    (atmtoPa^2) * (csp - dsp * (T[2])) * (pressure^2)
+            ) /
+                (rsp * (T[2]))
+        )
+    ) /
+        (
+        1.5 * exp(
+            316.9463 + sqrt(sal_val) * (1.6233 + -118.64 / (T[2])) -
+                0.06999 * sal_val - 48.7537 * log((T[2])) + -13348.09 / (T[2])
+        )
+    )
+    serial = simplify(eq; expand = false, threaded = false)
+    threaded = simplify(eq; expand = false, threaded = true, thread_subtree_cutoff = 3)
     @eqtest serial == threaded
 end
 
@@ -334,8 +479,8 @@ end
     r = @rule(sin(~x) => cos(~x))
     ex = sin(a) + b * sin(Ω[1])
     for Walk in (Rewriters.Prewalk, Rewriters.Postwalk)
-        serial = Walk(r; threaded=false)(ex)
-        threaded = Walk(r; threaded=true, thread_cutoff=1)(ex)
+        serial = Walk(r; threaded = false)(ex)
+        threaded = Walk(r; threaded = true, thread_cutoff = 1)(ex)
         @eqtest serial == threaded
         @eqtest serial == cos(a) + b * cos(Ω[1])
     end

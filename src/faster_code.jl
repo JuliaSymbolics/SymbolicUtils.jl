@@ -66,7 +66,7 @@ mutable struct CodegenState{T}
     function CodegenState{T}(expr, block, ir, cache, rewrites, misc_idx) where {T}
         # Verify that `block` is an `Expr(:block)`.
         @assert Meta.isexpr(block, :block)
-        new{T}(expr, block, ir, cache, rewrites, misc_idx)
+        return new{T}(expr, block, ir, cache, rewrites, misc_idx)
     end
 end
 
@@ -78,7 +78,7 @@ written to `block` and `ir` is the underlying `IRStructure`. Rewrite rules can o
 be supplied as the last argument.
 """
 function CodegenState(expr::Expr, block::Expr, ir::IRStructure{T}, rewrites = Dict()) where {T}
-    CodegenState{T}(expr, block, ir, StackDict{Int32, Symbol}(), rewrites, 0)
+    return CodegenState{T}(expr, block, ir, StackDict{Int32, Symbol}(), rewrites, 0)
 end
 
 """
@@ -345,7 +345,7 @@ function fast_toexpr(sym::CodegenPrimitive, ir::IRStructure{T}, rewrites::Dict{A
             return line.args[2]
         end
     end
-    _unreachable()
+    return _unreachable()
 end
 
 """
@@ -510,6 +510,7 @@ function write_constant_array!(cs::CodegenState{T}, vw::Symbol, val::AbstractArr
         write_target = Expr(:ref, vw, i)
         declare!(cs, write_target, v)
     end
+    return
 end
 
 @generated function fill_arr!(buffer::AbstractArray, ::Val{sz}, args...) where {sz}
@@ -550,7 +551,7 @@ function __allocator_call_and_fill_expr(allocator_sym::Symbol, sz_expr::Expr)
 end
 
 function __is_fill_zero(ex::BasicSymbolic{T}) where {T}
-    @match ex begin
+    return @match ex begin
         BSImpl.ArrayOp(; term) && if term !== nothing end => @match term begin
             BSImpl.Term(; f, args) => f isa SymbolicUtils.Fill && SymbolicUtils._iszero(args[1])
             _ => false
@@ -744,7 +745,7 @@ function fusable_parts(cs::CodegenState{T}, idx::Integer) where {T}
             nothing
         end
         BSImpl.Term(; f) && if is_elementwise_call(f)::Bool end => elementwise_call_parts(cs, idx)
-        BSImpl.AddMul(;) => elementwise_addmul_parts(cs, sym, idx)
+        BSImpl.AddMul() => elementwise_addmul_parts(cs, sym, idx)
         BSImpl.Term(; f) && if f === (+) || f === (*) end => elementwise_addmul_parts(cs, sym, idx)
         _ => nothing
     end
@@ -1285,9 +1286,11 @@ end
 
 function codegen_function!(op::typeof(^), cs::CodegenState{T}, expr::BasicSymbolic{T}, expr_idx::Integer) where {T}
     base_idx, exp_idx = Graphs.outneighbors(cs.ir.dependency_graph, expr_idx)
-    base_sym = cs(cs.ir[base_idx])
+    base_node = cs.ir[base_idx]
+    base_sym = cs(base_node)
     exp = cs.ir[exp_idx]
-    @match exp begin
+    use_nanmath = __use_nanmath(cs.rewrites, expr, base_node, exp)
+    return @match exp begin
         BSImpl.Const(; val) => begin
             if val isa Real
                 if _isone(val)
@@ -1302,16 +1305,15 @@ function codegen_function!(op::typeof(^), cs::CodegenState{T}, expr::BasicSymbol
                         return codegen!(cs, expr_idx, Expr(:call, Base.literal_pow, ^, base_sym, p))
                     end
                 end
-                if !(val isa Integer) && get(cs.rewrites, :nanmath, false)::Bool
+                if !(val isa Integer) && use_nanmath
                     op = NaNMath.pow
                 end
             end
             return codegen!(cs, expr_idx, Expr(:call, op, base_sym, val))
         end
         _ => begin
-            sT = symtype(exp)
             exp_sym = cs(exp)
-            if get(cs.rewrites, :nanmath, false)::Bool
+            if use_nanmath
                 return codegen!(cs, expr_idx, Expr(:call, NaNMath.pow, base_sym, exp_sym))
             else
                 return codegen!(cs, expr_idx, Expr(:call, ^, base_sym, exp_sym))
@@ -1338,7 +1340,7 @@ function widened_branches(cs::CodegenState{T}, true_idx, false_idx) where {T}
     return (lit_b ? a : Expr(:call, lit_a ? widen_literal : widen_float, a, b)),
         (lit_a ? b : Expr(:call, lit_b ? widen_literal : widen_float, b, a))
 end
-                                
+
 function codegen_function!(op::typeof(broadcast), cs::CodegenState{T}, expr::BasicSymbolic{T}, expr_idx::Integer) where {T}
     fusable_parts(cs, expr_idx) === nothing || return codegen_fused_root!(cs, expr_idx)
     args_idxs = Graphs.outneighbors(cs.ir.dependency_graph, expr_idx)
@@ -1401,13 +1403,21 @@ function codegen_function_no_nanmath!(@nospecialize(op), cs::CodegenState{T}, ex
     return codegen!(cs, expr_idx, result)
 end
 
+@inline function _ir_has_complex_symtype(cs::CodegenState{T}, expr::BasicSymbolic{T}, expr_idx::Integer) where {T}
+    SymbolicUtils.safe_eltype(symtype(expr)) <: Complex && return true
+    for nbor in Graphs.outneighbors(cs.ir.dependency_graph, expr_idx)
+        SymbolicUtils.safe_eltype(symtype(cs.ir[nbor])) <: Complex && return true
+    end
+    return false
+end
+
 function codegen_function!(@nospecialize(op), cs::CodegenState{T}, expr::BasicSymbolic{T}, expr_idx::Integer) where {T}
     # A wrapper of `broadcast` (see `is_elementwise_call`) fuses like `broadcast` itself.
     if get(cs.rewrites, FUSE_BROADCASTS_KEY, false)::Bool && is_elementwise_call(op)::Bool &&
             fusable_parts(cs, expr_idx) !== nothing
         return codegen_fused_root!(cs, expr_idx)
     end
-    # Avoid using `op in NaNMathFuns` since that is dynamic dispatch.
+    # Compare against each function since `op in (...)` is dynamic dispatch.
     # Also avoid using `nameof(op)` for the same reason.
     if !get(cs.rewrites, :nanmath, false)::Bool
         return codegen_function_no_nanmath!(op, cs, expr, expr_idx)
@@ -1440,6 +1450,8 @@ function codegen_function!(@nospecialize(op), cs::CodegenState{T}, expr::BasicSy
     else
         return codegen_function_no_nanmath!(op, cs, expr, expr_idx)
     end
+    _ir_has_complex_symtype(cs, expr, expr_idx) &&
+        return codegen_function_no_nanmath!(op, cs, expr, expr_idx)
     op = GlobalRef(NaNMath, name)
     return codegen_function_no_nanmath!(op, cs, expr, expr_idx)
 end
@@ -1549,7 +1561,7 @@ function codegen_ir!(cs::CodegenState{T}, idx::Integer) where {T}
         end
     end
 
-    @match sym begin
+    return @match sym begin
         BSImpl.Const(; val) => if val isa CodegenPrimitive
             return cs(val)
         else
@@ -1567,7 +1579,7 @@ function codegen_ir!(cs::CodegenState{T}, idx::Integer) where {T}
         else
             return codegen_function!(ArrayOp{T}, cs, sym, idx)
         end
-        BSImpl.ArrayMaker(;) => return codegen_function!(ArrayMaker{T}, cs, sym, idx)
+        BSImpl.ArrayMaker() => return codegen_function!(ArrayMaker{T}, cs, sym, idx)
         BSImpl.Term(; f) => begin
             if f === (^)
                 return codegen_function!(^, cs, sym, idx)
@@ -1586,7 +1598,7 @@ function codegen_ir!(cs::CodegenState{T}, idx::Integer) where {T}
                 return codegen_function!(f, cs, sym, idx)::Symbol
             end
         end
-        BSImpl.Div(;) => begin
+        BSImpl.Div() => begin
             num_idx, den_idx = Graphs.outneighbors(ir.dependency_graph, idx)
             return codegen!(cs, idx, Expr(:call, /, cs(ir[num_idx]), cs(ir[den_idx])))
         end
@@ -1620,7 +1632,7 @@ end
 
 function (cs::CodegenState)(expr::BasicSymbolic{T})::Symbol where {T}
     idx = populate_ir!(cs.ir, expr)
-    codegen_ir!(cs, idx)
+    return codegen_ir!(cs, idx)
 end
 
 function (cs::CodegenState)(expr::Assignment)
@@ -1631,14 +1643,14 @@ function (cs::CodegenState)(expr::Assignment)
     scs, bm = enter_scope(cs)
     scs(expr.rhs)
     rhs = exit_scope!(scs, bm)
-    
+
     return declare!(cs, lhs, rhs)
 end
 
 const ARGNAME_PREFIX = Vector{UInt8}("__argₛᵧₘ")
 
 function add_arg_to_rewrites!(rewrites::Dict{Any, Any}, lhs::BasicSymbolic{T}) where {T}
-    rewrites[lhs] = if get(rewrites, :readable_variables, false)::Bool
+    return rewrites[lhs] = if get(rewrites, :readable_variables, false)::Bool
         Symbol(string(lhs)::String)
     else
         get_numbered_symbol_with_prefix(ARGNAME_PREFIX, hash(lhs))
@@ -1646,7 +1658,7 @@ function add_arg_to_rewrites!(rewrites::Dict{Any, Any}, lhs::BasicSymbolic{T}) w
 end
 
 function (cs::CodegenState{T})(l::Let) where {T}
-    if all(x->x isa Assignment && !(x.lhs isa DestructuredArgs), l.pairs)
+    if all(x -> x isa Assignment && !(x.lhs isa DestructuredArgs), l.pairs)
         dargs = Vector{Assignment}(l.pairs)
     else
         dargs = Assignment[]
@@ -2099,7 +2111,7 @@ function (cs::CodegenState)(a::MakeTuple)
 end
 
 function (cs::CodegenState)(ex::LiteralExpr)
-    declare!(cs, get_misc_identifier(cs), recurse_expr(ex.ex, NameState(cs.rewrites)))
+    return declare!(cs, get_misc_identifier(cs), recurse_expr(ex.ex, NameState(cs.rewrites)))
 end
 
 function (cs::CodegenState)(f::ForLoop)
@@ -2122,7 +2134,7 @@ function codegen_function!(::Type{Let}, cs::CodegenState{T}, expr::BasicSymbolic
     body_idx = nbors[n]
 
     # Codegen each symAssignment as a side effect in order
-    for i in 1:n-1
+    for i in 1:(n - 1)
         cs(cs.ir[nbors[i]])
     end
 
@@ -2174,7 +2186,7 @@ function codegen_function!(::Type{Func}, cs::CodegenState{T}, expr::BasicSymboli
     for i in 1:n_args
         arg = cs.ir[args_nbors[i]]
         @match arg begin
-            BSImpl.Sym(;) => begin
+            BSImpl.Sym() => begin
                 add_arg_to_rewrites!(new_rewrites, arg)
             end
             BSImpl.Term(; f) && if f === DestructuredArgs end => begin
@@ -2208,7 +2220,7 @@ function codegen_function!(::Type{Func}, cs::CodegenState{T}, expr::BasicSymboli
     for i in 1:n_args
         arg = cs.ir[args_nbors[i]]
         @match arg begin
-            BSImpl.Sym(;) => push!(fn_args.args, new_rewrites[arg]::Symbol)
+            BSImpl.Sym() => push!(fn_args.args, new_rewrites[arg]::Symbol)
             BSImpl.Term(; f) && if f === DestructuredArgs end => begin
                 da_nbors = Graphs.outneighbors(cs.ir.dependency_graph, args_nbors[i])
                 name = cs.ir[da_nbors[1]]

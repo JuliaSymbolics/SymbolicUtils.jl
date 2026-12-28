@@ -1361,6 +1361,9 @@ function codegen_function!(::typeof(ifelse_branching), cs::CodegenState{T}, expr
     false_block = exit_scope!(false_cs, false_bm)
     push!(false_block.args, false_val)
 
+    # Arm locals can be captured by closures and CSE names are reused after rollback.
+    true_block = Expr(:let, Expr(:block), true_block)
+    false_block = Expr(:let, Expr(:block), false_block)
     return codegen!(cs, expr_idx, Expr(:if, cond, true_block, false_block))
 end
 

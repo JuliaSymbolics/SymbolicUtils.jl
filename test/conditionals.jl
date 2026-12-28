@@ -58,15 +58,19 @@ end
     @syms x c::Bool
     q = sin(x)
     # Capture the arm's computed value before later code reuses its CSE name.
-    rewrites = Dict{Any, Any}(Code.LHS_HOOK_KEY => (cs, idx, lhs) -> begin
-        if idx > 0 && isequal(cs.ir[idx], q)
-            push!(cs.block.args, :(saved = () -> $lhs))
+    rewrites = Dict{Any, Any}(
+        Code.LHS_HOOK_KEY => (cs, idx, lhs) -> begin
+            if idx > 0 && isequal(cs.ir[idx], q)
+                push!(cs.block.args, :(saved = () -> $lhs))
+            end
+            lhs
         end
-        lhs
-    end)
+    )
     body = MakeTuple([ifelse_branching(c, q, q), cos(x), LiteralExpr(:saved)])
-    ex = Code.fast_toexpr(Func([x, c], [], body, [:(local saved)]),
-        SymbolicUtils.IRStructure{SymReal}(), rewrites)
+    ex = Code.fast_toexpr(
+        Func([x, c], [], body, [:(local saved)]),
+        SymbolicUtils.IRStructure{SymReal}(), rewrites
+    )
     f = eval(ex)
     for flag in (true, false)
         @test f(0.5, flag)[3]() == sin(0.5)

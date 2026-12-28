@@ -153,25 +153,25 @@ function _mono_mul!(tmp::Vector{UInt64}, am::Vector{UInt64}, bm::Vector{UInt64})
 end
 
 function _pmul_square_reserve(p::PackedPoly, cap::Int)
-    min_id = typemax(UInt32)
-    max_id = zero(UInt32)
+    min_id = typemax(Int)
+    max_id = 0
     max_degree = 0
     for mono in p.monos
         isempty(mono) && continue
-        min_id = min(min_id, UInt32(first(mono) >> 32))
-        max_id = max(max_id, UInt32(last(mono) >> 32))
+        min_id = min(min_id, _unpack_var(first(mono)))
+        max_id = max(max_id, _unpack_var(last(mono)))
         max_id - min_id >= 4 && return cap
 
         degree = 0
         for u in mono
-            exp = u & 0xffffffff
+            exp = _unpack_exp(u)
             exp > 127 - degree && return cap
-            degree += Int(exp)
+            degree += exp
         end
         max_degree = max(max_degree, degree)
     end
     max_degree == 0 && return cap
-    nvars = Int(max_id - min_id) + 1
+    nvars = max_id - min_id + 1
     # A square of degree ≤ 2d in k variables has at most binomial(2d + k, k) terms.
     return min(cap, binomial(2 * max_degree + nvars, nvars))
 end

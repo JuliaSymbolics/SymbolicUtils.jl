@@ -59,6 +59,25 @@ end
     )
 end
 
+@testset "packed polynomial square reserve" begin
+    @syms a b c d e
+    packed(expr) = SymbolicUtils._to_ppoly!(SymbolicUtils.PackedPolyTable{SymReal}(), expr, true, false)
+
+    dense = packed((1 + a + b)^8)
+    na = SymbolicUtils.nterms(dense)
+    cap = na^2
+    @test na > 32
+    @test SymbolicUtils._pmul_square_reserve(dense, cap) == binomial(18, 2) < cap
+
+    wide = packed(1 + a + b + c + d + e)
+    cap = SymbolicUtils.nterms(wide)^2
+    @test SymbolicUtils._pmul_square_reserve(wide, cap) == cap
+
+    high_degree = packed(SymbolicUtils.add_worker(SymReal, SymbolicUtils.ArgsT{SymReal}([a^i for i in 96:128])))
+    cap = SymbolicUtils.nterms(high_degree)^2
+    @test SymbolicUtils._pmul_square_reserve(high_degree, cap) == cap
+end
+
 @testset "expand dense polynomial square" begin
     @syms a b
     terms = SymbolicUtils.ArgsT{SymReal}()

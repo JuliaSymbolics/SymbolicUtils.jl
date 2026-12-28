@@ -1392,7 +1392,7 @@ function codegen_function!(@nospecialize(op), cs::CodegenState{T}, expr::BasicSy
             fusable_parts(cs, expr_idx) !== nothing
         return codegen_fused_root!(cs, expr_idx)
     end
-    # Avoid using `op in NaNMathFuns` since that is dynamic dispatch.
+    # Compare against each function since `op in (...)` is dynamic dispatch.
     # Also avoid using `nameof(op)` for the same reason.
     if !get(cs.rewrites, :nanmath, false)::Bool
         return codegen_function_no_nanmath!(op, cs, expr, expr_idx)

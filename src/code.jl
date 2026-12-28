@@ -317,22 +317,6 @@ function toexpr(a::Assignment, st)
     return Expr(:(=), manual_dispatch_toexpr(a.lhs, st), manual_dispatch_toexpr(a.rhs, st))
 end
 
-const NaNMathFuns = (
-    sin,
-    cos,
-    tan,
-    asin,
-    acos,
-    acosh,
-    atanh,
-    log,
-    log2,
-    log10,
-    lgamma,
-    log1p,
-    sqrt,
-)
-
 function function_to_expr_no_nanmath(@nospecialize(op), O::BasicSymbolic{T}, st) where {T}
     expr = Expr(:call)
     if op isa BasicSymbolic{T}
@@ -366,7 +350,7 @@ end
     invariants expected by the surrounding generator.
 """
 function function_to_expr(@nospecialize(op), O, st)
-    # Avoid using `op in NaNMathFuns` since that is dynamic dispatch.
+    # Compare against each function since `op in (...)` is dynamic dispatch.
     # Also avoid using `nameof(op)` for the same reason.
     if !get(st.rewrites, :nanmath, false)::Bool
         return function_to_expr_no_nanmath(op, O, st)

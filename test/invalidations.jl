@@ -8,7 +8,11 @@ module ForeignMethods
     define() = @eval begin
         Base.convert(::Type{T}, ::ForeignInteger) where {T <: Integer} = one(T)
         (::Type{T})(::ForeignInteger) where {T <: Union{Signed, Unsigned}} = one(T)
-        Base.convert(::Type{Number}, x::ForeignReal) = x
+        # Julia 1.10 splits `convert(Number, ::Number)` over the methods, so this one
+        # discards every store into a `Vector{Number}` there, whatever the caller does.
+        if VERSION >= v"1.11"
+            Base.convert(::Type{Number}, x::ForeignReal) = x
+        end
         Base.ceil(::Type{T}, ::ForeignReal) where {T <: Integer} = one(T)
         Base.reduce_first(::typeof(Base.mul_prod), x::ForeignReal) = x
         Base.eltype(::ForeignVector) = Any

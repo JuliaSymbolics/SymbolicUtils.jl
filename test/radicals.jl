@@ -5,6 +5,21 @@ using SymbolicUtils.Code: toexpr
 
 C(x) = Const{SymReal}(x)
 
+# an integer type that offers no checked arithmetic
+struct Coeff <: Integer
+    val::Int
+end
+Base.promote_rule(::Type{Coeff}, ::Type{<:Integer}) = Coeff
+Base.convert(::Type{Coeff}, x::Coeff) = x
+Base.convert(::Type{Coeff}, x::Integer) = Coeff(x)
+Base.convert(::Type{Int}, x::Coeff) = x.val
+Base.Int(x::Coeff) = x.val
+Base.:*(a::Coeff, b::Coeff) = Coeff(a.val * b.val)
+Base.:-(a::Coeff) = Coeff(-a.val)
+Base.:(==)(a::Coeff, b::Coeff) = a.val == b.val
+Base.hash(a::Coeff, h::UInt) = hash(a.val, h)
+Base.big(a::Coeff) = big(a.val)
+
 @testset "symbolic roots and rational powers" begin
     @syms x y z::ComplexF64
     @test isequal(sqrt(x) * sqrt(x), x)
@@ -199,6 +214,58 @@ end
         f3 = eval(toexpr(SymbolicUtils.Code.Func([x], [], quot3)))
         expected3 = 1 / (prod(Float64(p)^(1 / q) for (p, q) in zip(first_20_primes, exps)) * 2.0)
         @test @invokelatest(f3(2.0)) ≈ expected3
+    end
+
+    @testset "division by a radical times a large coefficient" begin
+        @syms y
+        @syms w vartype = SafeReal
+        c, d = 10^10 + 3, 10^10 + 7
+        cf, df = Float64(c), Float64(d)
+        evaluate(expr, vars, vals...) = @invokelatest(eval(toexpr(SymbolicUtils.Code.Func(vars, [], expr)))(vals...))
+        @test evaluate(1 / (sqrt(C(d)) * C(c) * x), [x], 2.0) ≈ 1 / (sqrt(df) * cf * 2.0)
+        @test evaluate(1 / (C(d)^(1 // 3) * C(c) * x), [x], 2.0) ≈ 1 / (cbrt(df) * cf * 2.0)
+        @test evaluate(sqrt(C(c)) / (sqrt(C(d)) * C(c) * x), [x], 2.0) ≈ sqrt(cf) / (sqrt(df) * cf * 2.0)
+        @test evaluate((x / sqrt(C(d))) / (C(c) * y), [x, y], 2.0, 3.0) ≈ (2.0 / sqrt(df)) / (cf * 3.0)
+        @test evaluate(1 / (sqrt(C(big(d))) * C(c) * x), [x], 2.0) ≈ 1 / (sqrt(df) * cf * 2.0)
+        safe = 1 / (Const{SafeReal}(d)^(1 // 2) * Const{SafeReal}(c) * w)
+        @test evaluate(safe, [w], 2.0) ≈ 1 / (sqrt(df) * cf * 2.0)
+        @test unwrap_const(C(1 // d) / C(c)) == 1 // (big(c) * big(d))
+        @test evaluate(C(1 // d) / (C(c) * x), [x], 2.0) ≈ 1 / (df * cf * 2.0)
+        @test SymbolicUtils.safe_div(typemin(Int), -1) == -big(typemin(Int))
+    end
+
+    @testset "radical products with complex integer coefficients" begin
+        radical = C(2)^(125 // 2)
+        reference = big(2)^62 * sqrt(big(2))
+        for k in (4im, 2im, 3 + 4im, Complex{Int}(typemax(Int), 1))
+            for generator in (toexpr, f -> SymbolicUtils.Code.fast_toexpr(f, SymbolicUtils.IRStructure{SymReal}(), Dict{Any, Any}()))
+                f = eval(generator(SymbolicUtils.Code.Func([], [], k * radical)))
+                result = @invokelatest(f())
+                @test real(result) ≈ real(k) * reference rtol = 1.0e-12
+                @test imag(result) ≈ imag(k) * reference rtol = 1.0e-12
+            end
+        end
+        @test SymbolicUtils._checked_exact_mul(Complex{Int}(typemax(Int), 1), 2) == Complex(2 * big(typemax(Int)), 2)
+        @test SymbolicUtils._checked_exact_mul(Complex{Int}(3, 4), 2) isa Complex{Int}
+    end
+
+    @testset "unsigned and extreme rational exponents" begin
+        unsigned = UInt(1) // UInt(2)
+        @test eval(toexpr(C(1 // 2)^unsigned)) ≈ sqrt(0.5)
+        @test eval(toexpr(C(2)^unsigned)) ≈ sqrt(2.0)
+        @test eval(toexpr(1 / (C(2)^unsigned))) ≈ 1 / sqrt(2.0)
+        @test eval(toexpr(C(2)^(1 // 2))) ≈ sqrt(2.0)
+        extreme = -typemax(Int) // (typemax(Int) - 1)
+        @test eval(toexpr(C(2)^extreme)) ≈ 0.5
+        @test eval(toexpr(1 / C(2)^extreme)) ≈ 2.0
+    end
+
+    @testset "external integer coefficients" begin
+        @test isequal(Coeff(2) * x, 2x)
+        @test isequal(x * Coeff(2), 2x)
+        @test isequal(Coeff(2) * sqrt(C(3)) * x, 2 * sqrt(C(3)) * x)
+        big_product = typemax(Int) * x * 2
+        @test unwrap_const(arguments(big_product)[1]) == big(typemax(Int)) * 2
     end
 
     @testset "non-finite rational bases" begin

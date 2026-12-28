@@ -178,7 +178,12 @@ function safe_div(a::Number, b::Number)::Number
         b = Int(b)
     end
     if a isa Integer && b isa Integer
-        return a // b
+        return try
+            a // b
+        catch e
+            e isa OverflowError || rethrow()
+            _widen_coeff(a) // _widen_coeff(b)
+        end
     end
     if a isa _ExactNumber && b isa _ExactNumber && isfinite(a) && isfinite(b) && !iszero(b)
         return try
@@ -270,7 +275,7 @@ function Div{T}(n, d, simplified; type = promote_symtype(/, symtype(n), symtype(
     if isconst(n) && isconst(d)
         nn = unwrap_const(n)
         dd = unwrap_const(d)
-        nn isa Rat && dd isa Rat && return Const{T}(nn // dd)
+        nn isa Rat && dd isa Rat && return Const{T}(safe_div(nn, dd))
         return Const{T}(nn / dd)
     end
 
@@ -278,9 +283,9 @@ function Div{T}(n, d, simplified; type = promote_symtype(/, symtype(n), symtype(
         (BSImpl.Const(; val = v1), BSImpl.Const(; val = v2)) => Const{T}(safe_div(v1, v2))
         (BSImpl.Const(; val = c1), BSImpl.AddMul(; coeff = c2, dict, type, shape, variant)) && if variant == AddMulVariant.MUL end => begin
             if c1 isa Rat && c2 isa Rat
-                tmp = c1 // c2
-                c1 = tmp.num
-                c2 = tmp.den
+                tmp = safe_div(c1, c2)
+                c1 = numerator(tmp)
+                c2 = denominator(tmp)
             end
             n = Const{T}(c1)
             d = Mul{T}(c2, dict, ; type, shape)
@@ -293,9 +298,9 @@ function Div{T}(n, d, simplified; type = promote_symtype(/, symtype(n), symtype(
             if v1 == AddMulVariant.MUL && v2 == AddMulVariant.MUL end => begin
 
             if c1 isa Rat && c2 isa Rat
-                tmp = c1 // c2
-                c1 = tmp.num
-                c2 = tmp.den
+                tmp = safe_div(c1, c2)
+                c1 = numerator(tmp)
+                c2 = denominator(tmp)
             end
             n = Mul{T}(c1, d1, ; type = t1, shape = sh1)
             d = Mul{T}(c2, d2, ; type = t2, shape = sh2)

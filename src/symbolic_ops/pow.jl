@@ -80,12 +80,20 @@ function _exact_op(op, @nospecialize(a), @nospecialize(b))
     return _narrow_coeff(op(_widen_coeff(a), _widen_coeff(b)), false)
 end
 
+const _FixedComplexInt = Complex{<:Base.BitInteger}
+
 # Multiply exact numbers without silently wrapping or narrowing `BigInt`/`Rational` inputs.
 function _checked_exact_mul(@nospecialize(a), @nospecialize(b))
-    if a isa Integer && b isa Integer && !(a isa BigInt) && !(b isa BigInt)
+    if a isa Base.BitInteger && b isa Base.BitInteger
         p, q = promote(a, b)
         prod, overflow = Base.Checked.mul_with_overflow(p, q)
         return overflow ? _widen_coeff(a) * _widen_coeff(b) : prod
+    elseif a isa _FixedComplexInt && b isa Union{Base.BitInteger, _FixedComplexInt} ||
+            a isa Base.BitInteger && b isa _FixedComplexInt
+        wrapped = a * b
+        r = _widen_coeff(a) * _widen_coeff(b)
+        T = real(typeof(wrapped))
+        return _fits_in(T, real(r)) && _fits_in(T, imag(r)) ? wrapped : r
     elseif a isa _ExactNumber && b isa _ExactNumber
         return try
             a * b
@@ -120,15 +128,20 @@ function _radical_parts(@nospecialize(n::Integer), @nospecialize(e::Union{Intege
     return _radical_parts_kernel(n, e)
 end
 
+# Negating and subtracting exponents needs a signed type.
+_signed_exp(e) = e
+_signed_exp(e::Rational{<:Unsigned}) = _narrow(Rational{BigInt}(e))
+_signed_exp(e::Unsigned) = _narrow(big(e))
+
 function _radical_parts_kernel(n::Integer, e::Union{Integer, Rational})
     if iszero(n)
         e > 0 && return 0, 1, zero(e)
         e == 0 && return 1, 1, zero(e)
-        throw(ArgumentError(lazy"cannot take non-positive power $e of zero"))
+        throw(ArgumentError(lazy"cannot take negative power $e of zero"))
     end
     isone(n) && return 1, 1, zero(e)
-    k = floor(Int, e)
-    f = e - k
+    e = _signed_exp(e)
+    k, f = e isa Integer ? (e, zero(e)) : (fld(numerator(e), denominator(e)), mod(numerator(e), denominator(e)) // denominator(e))
     c = iszero(k) ? one(n) : k > 0 ? big(n) ^ k : 1 // big(n) ^ (-k)
     iszero(f) && return _narrow(c), 1, f
     s, r = _split_perfect_power(n, denominator(f))
@@ -167,6 +180,7 @@ end
 # An integer or rational to a non-integer rational power stays exact.
 function _const_pow(::Type{T}, n::Union{Integer, Rational}, b::Rational, type::TypeT) where {T}
     @nospecialize n b
+    b = _signed_exp(b)
     iszero(n)::Bool && return Const{T}((b > 0)::Bool ? 0 : n ^ b)
     if !isfinite(n)::Bool
         return (n > 0)::Bool ? Const{T}(n^b) :

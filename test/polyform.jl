@@ -463,6 +463,22 @@ end
     @test SymbolicUtils.nterms(r) == 1
     @test only(r.monos) == only(a.monos)
     @test only(r.coeffs) === h
+
+    @syms x y z
+    tab = SymbolicUtils.PackedPolyTable{SymReal}()
+    for atom in (x, y, z)
+        SymbolicUtils.var_id!(tab, atom)
+    end
+    c = SymbolicUtils.pvar(SymReal, 3)
+    r = SymbolicUtils.PackedPoly{SymReal}(
+        [only(a.monos), only(b.monos), only(a.monos), only(c.monos)],
+        Number[2, 1, -1, 1], fill(key, 4)
+    )
+    index = SymbolicUtils._poly_add_index(r)
+    δ = eps(1.0)
+    SymbolicUtils._poly_add_into!(r, index, SymbolicUtils.pscale(SymReal, a, -(1 + δ)))
+    SymbolicUtils._pdrop_zeros!(r)
+    @test isequal(SymbolicUtils._from_ppoly(tab, r), y + z - δ * x)
 end
 
 @testset "Rational{Int64} coefficient products that overflow Int64" begin

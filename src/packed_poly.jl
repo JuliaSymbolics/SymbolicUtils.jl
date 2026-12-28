@@ -116,22 +116,8 @@ function _poly_add_into!(r::PackedPoly, index::_PolyAddIndex, b::PackedPoly)
         key = b.keys[j]
         mono = b.monos[j]
         slot = get(index.slots, key, 0)
-        idx = 0
-        bucket_pos = 0
-        if slot > 0
-            r.monos[slot] == mono && (idx = slot)
-        elseif slot < 0
-            bucket = index.collisions[key]
-            for pos in length(bucket):-1:1
-                i = bucket[pos]
-                if r.monos[i] == mono
-                    idx = i
-                    bucket_pos = pos
-                    break
-                end
-            end
-        end
-        if idx != 0
+        idx = slot > 0 ? slot : (slot < 0 ? last(index.collisions[key]) : 0)
+        if idx != 0 && r.monos[idx] == mono
             r.coeffs[idx] = _coeff_add(r.coeffs[idx], b.coeffs[j])
             if _iszero(r.coeffs[idx])
                 index.live -= 1
@@ -139,7 +125,7 @@ function _poly_add_into!(r::PackedPoly, index::_PolyAddIndex, b::PackedPoly)
                     delete!(index.slots, key)
                 else
                     bucket = index.collisions[key]
-                    deleteat!(bucket, bucket_pos)
+                    pop!(bucket)
                     if length(bucket) == 1
                         index.slots[key] = only(bucket)
                         delete!(index.collisions, key)

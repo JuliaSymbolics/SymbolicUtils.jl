@@ -13,6 +13,8 @@ include("utils.jl")
     for T in (SymReal, SafeReal, TreeReal)
         x = Sym{T}(:x; type = Real)
         y = Sym{T}(:y; type = Real)
+        @test normalize(x) === x
+        @test (@allocated normalize(x)) == 0
         call(args...) = term(hypot, args...; vartype = T, type = Real, shape = SymbolicUtils.ShapeVecT())
         plain = call(x, y)
         @test normalize(plain) === plain
@@ -43,6 +45,13 @@ include("utils.jl")
         @test unwrap_const(arguments(b)[3]) === 3 // 2
         @test unwrap_const(arguments(left)[2]) === 2 // 1
         @test normalize(root) === root
+
+        dag18 = left
+        for _ in 1:17
+            dag18 = call(dag18, dag18)
+        end
+        normalize(dag18)
+        @test (@allocated normalize(dag18)) < 1_000_000
     end
 end
 

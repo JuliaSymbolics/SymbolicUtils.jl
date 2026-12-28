@@ -6,20 +6,23 @@ mutable struct RationalNormalizationMemo{T}
     cache::Union{Nothing, IdDict{BasicSymbolic{T}, BasicSymbolic{T}}}
 end
 
+function _normalize_integral_rational_leaf(x::BasicSymbolic{T}) where {T}
+    value = unwrap_const(x)
+    if value isa Rational && denominator(value) == 1
+        return Const{T}(numerator(value))
+    end
+    return x
+end
+
 function _normalize_integral_rationals(x::BasicSymbolic{T}) where {T}
+    iscall(x) || return _normalize_integral_rational_leaf(x)
     return _normalize_integral_rationals(x, RationalNormalizationMemo{T}(8, nothing))
 end
 
 function _normalize_integral_rationals(
         x::BasicSymbolic{T}, memo::RationalNormalizationMemo{T}
     ) where {T}
-    if !iscall(x)
-        value = unwrap_const(x)
-        if value isa Rational && denominator(value) == 1
-            return Const{T}(numerator(value))
-        end
-        return x
-    end
+    iscall(x) || return _normalize_integral_rational_leaf(x)
 
     cache = memo.cache
     if cache === nothing

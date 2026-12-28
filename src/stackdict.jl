@@ -40,14 +40,3 @@ function Base.delete!(sd::StackDict, key)
 end
 
 Base.get(sd::StackDict, key, default) = get(sd.dict, key, default)
-
-# Remove `key` from lookups without changing the insertion order, and return its value.
-# `restore!` undoes this. While hidden, `key` may be inserted again; that entry must be
-# deleted before `restore!`.
-hide!(sd::StackDict, key) = pop!(sd.dict, key)
-
-function restore!(sd::StackDict, key, value)
-    @assert !haskey(sd.dict, key)
-    sd.dict[key] = value
-    return sd
-end

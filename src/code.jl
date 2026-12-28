@@ -488,11 +488,9 @@ function function_to_expr(::Type{ArrayOp{T}}, O::BasicSymbolic{T}, st) where {T}
     )
 end
 
-function binds_array_indices(expr::BasicSymbolic)
-    return @match expr begin
-        BSImpl.ArrayOp(; term) => term === nothing
-        _ => false
-    end
+binds_array_indices(expr::BasicSymbolic) = @match expr begin
+    BSImpl.ArrayOp(; term) => term === nothing
+    _ => false
 end
 
 function unidealize_indices(expr::BasicSymbolic{T}, ranges, new_ranges) where {T}

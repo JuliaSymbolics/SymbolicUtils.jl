@@ -62,12 +62,7 @@ mutable struct CodegenState{T}
     """
     const rewrites::Dict{Any, Any}
     misc_idx::Int
-    """
-    The length of `cache` when the outermost enclosing array loop was entered, or `-1` if
-    `expr` is not inside one. Cache entries after this point were generated inside the
-    loop and may depend on its index variables.
-    """
-    loop_start::Int
+    loop_start::Int # Cache length before the outermost array loop, or -1 outside loops.
 
     function CodegenState{T}(expr, block, ir, cache, rewrites, misc_idx, loop_start = -1) where {T}
         # Verify that `block` is an `Expr(:block)`.
@@ -404,35 +399,25 @@ function hoist_invariant_arrays!(cs::CodegenState{T}, ex::BasicSymbolic{T}) wher
     return nothing
 end
 
-function loop_index_dependent!(memo::Dict{Int32, Bool}, predicate::F, ir::IRStructure, idx::Int32) where {F}
-    cached = get(memo, idx, nothing)
-    cached === nothing || return cached
-
-    expr = ir[idx]
-    dependent = predicate(expr)
-    if !dependent && iscall(expr) && !binds_array_indices(expr)
-        for arg in Graphs.outneighbors(ir.dependency_graph, idx)
-            if loop_index_dependent!(memo, predicate, ir, arg)
-                dependent = true
-                break
-            end
-        end
+function loop_index_dependent!(memo, predicate::F, ir, idx) where {F}
+    return get!(memo, idx) do
+        expr = ir[idx]
+        predicate(expr) && return true
+        iscall(expr) && !binds_array_indices(expr) || return false
+        return any(child -> loop_index_dependent!(memo, predicate, ir, child), Graphs.outneighbors(ir.dependency_graph, idx))
     end
-    return memo[idx] = dependent
 end
 
-# Hide the entries of `cs.cache` generated inside an enclosing array loop that depend on
-# its index variables, and return them so they can be restored.
 function hide_loop_dependent!(cs::CodegenState, predicate::F = _is_index_variable) where {F}
-    hidden = Pair{Int32, Symbol}[]
+    hidden = Dict{Int32, Symbol}()
     cs.loop_start < 0 && return hidden
     memo = Dict{Int32, Bool}()
-    cache = cs.cache
-    for pos in (cs.loop_start + 1):length(cache)
-        k = cache.keys[pos]
-        haskey(cache.dict, k) || continue
-        loop_index_dependent!(memo, predicate, cs.ir, k) || continue
-        push!(hidden, k => hide!(cache, k))
+    (; dict, keys) = cs.cache
+    for pos in (cs.loop_start + 1):length(keys)
+        key = keys[pos]
+        haskey(dict, key) || continue
+        loop_index_dependent!(memo, predicate, cs.ir, key) || continue
+        hidden[key] = pop!(dict, key)
     end
     return hidden
 end
@@ -452,10 +437,9 @@ function codegen_function!(::Type{ArrayOp{T}}, cs::CodegenState{T}, expr::BasicS
     hoist_invariant_arrays!(cs, new_expr)
 
     scoped_cs, bm = enter_scope(cs)
-    # The loops below bind the canonical index variables again, so values computed from
-    # the index variables of an enclosing loop must not be reused in them.
-    hidden = hide_loop_dependent!(cs)
-    scoped_cs.loop_start = cs.loop_start < 0 ? length(cs.cache) : cs.loop_start
+    # The inner loop rebinds the canonical index variables.
+    hidden = cs.loop_start < 0 ? nothing : hide_loop_dependent!(cs)
+    scoped_cs.loop_start = cs.loop_start < 0 ? bm : cs.loop_start
 
     inner_result = scoped_cs(new_expr)
 
@@ -516,9 +500,7 @@ function codegen_function!(::Type{ArrayOp{T}}, cs::CodegenState{T}, expr::BasicS
     end
 
     scoped_block = exit_scope!(scoped_cs, bm)
-    for (k, v) in hidden
-        restore!(cs.cache, k, v)
-    end
+    hidden === nothing || merge!(cs.cache.dict, hidden)
     push!(cur_expr.args, scoped_block)
 
     declare!(cs, :_, outer_expr)

@@ -7,7 +7,7 @@ using Base.Threads
 function fresh_sum(trial; nargs = 1024)
     xs = [
         SymbolicUtils.Sym{SymReal}(Symbol(:threadsafe_args_, trial, :_, i); type = Real)
-        for i in 1:nargs
+            for i in 1:nargs
     ]
     return sum(xs), xs
 end

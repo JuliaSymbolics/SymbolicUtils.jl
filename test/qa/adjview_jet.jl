@@ -7,8 +7,8 @@ using JET
 const _ntup0 = AdjView{Int}((0, 0))
 const _ntup1 = AdjView{Int}((3, 0))
 const _ntup2 = AdjView{Int}((3, 7))
-const _vec3  = AdjView{Int}([4, 5, 6])
-const _set3  = AdjView{Int}(Set([4, 5, 6]))
+const _vec3 = AdjView{Int}([4, 5, 6])
+const _set3 = AdjView{Int}(Set([4, 5, 6]))
 
 # ── AdjView iteration type-stability ──────────────────────────────────────────
 

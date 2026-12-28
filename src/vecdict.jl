@@ -72,8 +72,10 @@ function (::Type{VecDict{K, V}})(keys::Vector{K}, vals::Vector{V}) where {K, V}
     # duplicate keys combine last-wins, matching `Dict` semantics — the stable
     # sort keeps ties in input order so the last occurrence folds in last; inputs
     # are copied before combining since `VecDict_combine` permutes them in place
-    return VecDict_combine(copy(keys), copy(vals), Vector{UInt}(undef, n), Vector{Int}(undef, n);
-                           combine = (a, b) -> b, alg = Base.DEFAULT_STABLE)
+    return VecDict_combine(
+        copy(keys), copy(vals), Vector{UInt}(undef, n), Vector{Int}(undef, n);
+        combine = (a, b) -> b, alg = Base.DEFAULT_STABLE
+    )
 end
 VecDict{K}(keys::Vector{K}, vals::Vector{Number}) where {K} = VecDict{K, Number}(keys, vals)
 
@@ -108,8 +110,10 @@ function (::Type{VecDict{K, V}})(kvpairs) where {K, V}
     end
     # ks/vs are owned here, so combine them in place without the copying
     # constructor — same last-wins semantics (stable sort for tie order)
-    return VecDict_combine(ks, vs, Vector{UInt}(undef, length(ks)), Vector{Int}(undef, length(ks));
-                           combine = (a, b) -> b, alg = Base.DEFAULT_STABLE)
+    return VecDict_combine(
+        ks, vs, Vector{UInt}(undef, length(ks)), Vector{Int}(undef, length(ks));
+        combine = (a, b) -> b, alg = Base.DEFAULT_STABLE
+    )
 end
 VecDict{K}(kvpairs) where {K} = VecDict{K, Number}(kvpairs)
 
@@ -126,7 +130,7 @@ Base.keys(d::VecDict) = d.keys
 Base.values(d::VecDict) = d.vals
 
 function Base.copy(d::VecDict{K, V}) where {K, V}
-    VecDict{K, V}(copy(d.keyhashes), copy(d.keys), copy(d.vals))
+    return VecDict{K, V}(copy(d.keyhashes), copy(d.keys), copy(d.vals))
 end
 
 function Base.empty!(d::VecDict)
@@ -154,7 +158,7 @@ insertion point.
 end
 
 function Base.haskey(d::VecDict, k)
-    _vecdict_search(d, k)[2]
+    return _vecdict_search(d, k)[2]
 end
 
 function Base.getindex(d::VecDict, k)
@@ -346,9 +350,11 @@ value `_iszero` are dropped when `dropzeros` is true. If `zref` is given it coun
 the combine-produced zeros, so callers can skip a zero-scan of the result when no
 key cancelled.
 """
-function merge_vecdicts(A::VecDict{K, V}, B::VecDict{K, V};
-                          combine = +, combineright = identity, dropzeros = false,
-                          zref::Union{Base.RefValue{Int}, Nothing} = nothing) where {K, V}
+function merge_vecdicts(
+        A::VecDict{K, V}, B::VecDict{K, V};
+        combine = +, combineright = identity, dropzeros = false,
+        zref::Union{Base.RefValue{Int}, Nothing} = nothing
+    ) where {K, V}
     na = length(A)
     nb = length(B)
     keyhashes = Vector{UInt}(undef, na + nb)
@@ -491,8 +497,10 @@ combined value `_iszero` are dropped when `dropzeros`. The sort is unstable by
 default; pass a stable `alg` when duplicate ordering matters to `combine` (ties
 otherwise permute arbitrarily).
 """
-function VecDict_combine(ks::Vector{K}, vs::Vector{V}, keyhashes_buf::Vector{UInt}, perm_buf::Vector{Int};
-                         combine = +, dropzeros = false, alg = Base.DEFAULT_UNSTABLE) where {K, V}
+function VecDict_combine(
+        ks::Vector{K}, vs::Vector{V}, keyhashes_buf::Vector{UInt}, perm_buf::Vector{Int};
+        combine = +, dropzeros = false, alg = Base.DEFAULT_UNSTABLE
+    ) where {K, V}
     n = length(ks)
     length(vs) == n || throw(ArgumentError("Keys and values must have the same length."))
     if n == 0

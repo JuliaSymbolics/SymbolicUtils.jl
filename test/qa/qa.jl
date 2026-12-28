@@ -40,6 +40,6 @@ run_qa(
     reexports_allow = (
         :arguments, :iscall, :operation, :sorted_arguments,
         :ACDict, :MonomialOrder, :MonomialT, :PolyCoeffT, :PolyVarOrder,
-        :PolyVarT, :PolynomialT, :ROArgsT, :TypeT,
+        :PolyVarT, :PolynomialT, :QueryCacheT, :ROArgsT, :TypeT,
     ),
 )

@@ -74,7 +74,7 @@ and `ROArgsT` types, which are already in normalized form, always returns the in
 Used in constructor functions to ensure arguments are in their simplest form.
 """
 function unwrap_args(args)
-    if any(x -> unwrap(x) !== x, args)
+    return if any(x -> unwrap(x) !== x, args)
         map(unwrap, args)
     else
         args
@@ -130,7 +130,7 @@ Used to normalize dictionaries used in symbolic expressions where keys might be 
 symbolic values.
 """
 function unwrap_dict(dict)
-    if any(x -> unwrap(x) !== x, keys(dict))
+    return if any(x -> unwrap(x) !== x, keys(dict))
         typeof(dict)(unwrap(k) => v for (k, v) in dict)
     else
         dict
@@ -232,8 +232,10 @@ function _is_array_of_symbolics(O)
     # O is an array, not a symbolic array, and either has a non-symbolic eltype or contains elements that are
     # symbolic or arrays of symbolics
     return O isa AbstractArray && symbolic_type(O) == NotSymbolic() &&
-        (symbolic_type(eltype(O)) != NotSymbolic() && !(eltype(O) <: Union{Symbol, Expr}) ||
-        any(_is_tuple_or_array_of_symbolics, O))
+        (
+        symbolic_type(eltype(O)) != NotSymbolic() && !(eltype(O) <: Union{Symbol, Expr}) ||
+            any(_is_tuple_or_array_of_symbolics, O)
+    )
 end
 
 # workaround for https://github.com/JuliaSparse/SparseArrays.jl/issues/599
@@ -364,6 +366,11 @@ The `unsafe` flag skips hash consing for performance in internal operations.
     end
 end
 
+@inline function _normalize_complex_type(@nospecialize(T))
+    T isa DataType && return T
+    return (T isa UnionAll && T <: Complex) ? Complex{Base.real(T)} : T
+end
+
 """
     BSImpl.Sym{T}(name::Symbol; metadata = nothing, type, shape = default_shape(type)) where {T}
 
@@ -390,6 +397,7 @@ The `unsafe` keyword argument (default: `false`) can be used to skip hash consin
 performance in internal operations.
 """
 @inline function BSImpl.Sym{T}(name::Symbol; metadata = nothing, type, shape = default_shape(type), unsafe = false) where {T}
+    type = _normalize_complex_type(type)
     metadata = parse_metadata(metadata)
     shape = parse_shape(shape)
     props = ordered_override_properties(BSImpl.Sym)
@@ -427,6 +435,7 @@ The `unsafe` keyword argument (default: `false`) can be used to skip hash consin
 performance in internal operations.
 """
 @inline function BSImpl.Term{T}(@nospecialize(f), args; metadata = nothing, type, shape = default_shape(type), unsafe = false) where {T}
+    type = _normalize_complex_type(type)
     metadata = parse_metadata(metadata)
     shape = parse_shape(shape)
     args = parse_args(T, args)
@@ -467,6 +476,7 @@ performance in internal operations.
 """
 @inline function BSImpl.AddMul{T}(coeff, dict, variant::AddMulVariant.T; metadata = nothing, type, shape = default_shape(type), unsafe = false) where {T}
     @nospecialize coeff
+    type = _normalize_complex_type(type)
     metadata = parse_metadata(metadata)
     shape = parse_shape(shape)
     dict = parse_dict(T, dict)
@@ -506,6 +516,7 @@ The `unsafe` keyword argument (default: `false`) can be used to skip hash consin
 performance in internal operations.
 """
 @inline function BSImpl.Div{T}(num, den, simplified::Bool; metadata = nothing, type, shape = default_shape(type), unsafe = false) where {T}
+    type = _normalize_complex_type(type)
     metadata = parse_metadata(metadata)
     shape = parse_shape(shape)
     num = Const{T}(num)

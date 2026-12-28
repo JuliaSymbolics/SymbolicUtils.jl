@@ -115,7 +115,7 @@ function isequal_addmuldict(d1::ACDict{T}, d2::ACDict{T}, full::Bool) where {T}
     # value comparisons differ. `isequal_bsimpl` needs COMPARE_FULL=full restored
     # for its metadata path — paid only for keys that are not `===`.
     keyeq = function (k, k2)
-        k === k2 || @manually_scope(COMPARE_FULL => true, isequal_bsimpl(k, k2, true))
+        return k === k2 || @manually_scope(COMPARE_FULL => true, isequal_bsimpl(k, k2, true))
     end
     valeq = (v, v2) -> isequal_somescalar(v, v2) && typeof(v) === typeof(v2)
     return _vecdict_pairs_isequal(d1, d2, keyeq, valeq)
@@ -130,7 +130,7 @@ the keys are hashed with `full=false` but the current comparison is with `full=t
 allows avoiding repeatedly accessing a `TaskLocalValue`, which can be slow.
 """
 function isequal_rangesdict(d1::RangesT{T}, d2::RangesT{T}, full) where {T}
-    full || return isequal(d1, d2)
+    d1 === d2 && return true
     length(d1) == length(d2) || return false
     # As in isequal_addmuldict: the scope only has to cover the probe, and
     # `isequal_bsimpl` needs COMPARE_FULL=full restored for its metadata path —
@@ -142,7 +142,7 @@ function isequal_rangesdict(d1::RangesT{T}, d2::RangesT{T}, full) where {T}
             @inbounds k2 = d2.keys[idx]
             @inbounds v2 = d2.vals[idx]
             ok = isequal(v, v2) &&
-                 (k === k2 || @manually_scope(COMPARE_FULL => full, isequal_bsimpl(k, k2, true)))
+                (!full || k === k2 || @manually_scope(COMPARE_FULL => full, isequal_bsimpl(k, k2, true)))
             ok || return false
         end
     end

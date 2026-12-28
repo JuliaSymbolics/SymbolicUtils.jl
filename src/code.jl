@@ -879,9 +879,6 @@ end
 get_rewrites(x) = []
 get_rewrites(x::BasicSymbolic) = iscall(x) ? Any[x] : []
 
-# Used in Symbolics
-Base.@deprecate_binding get_symbolify get_rewrites
-
 @inline function destructured_elem_expr(@nospecialize(name), @nospecialize(idx))
     if idx isa Symbol
         return Expr(:., name, QuoteNode(idx))

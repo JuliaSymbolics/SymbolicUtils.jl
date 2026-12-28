@@ -282,6 +282,17 @@ end
 # `_to_ppoly!` must classify subexpressions as polynomial structure or opaque
 # atoms exactly as `_to_poly!` does; the two must change together.
 
+function _commutative_product(args)
+    seen_array = false
+    for arg in args
+        if is_array_shape(shape(arg))
+            seen_array && return false
+            seen_array = true
+        end
+    end
+    return true
+end
+
 function _atom_ppoly!(tab::PackedPolyTable{T}, expr::BasicSymbolic{T}) where {T}
     vid = var_id!(tab, expr)
     return pvar(T, vid, 1)
@@ -319,11 +330,11 @@ function _to_ppoly!(tab::PackedPolyTable{T}, expr::BasicSymbolic{T}, recurse::Bo
             end
         end
         BSImpl.Term(; f, args, type, shape) => begin
-            if f === (^) && isconst(args[2]) && (exp = unwrap_const(args[2]); exp isa Real) && safe_isinteger(exp) && exp >= 0
+            if f === (^) && !is_array_shape(shape) && isconst(args[2]) && (exp = unwrap_const(args[2]); exp isa Real) && safe_isinteger(exp) && exp >= 0
                 base = args[1]
                 poly = _to_ppoly!(tab, base, true, widen)
                 return ppow(T, poly, Int(exp))
-            elseif f === (*) || f === (+)
+            elseif f === (+) || (f === (*) && _commutative_product(args))
                 arg1, restargs = Iterators.peel(args)
                 poly = _to_ppoly!(tab, arg1, true, widen)
                 for arg in restargs

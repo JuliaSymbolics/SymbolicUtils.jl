@@ -42,6 +42,16 @@ end
     #@test expand(identity(a * b) - b * a) == 0
     @test unwrap_const(expand(a * b - b * a)) == 0
 
+    @syms M[1:2, 1:2] N[1:2, 1:2]
+    @test isequal(expand(M * N - N * M), M * N - N * M)
+    @test isequal(expand(M * N + N * M), M * N + N * M)
+    @test isequal(expand(a * (M * N - N * M)), a * (M * N) - a * (N * M))
+    @test isequal(expand((M + N)^2), (M + N)^2)
+    poly_to_bs = Dict{SymbolicUtils.PolyVarT, SymbolicUtils.BasicSymbolic{SymReal}}()
+    bs_to_poly = Dict{SymbolicUtils.BasicSymbolic{SymReal}, SymbolicUtils.PolyVarT}()
+    poly = SymbolicUtils.to_poly!(poly_to_bs, bs_to_poly, M * N - N * M)
+    @test isequal(SymbolicUtils.from_poly(poly_to_bs, poly), M * N - N * M)
+
     @syms A::Vector{Real}
     # test that the following works
     expand(Term{SymReal}(getindex, [A, 3]; type = Real) - 3)

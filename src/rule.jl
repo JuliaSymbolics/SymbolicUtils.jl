@@ -22,75 +22,46 @@ struct _PositionPermutations
     len::Int
 end
 
-struct _PositionPermutationState
-    positions::Vector{Int}
-end
-
-function _position_permutations(data, len::Integer)
-    return _PositionPermutations(length(data), Int(len))
-end
-
+_position_permutations(data, len::Integer) = _PositionPermutations(length(data), Int(len))
 Base.eltype(::Type{_PositionPermutations}) = Vector{Int}
 Base.IteratorSize(::Type{_PositionPermutations}) = Base.SizeUnknown()
 
-function _positions_result(positions::Vector{Int})
-    return (copy(positions), _PositionPermutationState(positions))
-end
-
-function Base.iterate(p::_PositionPermutations)
+@inline function Base.iterate(p::_PositionPermutations)
     0 <= p.len <= p.n || return nothing
-    return _positions_result(collect(1:(p.len)))
+    positions = collect(1:p.len)
+    return copy(positions), positions
 end
 
-function Base.iterate(p::_PositionPermutations, state::_PositionPermutationState)
-    positions = _next_positions(state.positions, p.n)
-    positions === nothing && return nothing
-    return _positions_result(positions)
+@inline function Base.iterate(p::_PositionPermutations, state::Vector{Int})
+    positions = copy(state)
+    advanced = p.len == p.n ? _advance_full_positions!(positions) :
+        _advance_partial_positions!(positions, p.n)
+    return advanced ? (copy(positions), positions) : nothing
 end
 
-function _used_before(positions::Vector{Int}, x::Int, last::Int)
-    for i in 1:last
-        positions[i] == x && return true
-    end
-    return false
-end
-
-function _next_full_permutation(current::Vector{Int})
-    positions = copy(current)
-    i = length(positions) - 1
-    while i >= 1 && positions[i] >= positions[i + 1]
-        i -= 1
-    end
-    i == 0 && return nothing
-    j = length(positions)
-    while positions[i] >= positions[j]
-        j -= 1
-    end
+function _advance_full_positions!(positions)
+    i = findlast(i -> positions[i] < positions[i + 1], 1:(length(positions) - 1))
+    i === nothing && return false
+    j = findlast(>(positions[i]), positions)::Int
     positions[i], positions[j] = positions[j], positions[i]
     reverse!(positions, i + 1)
-    return positions
+    return true
 end
 
-function _next_positions(current::Vector{Int}, n::Int)
-    len = length(current)
-    len == 0 && return nothing
-    len == n && return _next_full_permutation(current)
-    positions = copy(current)
-    for i in len:-1:1
-        for candidate in (current[i] + 1):n
-            _used_before(positions, candidate, i - 1) && continue
-            positions[i] = candidate
-            for j in (i + 1):len
-                replacement = 1
-                while _used_before(positions, replacement, j - 1)
-                    replacement += 1
-                end
-                positions[j] = replacement
-            end
-            return positions
+function _advance_partial_positions!(positions, n)
+    # Grow the rightmost possible position, then fill the suffix in ascending order.
+    for i in length(positions):-1:1
+        candidate = findnext(!in(@view(positions[1:(i - 1)])), 1:n, positions[i] + 1)
+        candidate === nothing && continue
+        positions[i] = candidate
+        replacement = 1
+        for j in (i + 1):length(positions)
+            replacement = findnext(!in(@view(positions[1:(j - 1)])), 1:n, replacement)::Int
+            positions[j] = replacement
         end
+        return true
     end
-    return nothing
+    return false
 end
 
 # Matcher patterns with Slot, DefSlot and Segment

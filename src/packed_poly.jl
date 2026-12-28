@@ -367,6 +367,12 @@ function _from_ppoly(tab::PackedPolyTable{T}, p::PackedPoly)::BasicSymbolic{T} w
     add_buffer = ArgsT{T}()
     mul_buffer = ArgsT{T}()
     id_to_sym = tab.id_to_sym
+    # A lone atom is returned as is: its symtype need not be numeric, in which case it
+    # cannot be an argument of `mul_worker`.
+    if nterms(p) == 1 && isone(p.coeffs[1]) && length(p.monos[1]) == 1
+        u = only(p.monos[1])
+        isone(_unpack_exp(u)) && return id_to_sym[_unpack_var(u)]
+    end
     for i in 1:nterms(p)
         empty!(mul_buffer)
         push!(mul_buffer, Const{T}(p.coeffs[i]))

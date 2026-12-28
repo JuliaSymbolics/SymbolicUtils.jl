@@ -152,6 +152,30 @@ function _mono_mul!(tmp::Vector{UInt64}, am::Vector{UInt64}, bm::Vector{UInt64})
     return tmp
 end
 
+function _pmul_square_reserve(p::PackedPoly, cap::Int)
+    min_id = typemax(UInt32)
+    max_id = zero(UInt32)
+    max_degree = 0
+    for mono in p.monos
+        isempty(mono) && continue
+        min_id = min(min_id, UInt32(first(mono) >> 32))
+        max_id = max(max_id, UInt32(last(mono) >> 32))
+        max_id - min_id >= 4 && return cap
+
+        degree = 0
+        for u in mono
+            exp = u & 0xffffffff
+            exp > 127 - degree && return cap
+            degree += Int(exp)
+        end
+        max_degree = max(max_degree, degree)
+    end
+    max_degree == 0 && return cap
+    nvars = Int(max_id - min_id) + 1
+    # A square of degree ≤ 2d in k variables has at most binomial(2d + k, k) terms.
+    return min(cap, binomial(2 * max_degree + nvars, nvars))
+end
+
 # out-of-place multiply: r = a * b via merge-join of sorted packed monomials.
 function pmul(::Type{T}, a::PackedPoly, b::PackedPoly) where {T}
     na = nterms(a); nb = nterms(b)
@@ -164,6 +188,9 @@ function pmul(::Type{T}, a::PackedPoly, b::PackedPoly) where {T}
     end
     r = PackedPoly{T}()
     cap = na * nb
+    if a === b && na > 32
+        cap = _pmul_square_reserve(a, cap)
+    end
     sizehint!(r.monos, cap)
     sizehint!(r.coeffs, cap)
     sizehint!(r.keys, cap)

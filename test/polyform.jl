@@ -59,6 +59,15 @@ end
     )
 end
 
+@testset "expand dense polynomial square" begin
+    @syms a b
+    terms = SymbolicUtils.ArgsT{SymReal}()
+    for i in 0:16, j in 0:(16 - i)
+        push!(terms, binomial(16, i) * binomial(16 - i, j) * a^i * b^j)
+    end
+    @test isequal(expand((1 + a + b)^16), SymbolicUtils.add_worker(SymReal, terms))
+end
+
 @testset "simplify_fractions with quick-cancel" begin
     @syms x y
     @test unwrap_const(simplify_fractions(x / 2x)) == 1 // 2

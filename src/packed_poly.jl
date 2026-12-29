@@ -17,11 +17,12 @@ variable ids and back. Atoms are subexpressions that are opaque to the
 polynomial structure (symbols, non-algebraic terms, non-constant-power terms,
 non-constant denominators).
 """
-struct PackedPolyTable{T}
+mutable struct PackedPolyTable{T}
     sym_to_id::Dict{BasicSymbolic{T}, Int}
     id_to_sym::Vector{BasicSymbolic{T}}
+    has_complex_term::Bool
 end
-PackedPolyTable{T}() where {T} = PackedPolyTable{T}(Dict{BasicSymbolic{T}, Int}(), BasicSymbolic{T}[])
+PackedPolyTable{T}() where {T} = PackedPolyTable{T}(Dict{BasicSymbolic{T}, Int}(), BasicSymbolic{T}[], false)
 
 function var_id!(t::PackedPolyTable{T}, x::BasicSymbolic{T})::Int where {T}
     return get!(t.sym_to_id, x) do
@@ -341,10 +342,84 @@ function is_negzero_const(x::BasicSymbolic)
     return v isa AbstractFloat && iszero(v) && signbit(v)
 end
 
+function is_foldable_complex_literals(args, shape)
+    length(args) == 2 && isempty(shape) || return false
+    isconst(args[1]) && isconst(args[2]) || return false
+    !is_negzero_const(args[1]) || return false
+    v1 = unwrap_const(args[1])
+    v2 = unwrap_const(args[2])
+    return v1 isa Real && v2 isa Real && !_iszero(v2)
+end
+
+function has_complex_promotion(re_arg::BasicSymbolic, im_arg::BasicSymbolic)
+    Tr = symtype(re_arg)
+    Ti = symtype(im_arg)
+    Tr === Ti && return false
+    if Tr === Int
+        (Ti === Real || Ti === Number) && return false
+        (Ti <: AbstractFloat || Ti <: Rational) &&
+            isconst(re_arg) && _iszero(unwrap_const(re_arg)) && return false
+    elseif Ti === Int && (Tr === Real || Tr === Number)
+        return false
+    elseif (Tr === Real && Ti === Number) || (Tr === Number && Ti === Real)
+        return false
+    end
+    return true
+end
+
 function can_expand_complex_term(args, shape)
-    return length(args) == 2 && isempty(shape) &&
-        !(isconst(args[2]) && _iszero(unwrap_const(args[2]))) &&
-        !is_negzero_const(args[1])
+    length(args) == 2 && isempty(shape) || return false
+    re_arg, im_arg = args[1], args[2]
+    isconst(re_arg) && isconst(im_arg) && return false
+    (symtype(re_arg) <: Real || symtype(re_arg) === Number) &&
+        (symtype(im_arg) <: Real || symtype(im_arg) === Number) || return false
+    !(isconst(im_arg) && _iszero(unwrap_const(im_arg))) || return false
+    !is_negzero_const(re_arg) || return false
+    !has_complex_promotion(re_arg, im_arg) || return false
+    return true
+end
+
+function normalize_real_coeff(@nospecialize(c))
+    return c isa Bool ? Int(c) : c
+end
+
+function assemble_complex_poly_terms(
+        ::Type{T}, re_terms::ArgsT{T}, im_terms::ArgsT{T}, other_terms::ArgsT{T}
+    )::BasicSymbolic{T} where {T}
+    if isempty(im_terms)
+        if isempty(other_terms)
+            return add_worker(T, re_terms)
+        elseif isempty(re_terms)
+            return add_worker(T, other_terms)
+        else
+            append!(other_terms, re_terms)
+            return add_worker(T, other_terms)
+        end
+    end
+    im_expr = add_worker(T, im_terms)
+    if isconst(im_expr) && _iszero(unwrap_const(im_expr))
+        if isempty(other_terms)
+            return add_worker(T, re_terms)
+        elseif isempty(re_terms)
+            return add_worker(T, other_terms)
+        else
+            append!(other_terms, re_terms)
+            return add_worker(T, other_terms)
+        end
+    end
+    re_expr = isempty(re_terms) ? zero_of_vartype(T) : add_worker(T, re_terms)
+    complex_expr = if isconst(re_expr) && isconst(im_expr)
+        Const{T}(complex(unwrap_const(re_expr), unwrap_const(im_expr)))
+    else
+        BSImpl.Term{T}(
+            complex,
+            ArgsT{T}((re_expr, im_expr));
+            type = promote_symtype(complex, symtype(re_expr), symtype(im_expr)),
+        )
+    end
+    isempty(other_terms) && return complex_expr
+    push!(other_terms, complex_expr)
+    return add_worker(T, other_terms)
 end
 
 function _to_ppoly!(tab::PackedPolyTable{T}, expr::BasicSymbolic{T}, recurse::Bool, widen::Bool) where {T}
@@ -391,15 +466,22 @@ function _to_ppoly!(tab::PackedPolyTable{T}, expr::BasicSymbolic{T}, recurse::Bo
                     poly = f === (*) ? pmul(T, poly, argpoly) : padd(T, poly, argpoly)
                 end
                 return poly
+            elseif f === complex && is_foldable_complex_literals(args, shape)
+                v1 = _maybe_widen(unwrap_const(args[1]), widen)
+                v2 = _maybe_widen(unwrap_const(args[2]), widen)
+                return pconst(T, complex(v1, v2))
             elseif f === complex && can_expand_complex_term(args, shape)
                 im_poly = _to_ppoly!(tab, args[2], recurse, widen)
                 if nterms(im_poly) == 0
                     if recurse
-                        expr = BSImpl.Term{T}(f, map(expand, args); type, shape)
+                        re_expanded = expand(args[1])
+                        im_expanded = _from_ppoly(tab, im_poly)
+                        expr = BSImpl.Term{T}(f, ArgsT{T}((re_expanded, im_expanded)); type, shape)
                     end
                     return _atom_ppoly!(tab, expr)
                 end
                 re = _to_ppoly!(tab, args[1], recurse, widen)
+                tab.has_complex_term = true
                 im_part = pscale(T, im_poly, _maybe_widen(im, widen))
                 return padd(T, re, im_part)
             else
@@ -438,7 +520,6 @@ end
 
 # Reconstruct a `BasicSymbolic` from a `PackedPoly`. Mirrors `subs_poly`.
 function _from_ppoly(tab::PackedPolyTable{T}, p::PackedPoly)::BasicSymbolic{T} where {T}
-    add_buffer = ArgsT{T}()
     mul_buffer = ArgsT{T}()
     id_to_sym = tab.id_to_sym
     # `mul_worker` rejects atoms with a non-numeric symtype, so a lone one is returned as
@@ -448,6 +529,57 @@ function _from_ppoly(tab::PackedPolyTable{T}, p::PackedPoly)::BasicSymbolic{T} w
         v = id_to_sym[_unpack_var(u)]
         isone(_unpack_exp(u)) && !_is_array_of_symbolics(v) && !_numeric_or_arrnumeric_symtype(v) && return v
     end
+    if tab.has_complex_term
+        re_terms = ArgsT{T}()
+        im_terms = ArgsT{T}()
+        other_terms = ArgsT{T}()
+        for i in 1:nterms(p)
+            mono = p.monos[i]
+            all_real = true
+            for u in mono
+                if !(symtype(id_to_sym[_unpack_var(u)]) <: Real)
+                    all_real = false
+                    break
+                end
+            end
+            c = p.coeffs[i]
+            if all_real
+                re_c = normalize_real_coeff(real(c))
+                im_c = normalize_real_coeff(imag(c))
+                if !_iszero(re_c)
+                    empty!(mul_buffer)
+                    push!(mul_buffer, Const{T}(re_c))
+                    for u in mono
+                        v = id_to_sym[_unpack_var(u)]
+                        e = _unpack_exp(u)
+                        push!(mul_buffer, isone(e) ? v : v^e)
+                    end
+                    push!(re_terms, mul_worker(T, mul_buffer))
+                end
+                if !_iszero(im_c)
+                    empty!(mul_buffer)
+                    push!(mul_buffer, Const{T}(im_c))
+                    for u in mono
+                        v = id_to_sym[_unpack_var(u)]
+                        e = _unpack_exp(u)
+                        push!(mul_buffer, isone(e) ? v : v^e)
+                    end
+                    push!(im_terms, mul_worker(T, mul_buffer))
+                end
+            else
+                empty!(mul_buffer)
+                push!(mul_buffer, Const{T}(c))
+                for u in mono
+                    v = id_to_sym[_unpack_var(u)]
+                    e = _unpack_exp(u)
+                    push!(mul_buffer, isone(e) ? v : v^e)
+                end
+                push!(other_terms, mul_worker(T, mul_buffer))
+            end
+        end
+        return assemble_complex_poly_terms(T, re_terms, im_terms, other_terms)
+    end
+    add_buffer = ArgsT{T}()
     for i in 1:nterms(p)
         empty!(mul_buffer)
         push!(mul_buffer, Const{T}(p.coeffs[i]))

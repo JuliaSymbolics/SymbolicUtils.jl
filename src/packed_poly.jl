@@ -335,6 +335,18 @@ function _atom_ppoly!(tab::PackedPolyTable{T}, expr::BasicSymbolic{T}, widen::Bo
     return pvar(T, vid, _maybe_widen(1, widen))
 end
 
+function is_negzero_const(x::BasicSymbolic)
+    isconst(x) || return false
+    v = unwrap_const(x)
+    return v isa AbstractFloat && iszero(v) && signbit(v)
+end
+
+function can_expand_complex_term(args, shape)
+    return length(args) == 2 && isempty(shape) &&
+        !(isconst(args[2]) && _iszero(unwrap_const(args[2]))) &&
+        !is_negzero_const(args[1])
+end
+
 function _to_ppoly!(tab::PackedPolyTable{T}, expr::BasicSymbolic{T}, recurse::Bool, widen::Bool) where {T}
     return @match expr begin
         BSImpl.Const(; val) => pconst(T, _maybe_widen(val, widen))
@@ -379,9 +391,16 @@ function _to_ppoly!(tab::PackedPolyTable{T}, expr::BasicSymbolic{T}, recurse::Bo
                     poly = f === (*) ? pmul(T, poly, argpoly) : padd(T, poly, argpoly)
                 end
                 return poly
-            elseif f === complex && length(args) == 2
+            elseif f === complex && can_expand_complex_term(args, shape)
+                im_poly = _to_ppoly!(tab, args[2], recurse, widen)
+                if nterms(im_poly) == 0
+                    if recurse
+                        expr = BSImpl.Term{T}(f, map(expand, args); type, shape)
+                    end
+                    return _atom_ppoly!(tab, expr)
+                end
                 re = _to_ppoly!(tab, args[1], recurse, widen)
-                im_part = pscale(T, _to_ppoly!(tab, args[2], recurse, widen), _maybe_widen(im, widen))
+                im_part = pscale(T, im_poly, _maybe_widen(im, widen))
                 return padd(T, re, im_part)
             else
                 if recurse

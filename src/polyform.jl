@@ -178,9 +178,17 @@ function _to_poly!(poly_to_bs::AbstractDict, bs_to_poly::AbstractDict, expr::Bas
                     MA.operate!(f, poly, argpoly)
                 end
                 return poly
-            elseif f === complex && length(args) == 2
-                re = _to_poly!(poly_to_bs, bs_to_poly, args[1], recurse, widen)
+            elseif f === complex && can_expand_complex_term(args, shape)
                 im_part = _to_poly!(poly_to_bs, bs_to_poly, args[2], recurse, widen)
+                if !(im_part isa PolyVarT) && iszero(im_part)
+                    if recurse
+                        expr = BSImpl.Term{T}(f, map(expand, args); type, shape)
+                    end
+                    pvar = basicsymbolic_to_polyvar(bs_to_poly, expr)
+                    get!(poly_to_bs, pvar, expr)
+                    return pvar
+                end
+                re = _to_poly!(poly_to_bs, bs_to_poly, args[1], recurse, widen)
                 im_coeff = _maybe_widen(im, widen)
                 if im_part isa PolyVarT
                     im_part = im_part * im_coeff

@@ -508,4 +508,17 @@ end
     # _to_poly! / simplify_fractions consistency
     @test unwrap_const(simplify_fractions((c2 - (a + im * b)) / a)) == 0
     @test isequal(simplify_fractions((c2 * (a + b)) / (a + im * b)), a + b)
+
+    # Zero imaginary part and signed-zero real part stay intact to preserve Complex domain and branch cuts
+    @syms af::Float64 bf::Float64
+    c_pos0 = Term{SymReal}(complex, SymbolicUtils.ArgsT{SymReal}((af, SymbolicUtils.Const{SymReal}(0.0))); type = ComplexF64)
+    c_neg0 = Term{SymReal}(complex, SymbolicUtils.ArgsT{SymReal}((af, SymbolicUtils.Const{SymReal}(-0.0))); type = ComplexF64)
+    c_re_neg0 = Term{SymReal}(complex, SymbolicUtils.ArgsT{SymReal}((SymbolicUtils.Const{SymReal}(-0.0), bf)); type = ComplexF64)
+    c_cancel_im = Term{SymReal}(complex, SymbolicUtils.ArgsT{SymReal}((af, bf * (af + 1) - bf * af - bf)); type = ComplexF64)
+    @test isequal(expand(c_pos0), c_pos0) && symtype(expand(c_pos0)) === ComplexF64
+    @test isequal(expand(c_neg0), c_neg0) && signbit(unwrap_const(arguments(expand(c_neg0))[2]))
+    @test isequal(expand(c_re_neg0), c_re_neg0) && signbit(unwrap_const(arguments(expand(c_re_neg0))[1]))
+    @test symtype(expand(c_cancel_im)) === ComplexF64
+    @test isequal(simplify_fractions((c_pos0 * (a + b)) / (a + b)), c_pos0)
+    @test symtype(simplify_fractions((c_cancel_im * (a + b)) / (a + b))) === ComplexF64
 end

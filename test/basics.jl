@@ -1362,19 +1362,19 @@ end
 
     # Flat n-ary construction matches maketerm
     aw3 = SymbolicUtils.add_worker(TreeReal, (x, y, z))
-    @test isequal(aw3, maketerm(BasicSymbolic{TreeReal}, +, [x, y, z], nothing))
+    @test isequal(aw3, SymbolicUtils.maketerm(BasicSymbolic{TreeReal}, +, [x, y, z], nothing))
     @test length(arguments(aw3)) == 3
     mw3 = SymbolicUtils.mul_worker(TreeReal, (x, y, z))
-    @test isequal(mw3, maketerm(BasicSymbolic{TreeReal}, *, [x, y, z], nothing))
+    @test isequal(mw3, SymbolicUtils.maketerm(BasicSymbolic{TreeReal}, *, [x, y, z], nothing))
     @test length(arguments(mw3)) == 3
 
     # Array terms and shape checks
     @syms ma[1:2, 1:2]::Real mb[1:2, 1:2]::Real mc[1:2, 1:3]::Real vartype = TreeReal
     aw_mat = SymbolicUtils.add_worker(TreeReal, (ma, mb))
-    @test isequal(aw_mat, maketerm(BasicSymbolic{TreeReal}, +, [ma, mb], nothing))
+    @test isequal(aw_mat, SymbolicUtils.maketerm(BasicSymbolic{TreeReal}, +, [ma, mb], nothing))
     @test shape(aw_mat) == [1:2, 1:2] && symtype(aw_mat) == Matrix{Real}
     mw_mat = SymbolicUtils.mul_worker(TreeReal, (ma, mb))
-    @test isequal(mw_mat, maketerm(BasicSymbolic{TreeReal}, *, [ma, mb], nothing))
+    @test isequal(mw_mat, SymbolicUtils.maketerm(BasicSymbolic{TreeReal}, *, [ma, mb], nothing))
     @test shape(mw_mat) == [1:2, 1:2] && symtype(mw_mat) == Matrix{Real}
     mw_rect = SymbolicUtils.mul_worker(TreeReal, (ma, mc))
     @test shape(mw_rect) == [1:2, 1:3] && symtype(mw_rect) == Matrix{Real}

@@ -121,9 +121,9 @@ Base.IteratorSize(::Type{<:VecDict}) = Base.HasLength()
 Base.length(d::VecDict) = length(d.keys)
 Base.isempty(d::VecDict) = isempty(d.keys)
 
-@inline function Base.iterate(d::VecDict, i::Int = 1)
+@inline function Base.iterate(d::VecDict{K, V}, i::Int = 1) where {K, V}
     i > length(d.keys) && return nothing
-    return (@inbounds(d.keys[i] => d.vals[i]), i + 1)
+    return (@inbounds(Pair{K, V}(d.keys[i], d.vals[i])), i + 1)
 end
 
 Base.keys(d::VecDict) = d.keys

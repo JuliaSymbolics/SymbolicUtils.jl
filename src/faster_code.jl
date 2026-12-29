@@ -1361,6 +1361,9 @@ function codegen_function!(::typeof(ifelse_branching), cs::CodegenState{T}, expr
     false_block = exit_scope!(false_cs, false_bm)
     push!(false_block.args, false_val)
 
+    # Arm locals can be captured by closures and CSE names are reused after rollback.
+    true_block = Expr(:let, Expr(:block), true_block)
+    false_block = Expr(:let, Expr(:block), false_block)
     return codegen!(cs, expr_idx, Expr(:if, cond, true_block, false_block))
 end
 
@@ -1392,7 +1395,7 @@ function codegen_function!(@nospecialize(op), cs::CodegenState{T}, expr::BasicSy
             fusable_parts(cs, expr_idx) !== nothing
         return codegen_fused_root!(cs, expr_idx)
     end
-    # Avoid using `op in NaNMathFuns` since that is dynamic dispatch.
+    # Compare against each function since `op in (...)` is dynamic dispatch.
     # Also avoid using `nameof(op)` for the same reason.
     if !get(cs.rewrites, :nanmath, false)::Bool
         return codegen_function_no_nanmath!(op, cs, expr, expr_idx)

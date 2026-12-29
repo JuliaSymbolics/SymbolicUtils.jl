@@ -175,7 +175,6 @@ const TypeT = DataType
 The concrete monomial type used inside [`PolynomialT`](@ref) values.
 """
 const MonomialT = MP.monomial_type(PolyVarT)
-const MonomialVecT = typeof(MP.monomials(zero(PolynomialT)))
 
 """
     $TYPEDSIGNATURES
@@ -204,7 +203,7 @@ end
 # `PolyCoeffT` is abstract, so inferring `MP.polynomial` would only tie the caller to
 # generic arithmetic methods, and any package adding one would invalidate it.
 make_polynomial(args...) = invokelatest(MP.polynomial, args...)::PolynomialT
-monomials_of(poly::PolynomialT) = invokelatest(MP.monomials, poly)::MonomialVecT
+monomials_of(poly::PolynomialT) = invokelatest(MP.monomials, poly)::MP.monomial_vector_type(PolynomialT)
 
 """
     $(TYPEDEF)
@@ -358,11 +357,6 @@ const OutIdxT{T} = SmallV{Union{Int, BasicSymbolic{T}}}
 The type of the `ranges` field in [`BSImpl.ArrayOp`](@ref).
 """
 const RangesT{T} = Dict{BasicSymbolic{T}, StepRange{Int, Int}}
-"""
-    The type of the `sequence` field in [`BSImpl.ArrayMaker`](@ref).
-"""
-const SequenceT{T} = SmallV{Tuple{SmallV{Union{Int, UnitRange{Int}}}, BasicSymbolic{T}}}
-
 """
     $TYPEDSIGNATURES
 
@@ -935,7 +929,7 @@ end
 ### Metadata
 ###
 metadata(s::BSImpl.Type) = isconst(s) ? nothing : s.metadata
-metadata(s::BasicSymbolic, meta) = Setfield.@set! s.metadata = meta
+metadata(s::BasicSymbolic, meta) = @set s.metadata = meta
 
 """
     hasmetadata(s::Symbolic, ctx)

@@ -1504,10 +1504,6 @@ function _copy_broadcast!(buffer::BroadcastBuffer{T}, bc::Broadcast.Broadcasted{
     return BSImpl.ArrayOp{T}(output_idxs, expr, +, term; type, shape = sh)
 end
 
-@noinline function _throw_unequal_lengths(x, y)
-    throw(ArgumentError(LazyString("Arguments must have equal lengths. Got arguments with shapes ", x, " and ", y, ".")))
-end
-
 function promote_shape(::typeof(LinearAlgebra.dot), sha::ShapeT, shb::ShapeT)
     @nospecialize sha shb
     if sha isa ShapeVecT && shb isa ShapeVecT
@@ -1700,7 +1696,6 @@ function __safe_ndims(@nospecialize(T::TypeT))
     end
 end
 
-@inline __getfirstparam(T::TypeT) = T.parameters[1]::TypeT
 # TODO: This method doesn't handle the case when all are tuples. Instead of
 # a tuple type, this will return a `Vector{..}`.
 function promote_symtype(f::Mapper, T::TypeT, Ts::TypeT...)

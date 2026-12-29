@@ -57,6 +57,18 @@ end
         1 + a + b + c + d + a * b + a * c + a * d + b * c + b * d + c * d +
             a * b * c + a * b * d + a * c * d + b * c * d + a * b * c * d
     )
+
+    # an atom with a non-numeric symtype is returned unchanged
+    @syms g(::Any)::Real
+    opaque = Term{SymReal}(identity, [a]; type = Any, shape = UnitRange{Int}[])
+    @test isequal(expand(opaque), opaque)
+    @test isequal(expand(g(opaque)), g(opaque))
+
+    # numeric atoms are normalized
+    @syms n::Int
+    @test unwrap_const(substitute(expand(term(^, n, -1)), Dict(n => 2))) == 1 // 2
+    δ = a * (b + 1) - a * b - a
+    @test unwrap_const(expand((a + δ) / a + δ)) == 1
 end
 
 @testset "simplify_fractions with quick-cancel" begin

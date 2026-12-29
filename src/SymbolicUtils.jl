@@ -17,8 +17,7 @@ import Moshi.Data as MData
 using Moshi.Match: @match
 using EnumX: @enumx
 import TermInterface
-import Setfield
-using Setfield: @set, @set!
+using Accessors: @set, @reset
 import SymbolicIndexingInterface
 using SymbolicIndexingInterface: ArraySymbolic, NotSymbolic, ScalarSymbolic, getname, hasname,
     symbolic_type

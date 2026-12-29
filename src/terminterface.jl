@@ -317,7 +317,7 @@ function TermInterface.maketerm(::Type{BasicSymbolic{T}}, f, args, metadata; @no
         _f, _args = Iterators.peel(args)
         res = broadcast(unwrap_const(_f), _args...)
         if metadata !== nothing && iscall(res)
-            @set! res.metadata = metadata
+            @reset res.metadata = metadata
         end
         return res::BasicSymbolic{T}
     elseif f isa Fill
@@ -327,7 +327,7 @@ function TermInterface.maketerm(::Type{BasicSymbolic{T}}, f, args, metadata; @no
         # and doesn't precompile.
         res = _getindex(T, unwrap_const.(args)...)
         if metadata !== nothing && iscall(res)
-            @set! res.metadata = metadata
+            @reset res.metadata = metadata
         end
         return res::BasicSymbolic{T}
     elseif f === array_literal
@@ -340,7 +340,7 @@ function TermInterface.maketerm(::Type{BasicSymbolic{T}}, f, args, metadata; @no
         if f === (+)
             res = add_worker(T, args)
             if metadata !== nothing && (isadd(res) || (isterm(res) && operation(res) == (+)))
-                @set! res.metadata = metadata
+                @reset res.metadata = metadata
             end
             return res
         elseif f === (-)
@@ -350,20 +350,20 @@ function TermInterface.maketerm(::Type{BasicSymbolic{T}}, f, args, metadata; @no
                 res = add_worker(T, (args[1], -args[2]))
             end
             if metadata !== nothing && (isadd(res) || (isterm(res) && operation(res) == (+)))
-                @set! res.metadata = metadata
+                @reset res.metadata = metadata
             end
             return res
         elseif f === (*)
             res = mul_worker(T, args)
             if metadata !== nothing && (ismul(res) || (isterm(res) && operation(res) == (*)))
-                @set! res.metadata = metadata
+                @reset res.metadata = metadata
             end
             return res
         elseif f === (/)
             @assert length(args) == 2
             res = args[1] / args[2]
             if metadata !== nothing && isdiv(res)
-                @set! res.metadata = metadata
+                @reset res.metadata = metadata
             end
             return res
         elseif f === (^) && length(args) == 2
@@ -378,7 +378,7 @@ function TermInterface.maketerm(::Type{BasicSymbolic{T}}, f, args, metadata; @no
             end
             res = base^exponent
             if metadata !== nothing && ispow(res)
-                @set! res.metadata = metadata
+                @reset res.metadata = metadata
             end
             return res
         else

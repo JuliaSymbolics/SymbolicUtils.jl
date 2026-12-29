@@ -3,7 +3,7 @@ using SymbolicUtils.Code: toexpr
 using SymbolicUtils
 using ConstructionBase: setproperties
 import MultivariatePolynomials as MP
-using Setfield
+using Accessors: @reset
 import SymbolicIndexingInterface as SII
 using Test, ReferenceTests
 import LinearAlgebra
@@ -197,7 +197,7 @@ newf = substitute(f, Dict(a => b)) # unrelated substitution
     @eqtest x // a == x / a
 
     # rename
-    @set! x.name = :oof
+    @reset x.name = :oof
     @test nameof(x) === :oof
 end
 
@@ -1016,7 +1016,7 @@ end
     metadata2 = Base.ImmutableDict{DataType, Any}(Ctx2, "meta_2")
 
     d = b * c
-    @set! d.metadata = metadata2
+    @reset d.metadata = metadata2
 
     s = SymbolicUtils.maketerm(typeof(a + d), +, [a, d], metadata)
     args = arguments(s)

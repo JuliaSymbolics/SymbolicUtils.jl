@@ -369,8 +369,9 @@ end
 @noinline function _normalize_complex_type_slow(@nospecialize(T))
     T === Complex && return Complex{Real}
     if T isa UnionAll && T <: Complex
-        # Module sets max_methods = 1; invoke avoids dynamic dispatch against real(::Type{Union{}}, ...).
-        return Complex{invoke(Base.real, Tuple{Type{<:Complex}}, T)}
+        # Query the declared real component type directly (matching Base.real(::Type{<:Complex}))
+        # to avoid both dynamic dispatch under max_methods = 1 and invoke overhead.
+        return Complex{fieldtype(T, 1)}
     end
     return T
 end

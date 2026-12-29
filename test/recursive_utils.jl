@@ -424,7 +424,7 @@ end
         first_result[1, 1] = first_result[2, 2]
         second_result = scalarize(constant)
         @test typeof(second_result) == typeof(first_result)
-        @test isequal(SymbolicUtils.unwrap_const.(second_result), original)
+        @test all(i -> isequal(SymbolicUtils.unwrap_const(second_result[i]), original[i]), eachindex(original))
         @test SymbolicUtils.unwrap_const(constant) == original
     end
 end

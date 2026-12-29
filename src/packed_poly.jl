@@ -258,7 +258,14 @@ Base.@nospecializeinfer function _coeff_mul(
         b isa Float64 && return a * b
     end
     if a isa PackedFixedInteger && b isa PackedFixedInteger
-        return Base.Checked.checked_mul(a, b)
+        try
+            return Base.Checked.checked_mul(a, b)
+        catch e
+            if e isa InexactError && ((a isa Signed) != (b isa Signed))
+                throw(OverflowError())
+            end
+            rethrow()
+        end
     end
     return a * b
 end
@@ -280,7 +287,14 @@ Base.@nospecializeinfer function _coeff_add(
         b isa Float64 && return a + b
     end
     if a isa PackedFixedInteger && b isa PackedFixedInteger
-        return Base.Checked.checked_add(a, b)
+        try
+            return Base.Checked.checked_add(a, b)
+        catch e
+            if e isa InexactError && ((a isa Signed) != (b isa Signed))
+                throw(OverflowError())
+            end
+            rethrow()
+        end
     end
     return a + b
 end

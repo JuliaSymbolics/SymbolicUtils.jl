@@ -412,6 +412,9 @@ end
     )
     # The widened zero power also introduces a unit coefficient.
     @test unwrap_const(expand(term(^, x, 0))) === 1
+    @test unwrap_const(expand(term(^, term(+, term(^, x, 0), term(^, y, 0)), 70))) == big(2)^70
+    # Mixed signed and unsigned coefficients retain their exact values.
+    @test isequal(expand((UInt(3) * x - y) * (x + y)), big(3) * x^2 + 2 * x * y - y^2)
     # Other standard coefficient types and ordinary cancellation.
     @test isequal(expand((x + 2 * y)^2), x^2 + 4 * x * y + 4 * y^2)
     @test isequal(expand((x + y) * (x - y)), x^2 - y^2)

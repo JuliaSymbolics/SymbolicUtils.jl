@@ -178,6 +178,7 @@ function safe_div(a::Number, b::Number)::Number
     if a isa Int && b isa Int
         return a // b
     elseif a isa Integer && b isa Integer
+        # `//` on abstract integers converts them, and packages add integer types.
         return invokelatest(//, a, b)
     end
     return a / b
@@ -691,7 +692,7 @@ function split_index_regions(::Type{T}, regions, values) where {T}
             push!(new_values, Const{T}(value))
             continue
         end
-        invokelatest(push_index_region!, new_regions, new_values, Tuple(region), value)
+        push_index_region!(new_regions, new_values, Tuple(region), value)
     end
     return new_regions, new_values
 end

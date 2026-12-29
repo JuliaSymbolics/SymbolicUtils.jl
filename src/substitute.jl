@@ -756,7 +756,7 @@ function _default_scalarize(f, x::BasicSymbolic{T}, ::Val{toplevel}) where {T, t
     @nospecialize f
 
     sh = shape(x)
-    is_array_shape(sh) && return invokelatest(indexed_elements, x)
+    is_array_shape(sh) && return indexed_elements(x)
 
     args = arguments(x)
     return if toplevel
@@ -863,8 +863,10 @@ end
 scalarization_function(::typeof(LinearAlgebra.norm)) = _scalarize_norm
 
 function scalarize_uncache(v)
+    # The element type is unknown, so packages with their own arrays or numbers can add
+    # methods that inferring this `copy` would depend on.
     v isa SparseMatrixCSC && return invokelatest(copy, v)
-    v isa AbstractArray && return invokelatest(collect, v)
+    v isa AbstractArray && return collect(v)
     return v
 end
 
@@ -897,7 +899,14 @@ end
     scalarize_impl(x, v)
 end
 
-indexed_elements(x::BasicSymbolic) = [x[idx] for idx in eachindex(x)]
+"""
+    $TYPEDSIGNATURES
+
+All elements of a symbolic array, as an array of symbolics. The type of `eachindex(x)` is
+unknown, so `invokelatest` keeps the caller independent of the array types packages add.
+"""
+indexed_elements(x::BasicSymbolic) = invokelatest(_indexed_elements, x)
+_indexed_elements(x) = [x[idx] for idx in eachindex(x)]
 
 function scalarize_sparse(::Type{T}, val::SparseMatrixCSC) where {T}
     I, J, V = findnz(val)
@@ -911,16 +920,17 @@ function scalarize_impl(x::BasicSymbolic{T}, ::Val{toplevel}) where {T, toplevel
         BSImpl.Const(; val) => begin
             is_array_shape(sh) || return x
             if val isa SparseMatrixCSC
+                # `val` has an unknown element type, see `scalarize_uncache`.
                 return invokelatest(scalarize_sparse, T, val)
             else
                 return Const{T}.(val)
             end
         end
-        BSImpl.Sym() => is_array_shape(sh) ? invokelatest(indexed_elements, x) : x
+        BSImpl.Sym() => is_array_shape(sh) ? indexed_elements(x) : x
         _ => begin
             f = operation(x)
             if f isa BasicSymbolic{T} || f isa Operator
-                return length(sh) == 0 ? x : invokelatest(indexed_elements, x)
+                return length(sh) == 0 ? x : indexed_elements(x)
             end
             return scalarization_function(f)(f, x, Val{toplevel}())
         end
@@ -935,14 +945,14 @@ scalarization_function(::typeof(inv)) = _inv_scal
 
 function _inv_scal(::typeof(inv), x::BasicSymbolic{T}, ::Val{toplevel}) where {T, toplevel}
     sh = shape(x)
-    return (sh isa ShapeVecT && !isempty(sh)) ? invokelatest(indexed_elements, x) : x
+    return (sh isa ShapeVecT && !isempty(sh)) ? indexed_elements(x) : x
 end
 
 scalarization_function(::typeof(complex)) = _scalarize_complex
 
 function _scalarize_complex(::typeof(complex), x::BasicSymbolic{T}, ::Val{toplevel}) where {T, toplevel}
     sh = shape(x)
-    is_array_shape(sh) && return invokelatest(indexed_elements, x)
+    is_array_shape(sh) && return indexed_elements(x)
     args = arguments(x)
     sargs = toplevel ? args : map(scalarize, args)
     if all(a -> !(a isa BasicSymbolic) || isconst(a), sargs)
@@ -983,7 +993,7 @@ scalarization_function(::typeof(getindex)) = _getindex_scal
 function _getindex_scal(::typeof(getindex), x::BasicSymbolic{T}, ::Val{toplevel}) where {T, toplevel}
     sh = shape(x)
     if length(sh) > 0
-        return invokelatest(indexed_elements, x)
+        return indexed_elements(x)
     end
     args = MData.variant_getfield(x, BSImpl.Term, :args)
     idx = try

@@ -99,7 +99,7 @@ function (::Type{VecDict{K, V}})(kvpairs) where {K, V}
     vs = V[]
     for (k, v) in kvpairs
         push!(ks, k)
-        push!(vs, v isa V ? v : invokelatest(convert, V, v)::V)
+        push!(vs, v isa V ? v : convert(V, v)::V)
     end
     if length(ks) <= 1
         keyhashes = Vector{UInt}(undef, length(ks))
@@ -174,7 +174,7 @@ end
 
 function Base.setindex!(d::VecDict{K, V}, v, k) where {K, V}
     k = convert(K, k)::K
-    v = v isa V ? v : invokelatest(convert, V, v)::V
+    v = v isa V ? v : convert(V, v)::V
     h = hash(k)::UInt
     idx, found = _vecdict_search_hashed(d, k, h)
     if found

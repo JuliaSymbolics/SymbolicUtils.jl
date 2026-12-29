@@ -984,6 +984,7 @@ function destructured_elem_exprs(@nospecialize(name), @nospecialize(inds))
     inds isa AbstractRange || return build_destructured_elem_exprs(name, inds)
     cache = DESTRUCTURING_REWRITES_CACHE[]
     key = (name, inds)
+    # The key is abstract, so its hash and equality are open to any package's methods.
     exprs = invokelatest(get, cache, key, nothing)
     exprs === nothing || return exprs
     exprs = build_destructured_elem_exprs(name, inds)

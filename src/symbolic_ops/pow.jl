@@ -88,6 +88,7 @@ function _constant_rational_power(::Type{T}, a::Number, b::Rational) where {T}
     if _keep_exact_power(a, b)
         return Term{T}(^, ArgsT{T}((a, b)); type = promote_symtype(^, typeof(a), typeof(b)))
     end
+    # Arithmetic on abstract numbers, which packages with their own number types extend.
     return Const{T}(invokelatest(_fold_rational_power, a, b))
 end
 
@@ -107,7 +108,7 @@ _exact_coeff_pow(coeff, b) = coeff^b
 function _scale_exponents(dict::ACDict, @nospecialize(b::Real))
     dict = copy(dict)
     for i in eachindex(dict.vals)
-        dict.vals[i] = invokelatest(*, b, dict.vals[i])::Number
+        dict.vals[i] = (b * dict.vals[i])::Number
     end
     return dict
 end

@@ -645,9 +645,14 @@ end
 """
     $TYPEDSIGNATURES
 
-Hash an array of symbolics by its size and elements. `hash(::AbstractArray, ::UInt)` would
-recurse through the elements' metadata back into itself, which inference widens to
-`hash(::Array, ::UInt)`.
+Hash an array of symbolics found in metadata by its size, a prefix of its elements and a
+sample of the rest, with `hash_bsimpl`.
+
+`hash(m, h)` would work too, but it makes inference recurse: hashing an element hashes its
+metadata, which can hold an array again. Inference cuts that cycle by widening the argument,
+so `value_typed_hash`, and all that hashes a symbolic, ends up depending on
+`hash(::Array, ::UInt)` for any element type. A package that adds an integer type with a
+`promote_rule` then invalidates it.
 """
 function hash_symbolic_array(m::Array{<:BasicSymbolic}, h::UInt, full::Bool)
     return hash_symbolic_elements(m, hash(size(m), h), full)

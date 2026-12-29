@@ -200,8 +200,8 @@ function onepoly()
     return make_polynomial(PolyCoeffT[1], [MP.constant_monomial(MonomialT)])
 end
 
-# `PolyCoeffT` is abstract, so inferring `MP.polynomial` would only tie the caller to
-# generic arithmetic methods, and any package adding one would invalidate it.
+# `invokelatest` because `PolyCoeffT` is abstract: both infer through generic arithmetic,
+# which packages with their own number types extend.
 make_polynomial(args...) = invokelatest(MP.polynomial, args...)::PolynomialT
 monomials_of(poly::PolynomialT) = invokelatest(MP.monomials, poly)::MP.monomial_vector_type(PolynomialT)
 

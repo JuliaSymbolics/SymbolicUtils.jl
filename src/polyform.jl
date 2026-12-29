@@ -74,8 +74,8 @@ end
 # With `widen = true` every exact coefficient enters the polynomial as a
 # `BigInt`-based number so the same computation can be retried without overflow.
 _widen_coeff(x::Int) = big(x)
-_widen_coeff(x::Integer) = invokelatest(big, x)::Integer
-_widen_coeff(x::Rational) = invokelatest(Rational{BigInt}, x)::Rational{BigInt}
+_widen_coeff(x::Integer) = big(x)::Integer
+_widen_coeff(x::Rational) = Rational{BigInt}(x)
 _widen_coeff(x::Complex{<:Union{Integer, Rational}}) = complex(_widen_coeff(real(x)), _widen_coeff(imag(x)))
 _widen_coeff(x) = x
 _maybe_widen(x, widen::Bool) = widen ? _widen_coeff(x) : x
@@ -193,7 +193,7 @@ function _to_poly!(poly_to_bs::AbstractDict, bs_to_poly::AbstractDict, expr::Bas
                 npoly = _to_poly!(poly_to_bs, bs_to_poly, num, recurse, widen)
                 den = _maybe_widen(unwrap_const(den), widen)
                 if npoly isa PolyVarT
-                    coeff = den isa Union{Integer, Rational} ? (1 // den) : (1 / den)
+                    coeff = den isa Integer ? safe_div(1, den) : (1 / den)
                     return make_polynomial(PolyCoeffT[coeff], [MP.monomial(npoly)])
                 elseif den isa Union{Integer, Rational}
                     coeffs = PolyCoeffT[c isa Union{Integer, Rational} ? (c // den) : (c / den) for c in MP.coefficients(npoly)]
@@ -406,7 +406,9 @@ function _strip_zero_exp_vars(g)
 end
 
 function _checked_cancel(p1, p2, g)
-    g = _strip_zero_exp_vars(g)
+    # Building a polynomial of unknown coefficient type infers through generic arithmetic,
+    # which packages with their own number types extend.
+    g = invokelatest(_strip_zero_exp_vars, g)
     # MP.gcd can treat a tiny polynomial as zero and return a non-divisor.
     if MP.nterms(g) == 1
         m = MP.leading_monomial(g)
@@ -449,18 +451,18 @@ function _simplify_div(num::BasicSymbolic{T}, den::BasicSymbolic{T}, widen::Bool
     # polynomials must use matching concrete coefficient types; otherwise
     # `div_multiple` mixes e.g. `Rational{BigInt}` and `Rational{Int64}`
     # coefficients and hits unimplemented MutableArithmetics buffered paths.
-    g1 = partial_poly1 isa PolynomialT ? invokelatest(poly_to_gcd_form, partial_poly1) : partial_poly1
-    g2 = partial_poly2 isa PolynomialT ? invokelatest(poly_to_gcd_form, partial_poly2) : partial_poly2
+    g1 = partial_poly1 isa PolynomialT ? poly_to_gcd_form(partial_poly1) : partial_poly1
+    g2 = partial_poly2 isa PolynomialT ? poly_to_gcd_form(partial_poly2) : partial_poly2
     # Int64 gcd arithmetic wraps on overflow and returns a non-divisor, a
     # spurious 1, or throws, so such cases use BigInt coefficients instead.
     if _overflow_prone(g1) && _overflow_prone(g2) && _int_gcd_may_overflow(g1, g2)
-        qs = invokelatest(_big_checked_cancel, g1, g2)
+        qs = _big_checked_cancel(g1, g2)
     else
-        factor = invokelatest(safe_gcd, partial_poly1, partial_poly2)
+        factor = safe_gcd(partial_poly1, partial_poly2)
         isone(factor) && return num, den
-        qs = invokelatest(_checked_cancel, g1, g2, factor)
+        qs = _checked_cancel(g1, g2, factor)
         if qs === nothing && _overflow_prone(factor)
-            qs = invokelatest(_big_checked_cancel, g1, g2)
+            qs = _big_checked_cancel(g1, g2)
         end
     end
     qs === nothing && return num, den

@@ -2372,6 +2372,7 @@ function _extract_perfect_square(x, variant)
     val < 0 && return nothing
     iszero(val) && return 0
     isone(val) && return 1
+    # Arithmetic on abstract integers, which packages with their own integer types extend.
     return invokelatest(_extract_nontrivial_square, val, variant)
 end
 

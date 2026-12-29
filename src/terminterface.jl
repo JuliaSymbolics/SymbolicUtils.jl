@@ -373,6 +373,7 @@ function TermInterface.maketerm(::Type{BasicSymbolic{T}}, f, args, metadata; @no
                 @goto FALLBACK
             end
             if base_value isa Number && exponent_value isa Rational
+                # See `_constant_rational_power` for the `invokelatest`.
                 value = invokelatest(_fold_rational_power, base_value, exponent_value)
                 return base isa BasicSymbolic || exponent isa BasicSymbolic ? Const{T}(value) : value
             end

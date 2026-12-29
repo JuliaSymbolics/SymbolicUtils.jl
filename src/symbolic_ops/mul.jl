@@ -1,5 +1,15 @@
 *(a::BasicSymbolic) = a
 
+@inline function _mul_coefficient(a, b)
+    if a isa Int && b isa Int
+        product, overflow = Base.Checked.mul_with_overflow(a, b)
+        return overflow ? _mul_bigint(a, b) : product
+    end
+    return a * b
+end
+
+@noinline _mul_bigint(a::Int, b::Int) = big(a) * b
+
 @noinline function throw_expected_matrix(x)
     throw(ArgumentError(LazyString("Expected matrix in multiplication, got argument of shape ", x, ".")))
 end
@@ -156,9 +166,9 @@ function _mul_accumulate_flat!(
     @nospecialize term
     if term isa BasicSymbolic{T}
         @match term begin
-            BSImpl.Const(; val) => (num_coeff[] *= val)
+            BSImpl.Const(; val) => (num_coeff[] = _mul_coefficient(num_coeff[], val))
             BSImpl.AddMul(; coeff, dict, variant) && if variant == AddMulVariant.MUL end => begin
-                num_coeff[] *= coeff
+                num_coeff[] = _mul_coefficient(num_coeff[], coeff)
                 dk = dict.keys
                 dv = dict.vals
                 @inbounds for i in eachindex(dk)
@@ -187,7 +197,7 @@ function _mul_accumulate_flat!(
         push!(keys, base)
         push!(vals, 1)
     else
-        num_coeff[] *= term
+        num_coeff[] = _mul_coefficient(num_coeff[], term)
     end
     return nothing
 end
@@ -203,9 +213,9 @@ function _mul_classify!(
     @nospecialize term
     if term isa BasicSymbolic{T}
         @match term begin
-            BSImpl.Const(; val) => (num_coeff[] *= val)
+            BSImpl.Const(; val) => (num_coeff[] = _mul_coefficient(num_coeff[], val))
             BSImpl.AddMul(; coeff, dict, variant) && if variant == AddMulVariant.MUL end => begin
-                num_coeff[] *= coeff
+                num_coeff[] = _mul_coefficient(num_coeff[], coeff)
                 push!(muls, dict)
             end
             BSImpl.Term(; f, args) && if f === (^) && !isconst(args[1]) && isconst(args[2]) end => begin
@@ -226,7 +236,7 @@ function _mul_classify!(
         base = BSImpl.Term{T}(identity, ArgsT{T}((Const{T}(term),)); type = Real, shape = ShapeVecT())
         push!(singles, (base, 1))
     else
-        num_coeff[] *= term
+        num_coeff[] = _mul_coefficient(num_coeff[], term)
     end
     return nothing
 end
@@ -264,9 +274,9 @@ function _mul_worker!(
     @nospecialize term
     if term isa BasicSymbolic{T}
         @match term begin
-            BSImpl.Const(; val) => (num_coeff[] *= val)
+            BSImpl.Const(; val) => (num_coeff[] = _mul_coefficient(num_coeff[], val))
             BSImpl.AddMul(; coeff, dict, variant) && if variant == AddMulVariant.MUL end => begin
-                num_coeff[] *= coeff
+                num_coeff[] = _mul_coefficient(num_coeff[], coeff)
                 for (k, v) in dict
                     _accumulate!(num_dict, k, v, zref)
                 end
@@ -289,7 +299,7 @@ function _mul_worker!(
         base = BSImpl.Term{T}(identity, ArgsT{T}((Const{T}(term),)); type = Real, shape = ShapeVecT())
         _accumulate!(num_dict, base, 1, zref)
     else
-        num_coeff[] *= term
+        num_coeff[] = _mul_coefficient(num_coeff[], term)
     end
     return nothing
 end

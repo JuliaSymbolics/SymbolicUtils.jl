@@ -15,9 +15,11 @@ Use the first of these that works:
 
 1. **Make the call inferable.** Assert a type that is known, as in `length(v)::Int`, or branch
    on the common type first, as in `a isa Int && b isa Int`.
-2. **Call a function with many methods.** The compiler does not resolve a call that more than
-   three methods match, so nothing depends on it. `>` has one generic method, `x > y = y < x`,
-   and `<` has many: write `b < a` instead of `a > b` when the arguments are abstract numbers.
+2. **Call a function with many methods.** Inference may stop resolving a call when too many
+   methods match, and then nothing depends on it. The limit is a heuristic, three methods by
+   default, so measure on the Julia versions you support. `>` has one generic method,
+   `x > y = y < x`, and `<` has many: write `b < a` instead of `a > b` when the arguments are
+   abstract numbers.
 3. **Avoid `any`, `all` and broadcasting on arrays of abstract elements.** On Julia 1.12 they
    infer through generic indexing and iteration, which any new integer type invalidates. Write
    `any(f(x) for x in xs)` or a loop.

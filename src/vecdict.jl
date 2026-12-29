@@ -99,7 +99,7 @@ function (::Type{VecDict{K, V}})(kvpairs) where {K, V}
     vs = V[]
     for (k, v) in kvpairs
         push!(ks, k)
-        push!(vs, v isa V ? v : convert(V, v)::V)
+        push!(vs, v isa V ? v : convert(V, v)::V) # see `setindex!`
     end
     if length(ks) <= 1
         keyhashes = Vector{UInt}(undef, length(ks))
@@ -174,6 +174,8 @@ end
 
 function Base.setindex!(d::VecDict{K, V}, v, k) where {K, V}
     k = convert(K, k)::K
+    # Like `Dict`, a value that is a `V` already is stored as it is. Calling `convert` on it
+    # would tie every caller to the `convert(Number, x)` methods that packages add.
     v = v isa V ? v : convert(V, v)::V
     h = hash(k)::UInt
     idx, found = _vecdict_search_hashed(d, k, h)

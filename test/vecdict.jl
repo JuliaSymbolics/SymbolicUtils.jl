@@ -19,6 +19,8 @@ using SymbolicUtils: VecDict, ACDict, SymReal, merge_vecdicts, VecDict_combine,
         @test length(d) == 1
         delete!(d, :nonexistent)  # no-op
         @test length(d) == 1
+        # pairs have the declared type, also when the value type is abstract
+        @test first(VecDict{Symbol, Number}(:a => 1)) isa Pair{Symbol, Number}
         # iteration is sorted by hash, deterministic
         @test collect(keys(d)) == [:b]
         # copy is independent

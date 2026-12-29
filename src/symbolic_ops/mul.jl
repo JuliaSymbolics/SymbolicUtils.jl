@@ -533,7 +533,7 @@ function (mwb::MulWorkerBuffer{T})(terms) where {T}
                     numexp = nv[i]
                     denexp = dv[matchj]
                     if numexp isa Real && denexp isa Real
-                        if (numexp >= denexp)::Bool
+                        if (denexp <= numexp)::Bool
                             nv[i] = numexp - denexp
                             dv[matchj] = 0
                         else

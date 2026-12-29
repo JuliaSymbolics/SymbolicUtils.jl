@@ -18,6 +18,7 @@ module ForeignMethods
         Base.eltype(::ForeignVector) = Any
         Base.:(==)(::ForeignVector, ::ForeignVector) = true
         Base.isequal(::ForeignVector, ::AbstractArray) = false
+        Base.:(>)(::ForeignInteger, ::ForeignInteger) = true
     end
 end
 

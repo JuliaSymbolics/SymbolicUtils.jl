@@ -137,7 +137,7 @@ function _to_poly!(poly_to_bs::AbstractDict, bs_to_poly::AbstractDict, expr::Bas
                     poly = onepoly()
                     MA.operate!(*, poly, _maybe_widen(MA.copy_if_mutable(coeff), widen))
                     for (k, v) in dict
-                        if v isa Real && safe_isinteger(v) && v >= 0
+                        if v isa Real && safe_isinteger(v) && 0 <= v
                             tpoly = _to_poly!(poly_to_bs, bs_to_poly, k, recurse, widen)
                             _isone(v) || (tpoly = tpoly^Int(v))
                         else
@@ -150,7 +150,7 @@ function _to_poly!(poly_to_bs::AbstractDict, bs_to_poly::AbstractDict, expr::Bas
             end
         end
         BSImpl.Term(; f, args, type, shape) => begin
-            if f === (^) && isconst(args[2]) && (exp = unwrap_const(args[2]); exp isa Real) && safe_isinteger(exp) && exp >= 0
+            if f === (^) && isconst(args[2]) && (exp = unwrap_const(args[2]); exp isa Real) && safe_isinteger(exp) && 0 <= exp
                 base = args[1]
                 poly = _to_poly!(poly_to_bs, bs_to_poly, base, true, widen)
                 if poly isa PolyVarT
@@ -535,7 +535,7 @@ function quick_pow(x::S, y::S)::Tuple{S, S} where {T <: SymVariant, S <: BasicSy
     base, exp = arguments(x)
     exp = unwrap_const(exp)
     exp isa Real || return (x, y)
-    return isequal(base, y) && exp >= 1 ? (base^(exp - 1), one_of_vartype(T)) : (x, y)
+    return isequal(base, y) && 1 <= exp ? (base^(exp - 1), one_of_vartype(T)) : (x, y)
 end
 
 # Double Pow case
@@ -550,7 +550,7 @@ function quick_powpow(x::S, y::S)::Tuple{S, S} where {T <: SymVariant, S <: Basi
         return one_of_vartype(T), one_of_vartype(T)
     elseif !(exp1 isa Real && exp2 isa Real)
         return (x, y)
-    elseif exp1 > exp2
+    elseif exp2 < exp1
         return base1^(exp1 - exp2), one_of_vartype(T)
     else # exp1 < exp2
         return one_of_vartype(T), base2^(exp2 - exp1)
@@ -599,7 +599,7 @@ function quick_mulpow(x::S, y::S)::Tuple{S, S} where {T <: SymVariant, S <: Basi
     if argexp == exp
         args[idx] = one_of_vartype(T)
         result = mul_worker(T, args), one_of_vartype(T)
-    elseif argexp > exp
+    elseif exp < argexp
         args[idx] = argbase^(argexp - exp)
         result = mul_worker(T, args), one_of_vartype(T)
     else
@@ -675,12 +675,12 @@ function _mul_cancel_scan(d1::ACDict{T}, d2::ACDict{T}) where {T}
                     vb = bv[jstart]
                     if va isa Real && vb isa Real
                         shared = true
-                        if (va > vb)::Bool
+                        if (vb < va)::Bool
                             o1 += 1
                             h1[o1] = h
                             k1[o1] = ka
                             v1[o1] = va - vb
-                        elseif (vb > va)::Bool
+                        elseif (va < vb)::Bool
                             o2 += 1
                             h2[o2] = h
                             k2[o2] = kb
@@ -731,12 +731,12 @@ function _mul_cancel_scan(d1::ACDict{T}, d2::ACDict{T}) where {T}
                     vb = bv[matchj]
                     if va isa Real && vb isa Real
                         shared = true
-                        if (va > vb)::Bool
+                        if (vb < va)::Bool
                             o1 += 1
                             h1[o1] = h
                             k1[o1] = ka
                             v1[o1] = va - vb
-                        elseif (vb > va)::Bool
+                        elseif (va < vb)::Bool
                             o2 += 1
                             h2[o2] = h
                             k2[o2] = ka

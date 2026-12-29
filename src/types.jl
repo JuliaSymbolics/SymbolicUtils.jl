@@ -495,12 +495,13 @@ See [`operation_getname`](@ref).
 operation_hasname(@nospecialize(f), args) = false
 operation_hasname(::typeof(getindex), args) = hasname(args[1])
 
-function SymbolicIndexingInterface.getname(x::BasicSymbolic{T})::Symbol where {T}
-    return @match x begin
+function SymbolicIndexingInterface.getname(x::BasicSymbolic{T}) where {T}
+    name = @match x begin
         BSImpl.Sym(; name) => name
         BSImpl.Term(; f) && if f isa BasicSymbolic{T} end => getname(f)
         BSImpl.Term(; f, args) => operation_getname(f, args)
     end
+    return name::Symbol
 end
 
 function SymbolicIndexingInterface.hasname(x::BasicSymbolic{T}) where {T}

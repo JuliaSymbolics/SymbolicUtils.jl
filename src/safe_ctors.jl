@@ -691,13 +691,13 @@ function split_index_regions(::Type{T}, regions, values) where {T}
             push!(new_values, Const{T}(value))
             continue
         end
-        invokelatest(push_index_region!, new_regions, new_values, region, value)
+        invokelatest(push_index_region!, new_regions, new_values, Tuple(region), value)
     end
     return new_regions, new_values
 end
 
-function push_index_region!(new_regions, new_values::ArgsT{T}, region, value) where {T}
-    region = map(ax -> ax isa AbstractVector{Bool} ? findall(ax) : ax, Tuple(region))
+function push_index_region!(new_regions, new_values::ArgsT{T}, region::Tuple, value) where {T}
+    region = map(ax -> ax isa AbstractVector{Bool} ? findall(ax) : ax, region)
     sh = shape(value)
     if sh isa ShapeVecT && (length(sh) != length(region) || any(i -> length(sh[i]) != length(region[i]), eachindex(region)))
         _throw_arraymaker_incompatible_shapes(region, value)

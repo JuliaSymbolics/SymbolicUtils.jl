@@ -67,7 +67,7 @@ const ExactPowerBase = Union{Integer, Rational, Complex{<:Union{Integer, Rationa
 
 _is_fractional_rational(b) = b isa Rational && denominator(b) > 1
 _keep_exact_power(a, b) = a isa ExactPowerBase && _is_fractional_rational(b) &&
-    isfinite(a) && !iszero(a) && (!(a isa Real) || a >= 0)
+    isfinite(a) && !iszero(a) && (!(a isa Real) || 0 <= a)
 
 function _fold_rational_power(a::Number, b::Rational)
     if isinteger(b) && a isa ExactPowerBase && isfinite(a)
@@ -104,7 +104,7 @@ function _exact_coeff_pow(coeff::ExactPowerBase, b::Integer)
 end
 _exact_coeff_pow(coeff, b) = coeff^b
 
-function _scale_exponents(dict::ACDict, b::Real)
+function _scale_exponents(dict::ACDict, @nospecialize(b::Real))
     dict = copy(dict)
     for i in eachindex(dict.vals)
         dict.vals[i] = invokelatest(*, b, dict.vals[i])::Number
@@ -195,7 +195,7 @@ function ^(a::BasicSymbolic{T}, b::Union{AbstractArray{<:Number}, Number, BasicS
                     return BSImpl.AddMul{T}(coeff, _scale_exponents(dict, b), variant; shape, type)
                 elseif atype <: Complex || _has_complex_mul_factor(dict)
                     nothing
-                elseif _is_fractional_rational(b) && coeff isa Real && coeff > 0 && isfinite(coeff) && !_isone(coeff)
+                elseif _is_fractional_rational(b) && coeff isa Real && 0 < coeff && isfinite(coeff) && !_isone(coeff)
                     scale = _constant_rational_power(T, coeff, b)
                     length(dict) == 1 || return (scale * (Mul{T}(1, dict; shape, type = atype)^b)::BasicSymbolic{T})::BasicSymbolic{T}
                     factor, n = only(dict)

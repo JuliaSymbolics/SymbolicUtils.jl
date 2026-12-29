@@ -366,9 +366,18 @@ The `unsafe` flag skips hash consing for performance in internal operations.
     end
 end
 
+@noinline function _normalize_complex_type_slow(@nospecialize(T))
+    T === Complex && return Complex{Real}
+    if T isa UnionAll && T <: Complex
+        ub = T.var.ub
+        return ub isa Type ? Complex{ub} : T
+    end
+    return T
+end
+
 @inline function _normalize_complex_type(@nospecialize(T))
     T isa DataType && return T
-    return (T isa UnionAll && T <: Complex) ? Complex{Base.real(T)} : T
+    return _normalize_complex_type_slow(T)
 end
 
 """

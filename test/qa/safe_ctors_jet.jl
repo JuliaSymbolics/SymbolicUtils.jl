@@ -33,3 +33,9 @@ call_div(x, y, flag::Bool) = Div{SymReal}(
         @test isempty(JET.get_reports(res))
     end
 end
+
+@testset "JET: _normalize_complex_type has no runtime dispatch" begin
+    norm_union(flag::Bool) = SymbolicUtils._normalize_complex_type(flag ? Real : Complex)
+    res = JET.report_opt(norm_union, (Bool,); target_modules = (@__MODULE__, SymbolicUtils))
+    @test isempty(JET.get_reports(res))
+end

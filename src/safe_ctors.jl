@@ -189,7 +189,7 @@ function safe_div(a::Number, b::Number)::Number
 end
 
 """
-    Div{T}(n, d, simplified; type = promote_symtype(/, symtype(n), symtype(d)), kw...) where {T}
+    Div{T}(n, d, simplified; metadata = nothing, type = promote_symtype(/, symtype(n), symtype(d)), shape = default_shape(type), unsafe = false) where {T}
 
 High-level constructor for division expressions with simplification.
 
@@ -197,8 +197,10 @@ High-level constructor for division expressions with simplification.
 - `n`: The numerator
 - `d`: The denominator
 - `simplified::Bool`: Whether simplification has been attempted
+- `metadata`: Optional metadata dictionary (default: `nothing`)
 - `type`: The result type (default: inferred using `promote_symtype`)
-- `kw...`: Additional keyword arguments (e.g., `shape`, `metadata`, `unsafe`)
+- `shape`: The shape of the result (default: inferred from `type`)
+- `unsafe`: Skip hash consing when `true` (default: `false`)
 
 # Returns
 - `BasicSymbolic{T}`: An optimized representation of `n / d`
@@ -217,10 +219,13 @@ For non-`SafeReal` variants, automatic cancellation is attempted using `quick_ca
 The `simplified` flag prevents infinite simplification loops.
 
 """
+struct DefaultShape end
+const DEFAULT_SHAPE = DefaultShape()
+
 function Div{T}(
         n, d, simplified; metadata = nothing,
         @nospecialize(type = promote_symtype(/, symtype(n), symtype(d))),
-        shape = default_shape(type), unsafe = false
+        shape = DEFAULT_SHAPE, unsafe = false
     ) where {T}
     n = Const{T}(unwrap(n))
     d = Const{T}(unwrap(d))
@@ -228,7 +233,8 @@ function Div{T}(
     if !(type <: Number)
         _iszero(n) && return Const{T}(n)
         _isone(d) && return Const{T}(n)
-        return BSImpl.Div{T}(n, d, simplified; metadata, type, shape, unsafe)
+        sh = shape === DEFAULT_SHAPE ? default_shape(type) : shape
+        return BSImpl.Div{T}(n, d, simplified; metadata, type, shape = sh, unsafe)
     end
 
     if !(T === SafeReal)
@@ -289,7 +295,8 @@ function Div{T}(
     _isone(d) && return Const{T}(n)
     _isone(-d) && return Const{T}(-n)
 
-    return BSImpl.Div{T}(n, d, simplified; metadata, type, shape, unsafe)
+    sh = shape === DEFAULT_SHAPE ? default_shape(type) : shape
+    return BSImpl.Div{T}(n, d, simplified; metadata, type, shape = sh, unsafe)
 end
 
 """

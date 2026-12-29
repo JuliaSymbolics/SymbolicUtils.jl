@@ -273,3 +273,22 @@ end
     @test stats.misses == 2
     @test stats.hits == 1
 end
+
+@testset "Raw Int and BigInt identity predicates need no cache entries" begin
+    SymbolicUtils.@syms x
+    for (pred, expected) in ((SymbolicUtils._iszero, iszero), (SymbolicUtils._isone, isone))
+        SymbolicUtils.clear_cache!(pred)
+        big_values = [big(-1), big(0), big(1), big(2)^75 + 1]
+        for value in (Int(-1), Int(0), Int(1), typemax(Int), big_values...)
+            @test pred(value) === expected(value)
+        end
+        stats = SymbolicUtils.get_stats(pred)
+        @test (stats.hits, stats.misses) == (0, 0)
+        @test pred(SymbolicUtils.Const{SymbolicUtils.SymReal}(BigInt(1))) === expected(1)
+        @test !pred(x)
+        @test pred(1 // 3) === expected(1 // 3)
+        @test pred(-0.0) === expected(-0.0)
+        @test pred(NaN) === expected(NaN)
+        @test pred([0 0; 0 0]) === expected([0 0; 0 0])
+    end
+end

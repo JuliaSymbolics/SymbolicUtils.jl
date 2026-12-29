@@ -141,6 +141,9 @@ memoizing results for previously seen values.
         return false
     end
 end
+
+_iszero(x::Union{Int, BigInt}) = iszero(x)
+
 """
     $TYPEDSIGNATURES
 
@@ -201,6 +204,9 @@ memoizing results for previously seen values.
         return false
     end
 end
+
+_isone(x::Union{Int, BigInt}) = isone(x)
+
 """
     $TYPEDSIGNATURES
 

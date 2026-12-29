@@ -141,4 +141,7 @@ if GROUP == "QA"
     @safetestset "Substitute broadcast JET" begin
         include("qa/substitute_broadcast_jet.jl")
     end
+    @safetestset "Integer identity JET" begin
+        include("qa/identity_jet.jl")
+    end
 end

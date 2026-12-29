@@ -24,35 +24,53 @@ call_div(x, y, flag::Bool) = Div{SymReal}(
 @testset "safe constructors with runtime Type keyword" begin
     for flag in (true, false)
         expected = flag ? Real : Number
-        s = @inferred BasicSymbolic{SymReal} call_sym(:_jet_sym, flag)
+        s = @inferred call_sym(:_jet_sym, flag)
+        @test s isa BasicSymbolic{SymReal}
         @test symtype(s) === FnType{Tuple, expected, Nothing}
         @test isempty(shape(s))
 
-        t = @inferred BasicSymbolic{SymReal} call_term(a, flag)
+        t = @inferred call_term(a, flag)
+        @test t isa BasicSymbolic{SymReal}
         @test symtype(t) === expected
         @test isempty(shape(t))
 
-        ad = @inferred BasicSymbolic{SymReal} call_add(a, b, flag)
+        ad = @inferred call_add(a, b, flag)
+        @test ad isa BasicSymbolic{SymReal}
         @test symtype(ad) === expected
         @test isempty(shape(ad))
 
-        ml = @inferred BasicSymbolic{SymReal} call_mul(a, b, flag)
+        ml = @inferred call_mul(a, b, flag)
+        @test ml isa BasicSymbolic{SymReal}
         @test symtype(ml) === expected
         @test isempty(shape(ml))
 
-        dv = @inferred BasicSymbolic{SymReal} call_div(a, b, flag)
+        dv = @inferred call_div(a, b, flag)
+        @test dv isa BasicSymbolic{SymReal}
         @test symtype(dv) === expected
         @test isempty(shape(dv))
     end
 
-    # Julia 1.10 / JET 0.9 reports call-site Core.kwcall dispatch even on Add and Mul.
+    # Explicit non-default shape forwarding with runtime Type keyword.
+    explicit_shape = UnitRange{Int}[1:2]
+    s_arr = @inferred Sym{SymReal}(:_jet_arr_sym; type = Vector{Real}, shape = explicit_shape)
+    @test shape(s_arr) == explicit_shape
+
+    # Julia 1.10 / JET 0.9 reports call-site Core.kwcall dispatch on all five wrappers,
+    # and Julia 1.11 still reports it on the unchanged Add and Mul controls.
     if VERSION >= v"1.11"
         for (fn, sig) in (
                 (call_sym, (Symbol, Bool)),
                 (call_term, (typeof(a), Bool)),
+                (call_div, (typeof(a), typeof(b), Bool)),
+            )
+            res = JET.report_opt(fn, sig; target_modules = (@__MODULE__,))
+            @test isempty(JET.get_reports(res))
+        end
+    end
+    if VERSION >= v"1.12"
+        for (fn, sig) in (
                 (call_add, (typeof(a), typeof(b), Bool)),
                 (call_mul, (typeof(a), typeof(b), Bool)),
-                (call_div, (typeof(a), typeof(b), Bool)),
             )
             res = JET.report_opt(fn, sig; target_modules = (@__MODULE__,))
             @test isempty(JET.get_reports(res))

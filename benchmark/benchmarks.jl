@@ -424,13 +424,15 @@ function binding_codegen_case(n)
     @syms y[1:n]
     return SymbolicUtils.Code.Func(
         [SymbolicUtils.Code.DestructuredArgs(vars, :state, create_bindings = false), y], [],
-        SymbolicUtils.Code.MakeArray([sin(v) * y[k] for (k, v) in enumerate(vars)], Array))
+        SymbolicUtils.Code.MakeArray([sin(v) * y[k] for (k, v) in enumerate(vars)], Array)
+    )
 end
 SUITE["binding codegen"] = BenchmarkGroup()
 for n in (2000, 8000)
     binding = binding_codegen_case(n)
     SUITE["binding codegen"][n] = @benchmarkable SymbolicUtils.Code.fast_toexpr(
-        $binding, IRStructure{SymbolicUtils.SymReal}(), Dict{Any, Any}())
+        $binding, IRStructure{SymbolicUtils.SymReal}(), Dict{Any, Any}()
+    )
 end
 
 function report_binding_codegen_scaling(; seconds = 1)

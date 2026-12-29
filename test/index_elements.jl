@@ -23,10 +23,10 @@ Base.:*(A::DispatchMatrix, x::SVector) = 3 .* (A.data * x)
 struct NonPromotingReal <: Real
     value::Float64
 end
-Base.:*(a::Float64, q::NonPromotingReal) = NonPromotingReal(a*q.value + 1000)
-Base.:*(q::NonPromotingReal, a::Float64) = NonPromotingReal(q.value*a + 1000)
-Base.:*(p::NonPromotingReal, q::NonPromotingReal) = NonPromotingReal(p.value*q.value)
-Base.:+(p::NonPromotingReal, q::NonPromotingReal) = NonPromotingReal(p.value+q.value)
+Base.:*(a::Float64, q::NonPromotingReal) = NonPromotingReal(a * q.value + 1000)
+Base.:*(q::NonPromotingReal, a::Float64) = NonPromotingReal(q.value * a + 1000)
+Base.:*(p::NonPromotingReal, q::NonPromotingReal) = NonPromotingReal(p.value * q.value)
+Base.:+(p::NonPromotingReal, q::NonPromotingReal) = NonPromotingReal(p.value + q.value)
 Base.zero(::Type{NonPromotingReal}) = NonPromotingReal(0.0)
 Base.isfinite(q::NonPromotingReal) = isfinite(q.value)
 
@@ -44,13 +44,15 @@ end
     @syms x[1:3] z[1:3] w[1:3] y[1:3] A[1:3, 1:3] a
     L = SymbolicUtils.Const{SymReal}([a, a + 1, a + 2])
     operands = (
-        a*x, x+z, x-z, a*x+z, x+a*z, 2x-3z, x .+ z, x .* z,
-        (x+z)+w, A*x, A*(a*x), L, L+z, L .+ z, a*L+x, L-x, L+A*x,
+        a * x, x + z, x - z, a * x + z, x + a * z, 2x - 3z, x .+ z, x .* z,
+        (x + z) + w, A * x, A * (a * x), L, L + z, L .+ z, a * L + x, L - x, L + A * x,
     )
-    representations(v) = (collect(v), SVector{3}(v), MVector{3}(v),
-        SizedVector{3}(collect(v)), view([0.0, v..., 0.0], 2:4), DispatchVector(collect(v)))
-    xs, zs, ws = representations((1.0,2.0,4.0)), representations((0.5,1.0,1.5)), representations((2.0,1.0,3.0))
-    matrices = (ones(3,3), SMatrix{3,3}(ones(3,3)), MMatrix{3,3}(ones(3,3)), DispatchMatrix(ones(3,3)))
+    representations(v) = (
+        collect(v), SVector{3}(v), MVector{3}(v),
+        SizedVector{3}(collect(v)), view([0.0, v..., 0.0], 2:4), DispatchVector(collect(v)),
+    )
+    xs, zs, ws = representations((1.0, 2.0, 4.0)), representations((0.5, 1.0, 1.5)), representations((2.0, 1.0, 3.0))
+    matrices = (ones(3, 3), SMatrix{3, 3}(ones(3, 3)), MMatrix{3, 3}(ones(3, 3)), DispatchMatrix(ones(3, 3)))
     cases = Tuple[]
     # Cross every vector representation with every operator, in either role.
     for i in eachindex(xs)
@@ -58,10 +60,10 @@ end
         push!(cases, (xs[1], zs[i], ws[1], matrices[1]))
     end
     # Cross all dense mixed pairs, including nested sum and literal inputs.
-    for xv in (xs[1],xs[2],xs[5]), zv in (zs[1],zs[2],zs[5])
+    for xv in (xs[1], xs[2], xs[5]), zv in (zs[1], zs[2], zs[5])
         push!(cases, (xv, zv, ws[1], matrices[1]))
     end
-    for wv in (ws[2],ws[5],ws[6])
+    for wv in (ws[2], ws[5], ws[6])
         push!(cases, (xs[1], zs[2], wv, matrices[1]))
     end
     for matrix in matrices, xv in xs[1:2]
@@ -72,19 +74,24 @@ end
     dispatch_checks = dense_checks = 0
     for operand in operands, context in (:left, :right, :index)
         expr = context === :left ? dot(operand, y) : context === :right ? dot(y, operand) : operand[2]
-        generate(enabled) = eval(:((x,z,w,y,A,a) -> (
-            $(Code.fast_toexpr(expr, Dict{Any,Any}(Code.INDEX_ELEMENTS_KEY => enabled))),
-            typeof((x,z,w,y,A,a)))))
+        generate(enabled) = eval(
+            :(
+                (x, z, w, y, A, a) -> (
+                    $(Code.fast_toexpr(expr, Dict{Any, Any}(Code.INDEX_ELEMENTS_KEY => enabled))),
+                    typeof((x, z, w, y, A, a)),
+                )
+            )
+        )
         fast, eager = generate(true), generate(false)
-        for (xv,zv,wv,matrix) in cases
-            for yv in (ones(3), DispatchVector(fill(2.0,3)))
-                args = (xv,zv,wv,yv,matrix,2.0)
+        for (xv, zv, wv, matrix) in cases
+            for yv in (ones(3), DispatchVector(fill(2.0, 3)))
+                args = (xv, zv, wv, yv, matrix, 2.0)
                 actual = Base.invokelatest(fast, args...)
                 expected = Base.invokelatest(eager, args...)
                 @test actual[2] === expected[2] === typeof(args)
                 @test actual[1] == expected[1]
                 dispatch_checks += 1
-                dense = all(Code.known_operand_storage, (xv,zv,wv,yv,matrix))
+                dense = all(Code.known_operand_storage, (xv, zv, wv, yv, matrix))
                 if dense
                     Base.invokelatest(allocated, fast, args...)
                     bytes = Base.invokelatest(allocated, fast, args...)
@@ -96,12 +103,12 @@ end
         end
     end
     println("provenance probe: ", dispatch_checks, " value/type comparisons; ", dense_checks, " dense allocation checks")
-    matrix = SMatrix{3,3}(ones(3,3))
-    result = Code.static_matvec(Val((3,3)), Val((3,)), matrix, ones(3))
+    matrix = SMatrix{3, 3}(ones(3, 3))
+    result = Code.static_matvec(Val((3, 3)), Val((3,)), matrix, ones(3))
     @test result isa SVector
     @test result == matrix * ones(3)
-    custom_matrix, vector = DispatchMatrix(ones(3,3)), SVector(1.0,1.0,1.0)
-    fallback = Code.static_matvec(Val((3,3)), Val((3,)), custom_matrix, vector)
+    custom_matrix, vector = DispatchMatrix(ones(3, 3)), SVector(1.0, 1.0, 1.0)
+    fallback = Code.static_matvec(Val((3, 3)), Val((3,)), custom_matrix, vector)
     @test fallback isa Vector
     @test fallback == custom_matrix * vector
 end
@@ -113,13 +120,13 @@ counted_coefficient(a) = (COEFFICIENT_CALLS[] += 1; a + COEFFICIENT_CALLS[])
 const ALLOCATION_CALLS = Ref(0)
 counted_allocator(sz...) = (ALLOCATION_CALLS[] += 1; zeros(Float32, sz...))
 @testset "mixed matvec requires concrete promotion" begin
-    @syms A[1:3,1:3] x[1:3] z[1:3] y[1:3]
-    @test !isconcretetype(promote_type(Float64,NonPromotingReal))
-    args = (ones(3,3),NonPromotingReal.([1.,2.,4.]),NonPromotingReal.([.5,1.,1.5]),NonPromotingReal.(ones(3)))
-    for expr in ((A*x)[2],(A*(x+z))[2],dot(A*x,y))
-        gen(enabled) = eval(:((A,x,z,y)->$(Code.fast_toexpr(expr,Dict{Any,Any}(Code.INDEX_ELEMENTS_KEY=>enabled)))))
-        actual = Base.invokelatest(gen(true),args...)
-        expected = Base.invokelatest(gen(false),args...)
+    @syms A[1:3, 1:3] x[1:3] z[1:3] y[1:3]
+    @test !isconcretetype(promote_type(Float64, NonPromotingReal))
+    args = (ones(3, 3), NonPromotingReal.([1.0, 2.0, 4.0]), NonPromotingReal.([0.5, 1.0, 1.5]), NonPromotingReal.(ones(3)))
+    for expr in ((A * x)[2], (A * (x + z))[2], dot(A * x, y))
+        gen(enabled) = eval(:((A, x, z, y) -> $(Code.fast_toexpr(expr, Dict{Any, Any}(Code.INDEX_ELEMENTS_KEY => enabled)))))
+        actual = Base.invokelatest(gen(true), args...)
+        expected = Base.invokelatest(gen(false), args...)
         @test actual isa NonPromotingReal
         @test actual.value == expected.value
     end
@@ -127,86 +134,88 @@ end
 @testset "untaken branch does not evaluate scalar coefficient" begin
     @syms x[1:3] z[1:3] y[1:3] a
     @syms b::Bool
-    c = SymbolicUtils.Term{SymReal}(counted_coefficient,[a];type=Real)
-    expr = SymbolicUtils.ifelse_branching(b,dot(c*x+z,y),0.0)
-    for enabled in (true,false)
-        f = eval(:((x,z,y,a,b)->$(Code.fast_toexpr(expr,Dict{Any,Any}(Code.INDEX_ELEMENTS_KEY=>enabled)))))
+    c = SymbolicUtils.Term{SymReal}(counted_coefficient, [a]; type = Real)
+    expr = SymbolicUtils.ifelse_branching(b, dot(c * x + z, y), 0.0)
+    for enabled in (true, false)
+        f = eval(:((x, z, y, a, b) -> $(Code.fast_toexpr(expr, Dict{Any, Any}(Code.INDEX_ELEMENTS_KEY => enabled)))))
         COEFFICIENT_CALLS[] = 0
-        @test Base.invokelatest(f,ones(3),ones(3),ones(3),2.,false) == 0.0
+        @test Base.invokelatest(f, ones(3), ones(3), ones(3), 2.0, false) == 0.0
         @test COEFFICIENT_CALLS[] == 0
-        @test Base.invokelatest(f,ones(3),ones(3),ones(3),2.,true) == 12.0
+        @test Base.invokelatest(f, ones(3), ones(3), ones(3), 2.0, true) == 12.0
         @test COEFFICIENT_CALLS[] == 1
     end
 end
 @testset "shared scalar coefficients and explicit allocators" begin
     @syms x[1:3] z[1:3] y[1:3] p[1:2] a
-    c = SymbolicUtils.Term{SymReal}(counted_coefficient,[a];type=Real)
-    for expressions in ([dot(c*x+z,y),c], [dot(c*x+z,y),dot(c*z+x,y),c]), enabled in (true,false)
-        f = eval(:((x,z,y,a)->$(Code.fast_toexpr(expressions,Code.IRStructure{SymReal}(),Dict{Any,Any}(Code.INDEX_ELEMENTS_KEY=>enabled)))))
+    c = SymbolicUtils.Term{SymReal}(counted_coefficient, [a]; type = Real)
+    for expressions in ([dot(c * x + z, y), c], [dot(c * x + z, y), dot(c * z + x, y), c]), enabled in (true, false)
+        f = eval(:((x, z, y, a) -> $(Code.fast_toexpr(expressions, Code.IRStructure{SymReal}(), Dict{Any, Any}(Code.INDEX_ELEMENTS_KEY => enabled)))))
         COEFFICIENT_CALLS[] = 0
-        values = Base.invokelatest(f,[1.,2.,4.],[.5,1.,1.5],ones(3),2.)
+        values = Base.invokelatest(f, [1.0, 2.0, 4.0], [0.5, 1.0, 1.5], ones(3), 2.0)
         @test values[1] == 24.0
         @test values[end] == 3.0
         @test COEFFICIENT_CALLS[] == 1
     end
-    for P in ([3.,5.],DispatchVector([3.,5.]),view([3.,5.],[1,2])), context in (:left,:right,:index)
-        operand = p[1]*x+z
-        expr = context === :left ? dot(operand,y) : context === :right ? dot(y,operand) : operand[2]
-        gen(enabled) = eval(:((x,z,y,p)->$(Code.fast_toexpr(expr,Dict{Any,Any}(Code.INDEX_ELEMENTS_KEY=>enabled)))))
-        f,e = gen(true),gen(false)
-        args = ([1.,2.,4.],[.5,1.,1.5],ones(3),P)
-        @test Base.invokelatest(f,args...) == Base.invokelatest(e,args...)
-        Base.invokelatest(allocated,f,args...)
-        @test Base.invokelatest(allocated,f,args...) == 0
+    for P in ([3.0, 5.0], DispatchVector([3.0, 5.0]), view([3.0, 5.0], [1, 2])), context in (:left, :right, :index)
+        operand = p[1] * x + z
+        expr = context === :left ? dot(operand, y) : context === :right ? dot(y, operand) : operand[2]
+        gen(enabled) = eval(:((x, z, y, p) -> $(Code.fast_toexpr(expr, Dict{Any, Any}(Code.INDEX_ELEMENTS_KEY => enabled)))))
+        f, e = gen(true), gen(false)
+        args = ([1.0, 2.0, 4.0], [0.5, 1.0, 1.5], ones(3), P)
+        @test Base.invokelatest(f, args...) == Base.invokelatest(e, args...)
+        Base.invokelatest(allocated, f, args...)
+        @test Base.invokelatest(allocated, f, args...) == 0
     end
-    L = SymbolicUtils.Const{SymReal}([a,a+1,a+2])
-    for expr in ((L+z)[2],dot(L+z,y)), zv in (ones(3),DispatchVector(ones(3)))
-        gen(enabled) = eval(:((z,y,a)->$(Code.fast_toexpr(expr,Dict{Any,Any}(Code.INDEX_ELEMENTS_KEY=>enabled,Code.ALLOCATOR_REWRITES_KEY=>counted_allocator)))))
-        f,e = gen(true),gen(false)
+    L = SymbolicUtils.Const{SymReal}([a, a + 1, a + 2])
+    for expr in ((L + z)[2], dot(L + z, y)), zv in (ones(3), DispatchVector(ones(3)))
+        gen(enabled) = eval(:((z, y, a) -> $(Code.fast_toexpr(expr, Dict{Any, Any}(Code.INDEX_ELEMENTS_KEY => enabled, Code.ALLOCATOR_REWRITES_KEY => counted_allocator)))))
+        f, e = gen(true), gen(false)
         ALLOCATION_CALLS[] = 0
-        actual = Base.invokelatest(f,zv,ones(3),0.1)
+        actual = Base.invokelatest(f, zv, ones(3), 0.1)
         calls = ALLOCATION_CALLS[]
         ALLOCATION_CALLS[] = 0
-        @test actual === Base.invokelatest(e,zv,ones(3),0.1)
+        @test actual === Base.invokelatest(e, zv, ones(3), 0.1)
         @test calls == ALLOCATION_CALLS[] > 0
     end
 end
 @testset "scalar coefficient and Dual provenance matrix" begin
     @syms x[1:3] z[1:3] w[1:3] y[1:3] p[1:2] a
     D(v) = ForwardDiff.Dual{Nothing}(v, 1.0)
-    @syms A[1:3,1:3]
-    product = (A*(x+z))[2]
-    f = eval(:((A,x,z)->$(Code.fast_toexpr(product,Dict{Any,Any}()))))
-    args = (MMatrix{3,3}(ones(3,3)),MVector{3}(D.([1.,2.,4.])),MVector{3}(D.([.5,1.,1.5])))
-    @test Base.invokelatest(f,args...) == (args[1]*(args[2]+args[3]))[2]
-    Base.invokelatest(allocated,f,args...)
-    @test Base.invokelatest(allocated,f,args...) == 0
-    operands = (p[1]*x+z, dot(x,w)*z+w, a*x+z, x .+ z, x .* z)
+    @syms A[1:3, 1:3]
+    product = (A * (x + z))[2]
+    f = eval(:((A, x, z) -> $(Code.fast_toexpr(product, Dict{Any, Any}()))))
+    args = (MMatrix{3, 3}(ones(3, 3)), MVector{3}(D.([1.0, 2.0, 4.0])), MVector{3}(D.([0.5, 1.0, 1.5])))
+    @test Base.invokelatest(f, args...) == (args[1] * (args[2] + args[3]))[2]
+    Base.invokelatest(allocated, f, args...)
+    @test Base.invokelatest(allocated, f, args...) == 0
+    operands = (p[1] * x + z, dot(x, w) * z + w, a * x + z, x .+ z, x .* z)
     checks = 0
     for operand in operands, context in (:left, :right, :index)
-        expr = context === :left ? dot(operand,y) : context === :right ? dot(y,operand) : operand[2]
-        generate(enabled) = eval(:((x,z,w,y,p,a) -> $(Code.fast_toexpr(expr, Dict{Any,Any}(Code.INDEX_ELEMENTS_KEY=>enabled)))))
+        expr = context === :left ? dot(operand, y) : context === :right ? dot(y, operand) : operand[2]
+        generate(enabled) = eval(:((x, z, w, y, p, a) -> $(Code.fast_toexpr(expr, Dict{Any, Any}(Code.INDEX_ELEMENTS_KEY => enabled)))))
         fast, eager = generate(true), generate(false)
         for convert in (identity, D), scalar in (2.0, D(2.0)), storage in (collect, SVector{3})
-            args = (storage(convert.([1.,2.,4.])), storage(convert.([.5,1.,1.5])),
-                storage(convert.([2.,1.,3.])), storage(convert.(ones(3))), convert.([3.,5.]), scalar)
-            @test Base.invokelatest(fast,args...) == Base.invokelatest(eager,args...)
-            Base.invokelatest(allocated,fast,args...)
-            @test Base.invokelatest(allocated,fast,args...) == 0
+            args = (
+                storage(convert.([1.0, 2.0, 4.0])), storage(convert.([0.5, 1.0, 1.5])),
+                storage(convert.([2.0, 1.0, 3.0])), storage(convert.(ones(3))), convert.([3.0, 5.0]), scalar,
+            )
+            @test Base.invokelatest(fast, args...) == Base.invokelatest(eager, args...)
+            Base.invokelatest(allocated, fast, args...)
+            @test Base.invokelatest(allocated, fast, args...) == 0
             checks += 1
         end
     end
-    println("scalar/Dual probe: ",checks," comparisons and zero-byte checks")
-    for expr in (dot(a*x,y), dot(y,a*x))
-        f = eval(:((x,y,a)->$(Code.fast_toexpr(expr,Dict{Any,Any}()))))
-        @test Base.invokelatest(f,SVector(1.,1.,1.),DispatchVector(fill(2.,3)),2.) == 36.0
+    println("scalar/Dual probe: ", checks, " comparisons and zero-byte checks")
+    for expr in (dot(a * x, y), dot(y, a * x))
+        f = eval(:((x, y, a) -> $(Code.fast_toexpr(expr, Dict{Any, Any}()))))
+        @test Base.invokelatest(f, SVector(1.0, 1.0, 1.0), DispatchVector(fill(2.0, 3)), 2.0) == 36.0
     end
-    @syms A[1:3,1:3]
-    for expr in ((A*(a .* x))[1], ((a*x)+y)[1])
-        generate(enabled) = eval(:((A,x,y,a)->$(Code.fast_toexpr(expr,Dict{Any,Any}(Code.INDEX_ELEMENTS_KEY=>enabled)))))
-        f,e = generate(true),generate(false)
-        args = (DispatchMatrix(ones(3,3)),SVector(1.,1.,1.),DispatchVector(ones(3)),2.)
-        @test Base.invokelatest(f,args...) == Base.invokelatest(e,args...)
+    @syms A[1:3, 1:3]
+    for expr in ((A * (a .* x))[1], ((a * x) + y)[1])
+        generate(enabled) = eval(:((A, x, y, a) -> $(Code.fast_toexpr(expr, Dict{Any, Any}(Code.INDEX_ELEMENTS_KEY => enabled)))))
+        f, e = generate(true), generate(false)
+        args = (DispatchMatrix(ones(3, 3)), SVector(1.0, 1.0, 1.0), DispatchVector(ones(3)), 2.0)
+        @test Base.invokelatest(f, args...) == Base.invokelatest(e, args...)
     end
 end
 
@@ -217,11 +226,13 @@ end
 
 @testset "opaque operands keep eager evaluation order" begin
     @syms A[1:3, 1:3] x[1:3]
-    y = SymbolicUtils.Term{SymReal}(opaque_mutating_vector, [x];
-        type = Vector{Real}, shape = SymbolicUtils.shape(x))
-    for (expr, expected) in ((dot(A*x, y), 9.0), (dot(y, A*x), 306.0)), enabled in (true, false)
-        f = eval(:((A,x)->$(Code.fast_toexpr(expr, Dict{Any,Any}(Code.INDEX_ELEMENTS_KEY=>enabled)))))
-        @test Base.invokelatest(f, ones(3,3), ones(3)) == expected
+    y = SymbolicUtils.Term{SymReal}(
+        opaque_mutating_vector, [x];
+        type = Vector{Real}, shape = SymbolicUtils.shape(x)
+    )
+    for (expr, expected) in ((dot(A * x, y), 9.0), (dot(y, A * x), 306.0)), enabled in (true, false)
+        f = eval(:((A, x) -> $(Code.fast_toexpr(expr, Dict{Any, Any}(Code.INDEX_ELEMENTS_KEY => enabled)))))
+        @test Base.invokelatest(f, ones(3, 3), ones(3)) == expected
     end
 end
 
@@ -481,9 +492,9 @@ end
         f = eval(:((A, x) -> $(Code.fast_toexpr(expr, Dict{Any, Any}()))))
         eager = eval(:((A, x) -> $(Code.fast_toexpr(expr, Dict{Any, Any}(Code.INDEX_ELEMENTS_KEY => false)))))
         for matrix in (
-                Bool[1 0 1; 0 1 0; 1 1 1], ones(3, 3),
-                [Inf 0 1; 0 NaN 0; 1 1 1],
-            ),
+                    Bool[1 0 1; 0 1 0; 1 1 1], ones(3, 3),
+                    [Inf 0 1; 0 NaN 0; 1 1 1],
+                ),
                 vector in ([Inf, 2.0, 3.0], [NaN, 2.0, 3.0], Bool[1, 0, 1])
             expected = Base.invokelatest(eager, matrix, vector)
             actual = Base.invokelatest(f, matrix, vector)
@@ -491,8 +502,8 @@ end
             @test typeof(actual) === typeof(expected)
         end
         for T in (Int, Float32, Float64), vector in (
-                ComplexF64[Inf + 1im, 2, 3], ComplexF64[complex(1, Inf), 2, 3],
-            )
+                    ComplexF64[Inf + 1im, 2, 3], ComplexF64[complex(1, Inf), 2, 3],
+                )
             matrix = ones(T, 3, 3)
             expected = Base.invokelatest(eager, matrix, vector)
             actual = Base.invokelatest(f, matrix, vector)
@@ -548,7 +559,7 @@ end
     @syms A[1:2, 1:2] x[1:2]
     for T in (Float32, Float64)
         b = T === Float64 ? T(2.68e154) : T(2.0e19)
-        matrix = Complex{T}[1+1im -2+b*im; 1 1]
+        matrix = Complex{T}[1 + 1im -2 + b * im; 1 1]
         vector = T[-b, b]
         @test all(isfinite, matrix) && all(isfinite, vector)
         for i in 1:2
@@ -573,8 +584,10 @@ end
         @test_throws DimensionMismatch Base.invokelatest(eager, xv, yv, 2.0)
         @test_throws DimensionMismatch Base.invokelatest(f, xv, yv, 2.0)
     end
-    for (xv, yv) in ((Base.Broadcast.broadcasted(identity, sv), ones(3, 1)),
-            (ones(3), Base.Broadcast.broadcasted(identity, sm)))
+    for (xv, yv) in (
+            (Base.Broadcast.broadcasted(identity, sv), ones(3, 1)),
+            (ones(3), Base.Broadcast.broadcasted(identity, sm)),
+        )
         @test_throws DimensionMismatch +(Base.materialize(xv), Base.materialize(yv))
         @test_throws DimensionMismatch Code.element_add(xv, yv)
     end
@@ -807,7 +820,7 @@ LinearAlgebra.dot(x::DotVector, y::Vector{Float64}) = 2dot(x.data, y)
     for operand in (a * x, a .* x, L, A * x), expr in (dot(operand, y), dot(y, operand))
         for rewrites in (Dict{Any, Any}(), Dict{Any, Any}(Code.INDEX_ELEMENTS_KEY => false))
             f = eval(:((A, x, y, a) -> $(Code.fast_toexpr(expr, rewrites))))
-            @test Base.invokelatest(f, 2Matrix{Float64}(I, 3, 3), [1., 2., 3.], DotVector(ones(3)), 2.) == 24.0
+            @test Base.invokelatest(f, 2Matrix{Float64}(I, 3, 3), [1.0, 2.0, 3.0], DotVector(ones(3)), 2.0) == 24.0
         end
     end
     @syms h(::Number)::Number
@@ -821,12 +834,14 @@ LinearAlgebra.dot(x::DotVector, y::Vector{Float64}) = 2dot(x.data, y)
     for expr in ((A * x)[2], dot(A * x, y))
         f = eval(:((A, x, y) -> $(Code.fast_toexpr(expr, Dict{Any, Any}()))))
         eager = eval(:((A, x, y) -> $(Code.fast_toexpr(expr, Dict{Any, Any}(Code.INDEX_ELEMENTS_KEY => false)))))
-        for (matrix, vector) in ((view(ones(4, 3), Base.IdentityUnitRange(2:4), :), ones(3)),
-                (ones(3, 3), view(ones(4), Base.IdentityUnitRange(2:4))))
+        for (matrix, vector) in (
+                (view(ones(4, 3), Base.IdentityUnitRange(2:4), :), ones(3)),
+                (ones(3, 3), view(ones(4), Base.IdentityUnitRange(2:4))),
+            )
             @test_throws ArgumentError Base.invokelatest(eager, matrix, vector, ones(3))
             @test_throws ArgumentError Base.invokelatest(f, matrix, vector, ones(3))
         end
-        matrix, vector, other = Bool[1 0 1; 0 1 0; 1 1 1], [1., 2., 3.], ones(3)
+        matrix, vector, other = Bool[1 0 1; 0 1 0; 1 1 1], [1.0, 2.0, 3.0], ones(3)
         @test Base.invokelatest(f, matrix, vector, other) == Base.invokelatest(eager, matrix, vector, other)
         for g in (f, eager)
             Base.invokelatest(allocated, g, matrix, vector, other)
@@ -841,7 +856,7 @@ end
     allocator(sz...) = (calls[] += 1; zeros(Float32, sz...))
     L = SymbolicUtils.Const{SymReal}([a, a + 1, a + 2])
     indexed = SymbolicUtils.Term{SymReal}(getindex, [L, SymbolicUtils.Const{SymReal}(1)]; type = Real)
-    f = eval(:((a,) -> $(Code.fast_toexpr(indexed, Dict{Any, Any}(Code.ALLOCATOR_REWRITES_KEY => allocator)))))
+    f = eval(:((a) -> $(Code.fast_toexpr(indexed, Dict{Any, Any}(Code.ALLOCATOR_REWRITES_KEY => allocator)))))
     @test Base.invokelatest(f, 0.1) === Float32(0.1)
     @test calls[] == 1
 end
@@ -854,7 +869,7 @@ end
         for T in (ComplexF32, ComplexF64), value in (1, floatmax(real(T)) / 2)
             xv = T[value, 1, value]
             yv = ComplexF64[1, Inf, Inf]
-            @test isequal(Base.invokelatest(f, xv, yv, 2.), Base.invokelatest(eager, xv, yv, 2.))
+            @test isequal(Base.invokelatest(f, xv, yv, 2.0), Base.invokelatest(eager, xv, yv, 2.0))
         end
     end
 end
@@ -865,11 +880,15 @@ end
     for expr in ((A * x)[2], dot(A * x, y), dot(y, A * x), dot(a * x, y), dot(y, a * x))
         f = eval(:((A, x, y, a) -> $(Code.fast_toexpr(expr, Dict{Any, Any}()))))
         eager = eval(:((A, x, y, a) -> $(Code.fast_toexpr(expr, Dict{Any, Any}(Code.INDEX_ELEMENTS_KEY => false)))))
-        for (Av, xv, yv) in (([b -2 b; NaN b b; 0 0 -2], [b, Inf, -2.], Bool[1, 0, 0]),
-                (ones(3, 3), [b, 0., -2.], [Inf, b, b]),
-                (Float32[Inf -2 -2; Inf floatmax(Float32)/2 0; NaN 0 Inf],
-                    ComplexF32[-2, floatmax(Float32)/2, 0], ones(3)))
-            @test isequal(Base.invokelatest(f, Av, xv, yv, 2.), Base.invokelatest(eager, Av, xv, yv, 2.))
+        for (Av, xv, yv) in (
+                ([b -2 b; NaN b b; 0 0 -2], [b, Inf, -2.0], Bool[1, 0, 0]),
+                (ones(3, 3), [b, 0.0, -2.0], [Inf, b, b]),
+                (
+                    Float32[Inf -2 -2; Inf floatmax(Float32) / 2 0; NaN 0 Inf],
+                    ComplexF32[-2, floatmax(Float32) / 2, 0], ones(3),
+                ),
+            )
+            @test isequal(Base.invokelatest(f, Av, xv, yv, 2.0), Base.invokelatest(eager, Av, xv, yv, 2.0))
         end
     end
 end
@@ -899,7 +918,7 @@ Base.:*(A::MyDenseMat, x::Vector{Float64}) = 2(A.data * x)
     for operand in (a * x, a .* x, L, A * x), expr in (dot(operand, y), dot(y, operand))
         for enabled in (true, false)
             f = eval(:((A, x, y, a) -> $(Code.fast_toexpr(expr, Dict{Any, Any}(Code.INDEX_ELEMENTS_KEY => enabled)))))
-            @test Base.invokelatest(f, 2Matrix{Float64}(I, 3, 3), [1., 2., 3.], MyDense(ones(3)), 2.) == 24.0
+            @test Base.invokelatest(f, 2Matrix{Float64}(I, 3, 3), [1.0, 2.0, 3.0], MyDense(ones(3)), 2.0) == 24.0
         end
     end
     for (expr, expected) in (((A * x)[2], 6.0), (dot(A * x, y), 18.0), (dot(y, A * x), 18.0))

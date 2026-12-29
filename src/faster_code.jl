@@ -1892,9 +1892,11 @@ function paired_operand_expr(emit, cs, idx, roots)
     end
     push!(fast.block.args, result)
     cs.misc_idx = max(cs.misc_idx, fast.misc_idx, eager.misc_idx)
-    guard = Expr(:&&,
+    guard = Expr(
+        :&&,
         Expr(:call, dense_codegen_inputs, Expr(:tuple, (p[1] for p in inputs)...), Val(Tuple(p[2] for p in inputs))),
-        Expr(:call, all, element_add_supported_axes, Expr(:tuple, (p[1] for p in inputs)...)))
+        Expr(:call, all, element_add_supported_axes, Expr(:tuple, (p[1] for p in inputs)...))
+    )
     return Expr(:if, guard, Expr(:let, Expr(:block), fast.block), Expr(:let, Expr(:block), eager.block))
 end
 
@@ -2020,17 +2022,21 @@ end
     # StaticArrays may fuse multiply-adds. For real matrices and complex
     # vectors the eager column accumulation rounds each product first.
     generic_real_complex = TA <: Real && Tx <: Complex &&
-        !(TA in (Float32, Float64) && real(Tx) === TA &&
-            (!(A isa StridedArray) || stride(A, 1) == 1))
+        !(
+        TA in (Float32, Float64) && real(Tx) === TA &&
+            (!(A isa StridedArray) || stride(A, 1) == 1)
+    )
     if generic_real_complex && !all(isfinite, y)
-        y = SArray{Tuple{AS[1]}}(ntuple(Val(AS[1])) do i
-            firstterm = A[i, 1] * x[1]
-            v = zero(firstterm + firstterm)
-            for j in 1:AS[2]
-                v = v + A[i, j] * x[j]
+        y = SArray{Tuple{AS[1]}}(
+            ntuple(Val(AS[1])) do i
+                firstterm = A[i, 1] * x[1]
+                v = zero(firstterm + firstterm)
+                for j in 1:AS[2]
+                    v = v + A[i, j] * x[j]
+                end
+                v
             end
-            v
-        end)
+        )
     end
     # BLAS can propagate nonfinite components differently from scalar arithmetic,
     # including when finite inputs overflow. Check the result rather than inputs.

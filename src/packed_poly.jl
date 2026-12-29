@@ -262,7 +262,7 @@ Base.@nospecializeinfer function _coeff_mul(
             return Base.Checked.checked_mul(a, b)
         catch e
             if e isa InexactError && ((a isa Signed) != (b isa Signed))
-                throw(OverflowError())
+                throw(OverflowError("mixed signed/unsigned coefficient promotion"))
             end
             rethrow()
         end
@@ -291,7 +291,7 @@ Base.@nospecializeinfer function _coeff_add(
             return Base.Checked.checked_add(a, b)
         catch e
             if e isa InexactError && ((a isa Signed) != (b isa Signed))
-                throw(OverflowError())
+                throw(OverflowError("mixed signed/unsigned coefficient promotion"))
             end
             rethrow()
         end

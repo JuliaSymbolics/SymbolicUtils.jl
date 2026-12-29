@@ -632,7 +632,9 @@ scalarization_function(::typeof(+)) = _scalarize_add
 function _scalarize_add(f, x::BasicSymbolic{T}, ::Val{toplevel}) where {T, toplevel}
     @nospecialize f
     args = arguments(x)
-    return reduce(+, map(unwrap_const ∘ Base.Fix2(scalarize, Val{toplevel}()), args))
+    scal_args = map(Base.Fix2(scalarize, Val{toplevel}()), args)
+    is_array_shape(shape(x)) || return add_worker(T, scal_args)
+    return mapreduce(unwrap_const, +, scal_args)
 end
 
 scalarization_function(::typeof(*)) = _scalarize_mul

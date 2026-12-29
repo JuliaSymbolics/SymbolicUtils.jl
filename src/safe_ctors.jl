@@ -49,8 +49,8 @@ High-level constructor for addition expressions.
 This constructor maintains invariants required by the `AddMul` variant. This should be
 preferred over the `BSImpl.AddMul{T}` constructor.
 """
-@inline function Add{T}(coeff, dict; kw...) where {T}
-    @nospecialize coeff kw
+@inline function Add{T}(coeff, dict; metadata = nothing, type = nothing, shape = default_shape(type), unsafe = false) where {T}
+    @nospecialize coeff
     coeff = unwrap(coeff)
     dict = unwrap_dict(dict)
     if isempty(dict)
@@ -64,7 +64,7 @@ preferred over the `BSImpl.AddMul{T}` constructor.
         end
     end
 
-    return BSImpl.AddMul{T}(coeff, dict, AddMulVariant.ADD; kw...)
+    return BSImpl.AddMul{T}(coeff, dict, AddMulVariant.ADD; metadata, type, shape, unsafe)
 end
 
 function _has_array_key(dict)
@@ -92,8 +92,8 @@ High-level constructor for multiplication expressions.
 This constructor maintains invariants required by the `AddMul` variant. This should be
 preferred over the `BSImpl.AddMul{T}` constructor.
 """
-@inline function Mul{T}(coeff, dict; kw...) where {T}
-    @nospecialize coeff kw
+@inline function Mul{T}(coeff, dict; metadata = nothing, type = nothing, shape = default_shape(type), unsafe = false) where {T}
+    @nospecialize coeff
     coeff = unwrap(coeff)
     dict = unwrap_dict(dict)
     if isempty(dict)
@@ -125,14 +125,14 @@ preferred over the `BSImpl.AddMul{T}` constructor.
                 BSImpl.AddMul(; coeff = c2, dict = d2, variant) && if variant === AddMulVariant.ADD end => begin
                     dict = copy(d2)
                     map!(-, dict.vals, dict.vals)
-                    return BSImpl.AddMul{T}(-c2, dict, variant; kw...)
+                    return BSImpl.AddMul{T}(-c2, dict, variant; metadata, type, shape, unsafe)
                 end
                 _ => nothing
             end
         end
     end
 
-    return BSImpl.AddMul{T}(coeff, dict, AddMulVariant.MUL; kw...)
+    return BSImpl.AddMul{T}(coeff, dict, AddMulVariant.MUL; metadata, type, shape, unsafe)
 end
 
 const Rat = Union{Rational, Integer}
@@ -210,14 +210,17 @@ For non-`SafeReal` variants, automatic cancellation is attempted using `quick_ca
 The `simplified` flag prevents infinite simplification loops.
 
 """
-function Div{T}(n, d, simplified; type = promote_symtype(/, symtype(n), symtype(d)), kw...) where {T}
+function Div{T}(
+        n, d, simplified; metadata = nothing, type = promote_symtype(/, symtype(n), symtype(d)),
+        shape = default_shape(type), unsafe = false
+    ) where {T}
     n = Const{T}(unwrap(n))
     d = Const{T}(unwrap(d))
 
     if !(type <: Number)
         _iszero(n) && return Const{T}(n)
         _isone(d) && return Const{T}(n)
-        return BSImpl.Div{T}(n, d, simplified; type, kw...)
+        return BSImpl.Div{T}(n, d, simplified; metadata, type, shape, unsafe)
     end
 
     if !(T === SafeReal)
@@ -229,11 +232,11 @@ function Div{T}(n, d, simplified; type = promote_symtype(/, symtype(n), symtype(
     _iszero(d) && return Const{T}(1 // 0)
 
     if isdiv(n) && isdiv(d)
-        return Div{T}(n.num * d.den, n.den * d.num, simplified; type, kw...)
+        return Div{T}(n.num * d.den, n.den * d.num, simplified; metadata, type, shape, unsafe)
     elseif isdiv(n)
-        return Div{T}(n.num, n.den * d, simplified; type, kw...)
+        return Div{T}(n.num, n.den * d, simplified; metadata, type, shape, unsafe)
     elseif isdiv(d)
-        return Div{T}(n * d.den, d.num, simplified; type, kw...)
+        return Div{T}(n * d.den, d.num, simplified; metadata, type, shape, unsafe)
     end
 
     isconst(d) && _isone(-d) && return Const{T}(-n)
@@ -278,7 +281,7 @@ function Div{T}(n, d, simplified; type = promote_symtype(/, symtype(n), symtype(
     _isone(d) && return Const{T}(n)
     _isone(-d) && return Const{T}(-n)
 
-    return BSImpl.Div{T}(n, d, simplified; type, kw...)
+    return BSImpl.Div{T}(n, d, simplified; metadata, type, shape, unsafe)
 end
 
 """

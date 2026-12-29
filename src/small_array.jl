@@ -306,8 +306,10 @@ function Base.sizehint!(x::SmallVec{T, V}, n::Int; kwargs...) where {T, V}
 end
 
 Base.iterate(x::SmallVec, i::Int = 1) = i > length(x) ? nothing : (@inbounds x[i], i + 1)
-Base.any(f::F, x::SmallVec) where {F <: Function} = any(f, x.data)
-Base.all(f::F, x::SmallVec) where {F <: Function} = all(f, x.data)
+# Through a generator, because on an array Julia 1.12 also infers the method for `dims`. That
+# stores through an abstract index, which any package that adds an integer type invalidates.
+Base.any(f::F, x::SmallVec) where {F <: Function} = any(f, (el for el in x.data))
+Base.all(f::F, x::SmallVec) where {F <: Function} = all(f, (el for el in x.data))
 function Base.map(f::F, x::SmallVec{T, Vector{T}}) where {F, T}
     arr = map(f, x.data)
     return SmallVec{eltype(arr), Vector{eltype(arr)}}(arr)

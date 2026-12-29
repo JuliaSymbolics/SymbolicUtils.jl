@@ -985,7 +985,7 @@ function destructured_elem_exprs(@nospecialize(name), @nospecialize(inds))
     cache = DESTRUCTURING_REWRITES_CACHE[]
     key = (name, inds)
     # The key is abstract, so its hash and equality are open to any package's methods.
-    exprs = invokelatest(get, cache, key, nothing)
+    exprs = invokelatest(get, cache, key, nothing)::Union{Nothing, Vector{Expr}}
     exprs === nothing || return exprs
     exprs = build_destructured_elem_exprs(name, inds)
     nexprs = DESTRUCTURING_REWRITES_CACHE_NEXPRS[]
@@ -1299,8 +1299,10 @@ end
 function toexpr(s::SetArray, st)
     assignments = Expr[]
     for (i, ex) in enumerate(s.elems)
+        # Lowering the target can add rewrites to `st` that the index and the value use.
+        arr = toexpr(s.arr, st)
         idx = ex isa AtIndex ? toexpr(ex.i, st) : i
-        push!(assignments, :($(toexpr(s.arr, st))[$idx] = $(toexpr(ex, st))))
+        push!(assignments, :($arr[$idx] = $(toexpr(ex, st))))
     end
     ex = quote
         $(assignments...)

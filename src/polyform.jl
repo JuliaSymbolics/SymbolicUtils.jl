@@ -92,10 +92,11 @@ function _narrow_coeffs(p::MP.AbstractPolynomial, keep_big::Bool)
 end
 _narrow_coeffs(p, ::Bool) = p
 
+# The generators below keep `any` off its array method, see `any(f, ::SmallVec)`.
 _has_bigfloat(x) = x isa Union{BigFloat, Complex{BigFloat}}
 function _has_bigfloat(x::BasicSymbolic)
     isconst(x) && return _has_bigfloat(unwrap_const(x))
-    return iscall(x) && any(_has_bigfloat, arguments(x))
+    return iscall(x) && any(_has_bigfloat(arg) for arg in arguments(x))
 end
 
 function _retry_widened(f)
@@ -333,7 +334,7 @@ function poly_to_gcd_form(p::PolynomialT)
     # integers (and arbitrarily large `Rational`s) use promote_type with an
     # Int64 / Rational{Int64} floor instead of demoting to Float64.
     cs = if all_safe_int
-        Int64.(_real_if_zero_imag.(MP.coefficients(p)))
+        Int64[Int64(_real_if_zero_imag(c)) for c in MP.coefficients(p)]
     elseif all_integer
         is = map(c -> (r = _real_if_zero_imag(c); r isa Integer ? r : Int64(r)), MP.coefficients(p))
         convert(Vector{mapreduce(typeof, promote_type, is; init = Int64)}, is)
@@ -341,11 +342,11 @@ function poly_to_gcd_form(p::PolynomialT)
         rs = map(c -> (r = _real_if_zero_imag(c); r isa Rational ? r : rationalize(r)), MP.coefficients(p))
         convert(Vector{mapreduce(typeof, promote_type, rs; init = Rational{Int64})}, rs)
     elseif any_complex
-        (complex ∘ float).(MP.coefficients(p))
+        map(complex ∘ float, MP.coefficients(p))
     else
-        float.(_real_if_zero_imag.(MP.coefficients(p)))
+        map(float ∘ _real_if_zero_imag, MP.coefficients(p))
     end
-    # Broadcast can still leave an abstract eltype for heterogeneous floats;
+    # `map` can still leave an abstract eltype for heterogeneous floats;
     # narrow to a concrete eltype when needed (gcd requires it).
     if !isconcretetype(eltype(cs))
         T = isempty(cs) ? (
@@ -458,7 +459,9 @@ function _simplify_div(num::BasicSymbolic{T}, den::BasicSymbolic{T}, widen::Bool
     if _overflow_prone(g1) && _overflow_prone(g2) && _int_gcd_may_overflow(g1, g2)
         qs = _big_checked_cancel(g1, g2)
     else
-        factor = safe_gcd(partial_poly1, partial_poly2)
+        # On Julia 1.12 `gcd` broadcasts over exponents in a way that any package adding an
+        # integer type invalidates.
+        factor = invokelatest(safe_gcd, partial_poly1, partial_poly2)
         isone(factor) && return num, den
         qs = _checked_cancel(g1, g2, factor)
         if qs === nothing && _overflow_prone(factor)
@@ -908,9 +911,9 @@ end
 function needs_div_rules(x)
     return (isdiv(x) && !(unwrap_const(x.num) isa Number) && !(unwrap_const(x.den) isa Number)) ||
         (iscall(x) && operation(x) === (+) && count(has_div, arguments(x)) > 1) ||
-        (iscall(x) && any(needs_div_rules, arguments(x)))
+        (iscall(x) && any(needs_div_rules(arg) for arg in arguments(x)))
 end
 
 function has_div(x)
-    return isdiv(x) || (iscall(x) && any(has_div, arguments(x)))
+    return isdiv(x) || (iscall(x) && any(has_div(arg) for arg in arguments(x)))
 end

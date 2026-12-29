@@ -200,10 +200,13 @@ function onepoly()
     return make_polynomial(PolyCoeffT[1], [MP.constant_monomial(MonomialT)])
 end
 
+# Not `MP.monomial_vector_type`: DynamicPolynomials 0.6 returns its own vector type here.
+const MonomialsT = typeof(MP.monomials(zero(PolynomialT)))
+
 # `invokelatest` because `PolyCoeffT` is abstract: both infer through generic arithmetic,
 # which packages with their own number types extend.
 make_polynomial(args...) = invokelatest(MP.polynomial, args...)::PolynomialT
-monomials_of(poly::PolynomialT) = invokelatest(MP.monomials, poly)::MP.monomial_vector_type(PolynomialT)
+monomials_of(poly::PolynomialT) = invokelatest(MP.monomials, poly)::MonomialsT
 
 """
     $(TYPEDEF)

@@ -551,18 +551,15 @@ function _reduce_eliminated_idxs(expr::BasicSymbolic{T}, output_idx::OutIdxT{T},
         for i in collapsed
             push!(collapsed_ranges, new_ranges[i])
         end
-        nterms = prod(length, collapsed_ranges; init = 1)
-        nterms == 0 && throw(ArgumentError("reducing over an empty collection is not allowed"))
-        result = nothing
-        for i in 0:(nterms - 1)
-            for (range, ii) in zip(collapsed_ranges, collapsed)
-                i, offset = divrem(i, length(range))
-                subrules[ii] = range[offset + 1]
+        function term_at(iidxs)
+            for (idx, ii) in zip(iidxs, collapsed)
+                subrules[ii] = idx
             end
-            term = substitute(new_expr, subrules; filterer = arrayop_scope_filter)::BasicSymbolic{T}
-            result = result === nothing ? term : reduce(result, term)
+            return substitute(new_expr, subrules; filterer = arrayop_scope_filter)::BasicSymbolic{T}
         end
-        return result::BasicSymbolic{T}
+        # The number of ranges is unknown, so inferring this `mapreduce` would depend on
+        # generic iteration and conversion methods, which packages extend.
+        return invokelatest(mapreduce, term_at, reduce, Iterators.product(collapsed_ranges...))::BasicSymbolic{T}
     finally
         push!(pool, empty!(cache))
     end

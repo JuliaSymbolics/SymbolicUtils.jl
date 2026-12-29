@@ -416,3 +416,15 @@ end
     raw = SymbolicUtils.term(getindex, opx, 1)
     @test isequal(scalarize(raw), opx[1])
 end
+
+@testset "a scalarized array can be changed without changing the next result" begin
+    for original in ([1.0 0.0; 0.0 2.0], sparse([1.0 0.0; 0.0 2.0]))
+        constant = Const{SymReal}(copy(original))
+        first_result = scalarize(constant)
+        first_result[1, 1] = first_result[2, 2]
+        second_result = scalarize(constant)
+        @test typeof(second_result) == typeof(first_result)
+        @test isequal(SymbolicUtils.unwrap_const.(second_result), original)
+        @test SymbolicUtils.unwrap_const(constant) == original
+    end
+end

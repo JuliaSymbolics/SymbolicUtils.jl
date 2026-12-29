@@ -188,6 +188,9 @@ function safe_div(a::Number, b::Number)::Number
     return a / b
 end
 
+struct DefaultShape end
+const DEFAULT_SHAPE = DefaultShape()
+
 """
     Div{T}(n, d, simplified; metadata = nothing, type = promote_symtype(/, symtype(n), symtype(d)), shape = default_shape(type), unsafe = false) where {T}
 
@@ -219,9 +222,6 @@ For non-`SafeReal` variants, automatic cancellation is attempted using `quick_ca
 The `simplified` flag prevents infinite simplification loops.
 
 """
-struct DefaultShape end
-const DEFAULT_SHAPE = DefaultShape()
-
 function Div{T}(
         n, d, simplified; metadata = nothing,
         @nospecialize(type = promote_symtype(/, symtype(n), symtype(d))),

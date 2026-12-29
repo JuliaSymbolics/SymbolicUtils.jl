@@ -369,14 +369,14 @@ end
 @noinline function _normalize_complex_type_slow(@nospecialize(T))
     T === Complex && return Complex{Real}
     if T isa UnionAll && T <: Complex
-        ub = T.var.ub
-        return ub isa Type ? Complex{ub} : T
+        # Module sets max_methods = 1; invoke avoids dynamic dispatch against real(::Type{Union{}}, ...).
+        return Complex{invoke(Base.real, Tuple{Type{<:Complex}}, T)}
     end
     return T
 end
 
 @inline function _normalize_complex_type(@nospecialize(T))
-    T isa DataType && return T
+    T isa UnionAll || return T
     return _normalize_complex_type_slow(T)
 end
 

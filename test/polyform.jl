@@ -71,6 +71,34 @@ end
     @test unwrap_const(expand((a + δ) / a + δ)) == 1
 end
 
+@testset "packed polynomial square reserve" begin
+    @syms a b c d e
+    packed(expr) = SymbolicUtils._to_ppoly!(SymbolicUtils.PackedPolyTable{SymReal}(), expr, true, false)
+
+    dense = packed((1 + a + b)^8)
+    na = SymbolicUtils.nterms(dense)
+    cap = na^2
+    @test na > 32
+    @test SymbolicUtils._pmul_square_reserve(dense, cap) == binomial(18, 2) < cap
+
+    wide = packed(1 + a + b + c + d + e)
+    cap = SymbolicUtils.nterms(wide)^2
+    @test SymbolicUtils._pmul_square_reserve(wide, cap) == cap
+
+    high_degree = packed(SymbolicUtils.add_worker(SymReal, SymbolicUtils.ArgsT{SymReal}([a^i for i in 96:128])))
+    cap = SymbolicUtils.nterms(high_degree)^2
+    @test SymbolicUtils._pmul_square_reserve(high_degree, cap) == cap
+end
+
+@testset "expand dense polynomial square" begin
+    @syms a b
+    terms = SymbolicUtils.ArgsT{SymReal}()
+    for i in 0:16, j in 0:(16 - i)
+        push!(terms, binomial(16, i) * binomial(16 - i, j) * a^i * b^j)
+    end
+    @test isequal(expand((1 + a + b)^16), SymbolicUtils.add_worker(SymReal, terms))
+end
+
 @testset "simplify_fractions with quick-cancel" begin
     @syms x y
     @test unwrap_const(simplify_fractions(x / 2x)) == 1 // 2

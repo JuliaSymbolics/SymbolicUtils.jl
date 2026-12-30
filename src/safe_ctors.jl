@@ -188,9 +188,6 @@ function safe_div(a::Number, b::Number)::Number
     return a / b
 end
 
-struct DefaultShape end
-const DEFAULT_SHAPE = DefaultShape()
-
 """
     Div{T}(n, d, simplified; metadata = nothing, type = promote_symtype(/, symtype(n), symtype(d)), shape = default_shape(type), unsafe = false) where {T}
 
@@ -225,7 +222,7 @@ The `simplified` flag prevents infinite simplification loops.
 function Div{T}(
         n, d, simplified; metadata = nothing,
         @nospecialize(type = promote_symtype(/, symtype(n), symtype(d))),
-        shape = DEFAULT_SHAPE, unsafe = false
+        shape = nothing, unsafe = false
     ) where {T}
     n = Const{T}(unwrap(n))
     d = Const{T}(unwrap(d))
@@ -233,7 +230,7 @@ function Div{T}(
     if !(type <: Number)
         _iszero(n) && return Const{T}(n)
         _isone(d) && return Const{T}(n)
-        sh = shape === DEFAULT_SHAPE ? default_shape(type) : shape
+        sh = shape === nothing ? default_shape(type) : shape
         return BSImpl.Div{T}(n, d, simplified; metadata, type, shape = sh, unsafe)
     end
 
@@ -295,7 +292,7 @@ function Div{T}(
     _isone(d) && return Const{T}(n)
     _isone(-d) && return Const{T}(-n)
 
-    sh = shape === DEFAULT_SHAPE ? default_shape(type) : shape
+    sh = shape === nothing ? default_shape(type) : shape
     return BSImpl.Div{T}(n, d, simplified; metadata, type, shape = sh, unsafe)
 end
 

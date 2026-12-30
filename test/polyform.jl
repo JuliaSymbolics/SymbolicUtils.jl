@@ -65,6 +65,18 @@ end
     @test isequal(expand(term(*, 1 // 1, x, Int64(1) << 62, 4)), big(2)^64 * x)
     @test isequal(expand((1.0e-310 * x + 1.0e-310 * y) / 1.0e-310), x + y)
     @test isequal(expand(x^(Int64(1) << 32)), x^(Int64(1) << 32))
+
+    # an atom with a non-numeric symtype is returned unchanged
+    @syms g(::Any)::Real
+    opaque = Term{SymReal}(identity, [a]; type = Any, shape = UnitRange{Int}[])
+    @test isequal(expand(opaque), opaque)
+    @test isequal(expand(g(opaque)), g(opaque))
+
+    # numeric atoms are normalized
+    @syms n::Int
+    @test unwrap_const(substitute(expand(term(^, n, -1)), Dict(n => 2))) == 1 // 2
+    δ = a * (b + 1) - a * b - a
+    @test unwrap_const(expand((a + δ) / a + δ)) == 1
 end
 
 @testset "simplify_fractions with quick-cancel" begin

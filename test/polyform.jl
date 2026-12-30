@@ -39,12 +39,15 @@ end
     @test_throws degree_error expand(term(^, 1 + x^2, maxexp))
     @test_throws degree_error expand(y * (1 + x^2)^maxexp)
     @test isequal(expand(term(^, x, maxexp)), x^maxexp)
+    @test isequal(expand(term(^, -x, maxexp)), -x^maxexp)
     @test isequal(expand(2 * x^maxexp), 2 * x^maxexp)
     opaque = term(^, 1 + x, maxexp)
     @test isequal(expand(opaque), opaque)
     @test isequal(expand(y * opaque), y * opaque)
     constant_power = term(^, 2, maxexp)
     @test isequal(expand(constant_power), constant_power)
+    scaled_power = term(^, 2x, maxexp)
+    @test isequal(expand(scaled_power), scaled_power)
 end
 
 @testset "Coefficient overflow retry" begin

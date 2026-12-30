@@ -117,7 +117,10 @@ function _poly_power(p, exp, ::Val{CHECK}) where {CHECK}
     if CHECK
         degree = MP.maxdegree(p)
         last(Base.Checked.mul_with_overflow(degree, n)) && throw(_PolynomialDegreeOverflow())
-        n == typemax(Int) && (iszero(degree) || MP.nterms(p) > 1) && return nothing
+        if n == typemax(Int) &&
+                (iszero(degree) || MP.nterms(p) != 1 || !(MP.leading_coefficient(p) in (-1, 1)))
+            return nothing
+        end
     end
     return p^n
 end
@@ -280,8 +283,9 @@ expanded polynomial is then converted back to a `BasicSymbolic` through
 `mul_worker`/`add_worker`.
 
 An intermediate total degree greater than `typemax(Int)` throws an
-`OverflowError`. At exponent `typemax(Int)`, powers of constants and
-polynomials with multiple terms stay symbolic if their total degree fits.
+`OverflowError`. At exponent `typemax(Int)`, a power whose degree fits stays
+symbolic unless its base is a positive-degree monomial with coefficient `1`
+or `-1`.
 """
 function expand(expr::BasicSymbolic{T}, recurse = true)::BasicSymbolic{T} where {T}
     iscall(expr) || return expr

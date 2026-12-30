@@ -181,21 +181,10 @@ function _to_poly!(poly_to_bs::AbstractDict, bs_to_poly::AbstractDict, expr::Bas
                 end
                 return poly
             elseif f === (*)
-                coeff, rest = _split_arrterm_scalar_coeff(T, expr)
-                rpoly = if recurse && (products = _distribute_ordered_arrprod(T, rest)) !== nothing
-                    if isempty(products)
-                        zeropoly()
-                    else
-                        acc = _to_poly!(poly_to_bs, bs_to_poly, products[1], false, widen)
-                        if !(acc isa PolynomialT)
-                            _acc = zeropoly()
-                            MA.operate!(+, _acc, acc)
-                            acc = _acc
-                        end
-                        for i in 2:length(products)
-                            MA.operate!(+, acc, _to_poly!(poly_to_bs, bs_to_poly, products[i], false, widen))
-                        end
-                        acc
+                coeff, rest = _ordered_product_parts(T, expr)
+                rpoly = if recurse && (products = _ordered_products(T, rest)) !== nothing
+                    foldl(products; init = zeropoly()) do acc, product
+                        MA.operate!(+, acc, _to_poly!(poly_to_bs, bs_to_poly, product, false, widen))
                     end
                 else
                     pvar = basicsymbolic_to_polyvar(bs_to_poly, rest)
@@ -204,16 +193,10 @@ function _to_poly!(poly_to_bs::AbstractDict, bs_to_poly::AbstractDict, expr::Bas
                 end
                 _isone(coeff) && return rpoly
                 cpoly = _to_poly!(poly_to_bs, bs_to_poly, coeff, recurse, widen)
-                if !(cpoly isa PolynomialT)
-                    _cpoly = zeropoly()
-                    MA.operate!(+, _cpoly, cpoly)
-                    cpoly = _cpoly
+                if cpoly isa PolyVarT
+                    cpoly = MA.operate!(+, zeropoly(), cpoly)
                 end
-                if !(rpoly isa PolynomialT)
-                    rpoly = MP.polynomial(rpoly)
-                end
-                MA.operate!(*, cpoly, rpoly)
-                return cpoly
+                return MA.operate!(*, cpoly, rpoly isa PolyVarT ? MP.polynomial(rpoly) : rpoly)
             else
                 if recurse
                     expr = BSImpl.Term{T}(f, map(expand, args); type, shape)

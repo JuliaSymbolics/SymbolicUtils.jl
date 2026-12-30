@@ -307,53 +307,24 @@ function _add_summands(expr::BasicSymbolic{T}) where {T}
     return summands
 end
 
-function _collect_ordered_products!(
-        products::Vector{BasicSymbolic{T}}, buf::Vector{BasicSymbolic{T}},
-        summands::Vector{Vector{BasicSymbolic{T}}}, idx::Int, ::Type{T}
-    ) where {T}
-    if idx > length(summands)
-        push!(products, mul_worker(T, buf))
-        return products
-    end
-    for s in summands[idx]
-        buf[idx] = s
-        _collect_ordered_products!(products, buf, summands, idx + 1, T)
-    end
-    return products
+function _ordered_product_parts(::Type{T}, expr::BasicSymbolic{T}) where {T}
+    is_array_shape(shape(expr)) || return one_of_vartype(T), expr
+    return _split_arrterm_scalar_coeff(T, expr)
 end
 
-function _distribute_ordered_arrprod(::Type{T}, rest::BasicSymbolic{T}) where {T}
-    return @match rest begin
-        BSImpl.Term(; f, args) && if f === (*) end => begin
-            has_sum = false
-            changed = false
-            expanded = Vector{BasicSymbolic{T}}(undef, length(args))
-            for i in eachindex(args)
-                arg = args[i]
-                earg = expand(arg)
-                expanded[i] = earg
-                isequal(earg, arg) || (changed = true)
-                isadd(earg) && (has_sum = true)
-            end
-            if !has_sum
-                changed || return nothing
-                return BasicSymbolic{T}[mul_worker(T, expanded)]
-            end
-            summands = Vector{Vector{BasicSymbolic{T}}}(undef, length(expanded))
-            total = 1
-            for i in eachindex(expanded)
-                s = _add_summands(expanded[i])
-                summands[i] = s
-                total *= length(s)
-            end
-            total == 0 && return BasicSymbolic{T}[]
-            products = Vector{BasicSymbolic{T}}()
-            sizehint!(products, total)
-            buf = Vector{BasicSymbolic{T}}(undef, length(summands))
-            return _collect_ordered_products!(products, buf, summands, 1, T)
+function _ordered_products(::Type{T}, rest::BasicSymbolic{T}) where {T}
+    args = arguments(rest)
+    expanded = map(expand, args)
+    if any(isadd, expanded)
+        summands = map(_add_summands, expanded)
+        products = BasicSymbolic{T}[]
+        for factors in Iterators.product(summands...)
+            push!(products, mul_worker(T, factors))
         end
-        _ => nothing
+        return products
     end
+    isequal(expanded, args) && return nothing
+    return BasicSymbolic{T}[mul_worker(T, expanded)]
 end
 
 function _atom_ppoly!(tab::PackedPolyTable{T}, expr::BasicSymbolic{T}) where {T}
@@ -406,23 +377,16 @@ function _to_ppoly!(tab::PackedPolyTable{T}, expr::BasicSymbolic{T}, recurse::Bo
                 end
                 return poly
             elseif f === (*)
-                coeff, rest = _split_arrterm_scalar_coeff(T, expr)
-                rpoly = if recurse && (products = _distribute_ordered_arrprod(T, rest)) !== nothing
-                    if isempty(products)
-                        pzero(T)
-                    else
-                        acc = _to_ppoly!(tab, products[1], false, widen)
-                        for i in 2:length(products)
-                            acc = padd(T, acc, _to_ppoly!(tab, products[i], false, widen))
-                        end
-                        acc
+                coeff, rest = _ordered_product_parts(T, expr)
+                rpoly = if recurse && (products = _ordered_products(T, rest)) !== nothing
+                    foldl(products; init = pzero(T)) do acc, product
+                        padd(T, acc, _to_ppoly!(tab, product, false, widen))
                     end
                 else
                     _atom_ppoly!(tab, rest)
                 end
                 _isone(coeff) && return rpoly
-                cpoly = _to_ppoly!(tab, coeff, recurse, widen)
-                return pmul(T, cpoly, rpoly)
+                return pmul(T, _to_ppoly!(tab, coeff, recurse, widen), rpoly)
             else
                 if recurse
                     expr = BSImpl.Term{T}(f, map(expand, args); type, shape)

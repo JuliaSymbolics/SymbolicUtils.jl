@@ -356,7 +356,7 @@ function _to_ppoly!(tab::PackedPolyTable{T}, expr::BasicSymbolic{T}, recurse::Bo
                 AddMulVariant.MUL => begin
                     poly = pconst(T, _maybe_widen(coeff, widen))
                     for (k, v) in dict
-                        if v isa Real && safe_isinteger(v) && v >= 0
+                        if v isa Real && _is_polynomial_exponent(v, Val(true))
                             tpoly = _to_ppoly!(tab, k, recurse, widen)
                             _isone(v) || (tpoly = ppow(T, tpoly, Int(v)))
                         else
@@ -369,7 +369,7 @@ function _to_ppoly!(tab::PackedPolyTable{T}, expr::BasicSymbolic{T}, recurse::Bo
             end
         end
         BSImpl.Term(; f, args, type, shape) => begin
-            if f === (^) && isconst(args[2]) && (exp = unwrap_const(args[2]); exp isa Real) && safe_isinteger(exp) && exp >= 0
+            if f === (^) && isconst(args[2]) && (exp = unwrap_const(args[2]); exp isa Real) && _is_polynomial_exponent(exp, Val(true))
                 base = args[1]
                 poly = _to_ppoly!(tab, base, true, widen)
                 return ppow(T, poly, Int(exp))

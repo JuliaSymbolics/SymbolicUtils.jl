@@ -21,6 +21,22 @@ include("utils.jl")
     @test repr(simplify(simplify_fractions(cos(x) / sin(x) + sin(x) / cos(x)))) == "2 / sin(2x)"
 end
 
+@testset "Wide polynomial degree limits" begin
+    @syms x y
+    e = 1 << (4 * sizeof(Int))
+    inner = term(^, x, e)
+    @test isequal(expand(term(^, inner, e >> 2)), x^(e * (e >> 2)))
+    degree_error = OverflowError("polynomial degree exceeds typemax(Int)")
+    @test_throws degree_error expand(term(^, inner, e >> 1))
+    @test_throws degree_error expand(term(^, inner, e))
+
+    half = typemax(Int) ÷ 2 + 1
+    @test isequal(expand(term(*, x^half, y^(half - 1))), x^half * y^(half - 1))
+    @test_throws degree_error expand(term(*, x^half, y^half))
+    @test_throws degree_error expand(x^half * y^half)
+    @test_throws degree_error expand(term(^, x^typemax(Int), 2))
+end
+
 @testset "expand" begin
     @syms a b c d
 

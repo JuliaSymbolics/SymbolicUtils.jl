@@ -42,15 +42,35 @@ end
     #@test expand(identity(a * b) - b * a) == 0
     @test unwrap_const(expand(a * b - b * a)) == 0
 
-    @syms M[1:2, 1:2] N[1:2, 1:2]
+    @syms M[1:2, 1:2] N[1:2, 1:2] P[1:2, 1:2] Q[1:2, 1:2] R[1:2, 1:3] S[1:3, 1:4]
     @test isequal(expand(M * N - N * M), M * N - N * M)
     @test isequal(expand(M * N + N * M), M * N + N * M)
     @test isequal(expand(a * (M * N - N * M)), a * (M * N) - a * (N * M))
     @test isequal(expand((M + N)^2), (M + N)^2)
+    @test isequal(expand(M * (N + P)), M * N + M * P)
+    @test isequal(expand((M + P) * (N + Q)), M * N + M * Q + P * N + P * Q)
+    @test isequal(expand(M * (2N - 3P)), 2 * M * N - 3 * M * P)
+    @test isequal(expand(M * (N + (P + Q) * M)), M * N + M * P * M + M * Q * M)
+    @test unwrap_const(expand((a + b) * (M * N) - a * (M * N) - b * (M * N))) == 0
+    @test unwrap_const(simplify((a + b) * (M * N) - a * (M * N) - b * (M * N); expand = true)) == 0
     poly_to_bs = Dict{SymbolicUtils.PolyVarT, SymbolicUtils.BasicSymbolic{SymReal}}()
     bs_to_poly = Dict{SymbolicUtils.BasicSymbolic{SymReal}, SymbolicUtils.PolyVarT}()
     poly = SymbolicUtils.to_poly!(poly_to_bs, bs_to_poly, M * N - N * M)
     @test isequal(SymbolicUtils.from_poly(poly_to_bs, poly), M * N - N * M)
+    poly_pow = SymbolicUtils.to_poly!(poly_to_bs, bs_to_poly, (M + N)^2)
+    @test isequal(SymbolicUtils.from_poly(poly_to_bs, poly_pow), (M + N)^2)
+    poly_dist = SymbolicUtils.to_poly!(poly_to_bs, bs_to_poly, M * (N + P))
+    @test isequal(SymbolicUtils.from_poly(poly_to_bs, poly_dist), M * N + M * P)
+    sf = simplify_fractions(((a^2 - 1) * M * N) / (a - 1))
+    @test !SymbolicUtils.query(SymbolicUtils.isdiv, sf)
+    m_val = [1 1; 0 1]
+    n_val = [1 0; 1 1]
+    @test SymbolicUtils.evaluate(substitute(sf, Dict(a => 2, M => m_val, N => n_val))) == 3 * (m_val * n_val)
+    sf_rect = simplify_fractions(((a^2 - 1) * R * S) / (a - 1))
+    @test !SymbolicUtils.query(SymbolicUtils.isdiv, sf_rect)
+    r_val = [1 2 0; 0 1 1]
+    s_val = [1 0 2 1; 0 1 1 0; 2 1 0 1]
+    @test SymbolicUtils.evaluate(substitute(sf_rect, Dict(a => 2, R => r_val, S => s_val))) == 3 * (r_val * s_val)
 
     @syms A::Vector{Real}
     # test that the following works

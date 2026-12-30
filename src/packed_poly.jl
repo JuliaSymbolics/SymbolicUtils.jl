@@ -293,6 +293,69 @@ function _commutative_product(args)
     return true
 end
 
+function _add_summands(expr::BasicSymbolic{T}) where {T}
+    summands = BasicSymbolic{T}[]
+    @match expr begin
+        BSImpl.AddMul(; coeff, dict, variant) && if variant === AddMulVariant.ADD end => begin
+            _iszero(coeff) || push!(summands, Const{T}(coeff))
+            for (k, v) in dict
+                push!(summands, _isone(v) ? k : mul_worker(T, (Const{T}(v), k)))
+            end
+        end
+        _ => push!(summands, expr)
+    end
+    return summands
+end
+
+function _collect_ordered_products!(
+        products::Vector{BasicSymbolic{T}}, buf::Vector{BasicSymbolic{T}},
+        summands::Vector{Vector{BasicSymbolic{T}}}, idx::Int, ::Type{T}
+    ) where {T}
+    if idx > length(summands)
+        push!(products, mul_worker(T, buf))
+        return products
+    end
+    for s in summands[idx]
+        buf[idx] = s
+        _collect_ordered_products!(products, buf, summands, idx + 1, T)
+    end
+    return products
+end
+
+function _distribute_ordered_arrprod(::Type{T}, rest::BasicSymbolic{T}) where {T}
+    return @match rest begin
+        BSImpl.Term(; f, args) && if f === (*) end => begin
+            has_sum = false
+            changed = false
+            expanded = Vector{BasicSymbolic{T}}(undef, length(args))
+            for i in eachindex(args)
+                arg = args[i]
+                earg = expand(arg)
+                expanded[i] = earg
+                isequal(earg, arg) || (changed = true)
+                isadd(earg) && (has_sum = true)
+            end
+            if !has_sum
+                changed || return nothing
+                return BasicSymbolic{T}[mul_worker(T, expanded)]
+            end
+            summands = Vector{Vector{BasicSymbolic{T}}}(undef, length(expanded))
+            total = 1
+            for i in eachindex(expanded)
+                s = _add_summands(expanded[i])
+                summands[i] = s
+                total *= length(s)
+            end
+            total == 0 && return BasicSymbolic{T}[]
+            products = Vector{BasicSymbolic{T}}()
+            sizehint!(products, total)
+            buf = Vector{BasicSymbolic{T}}(undef, length(summands))
+            return _collect_ordered_products!(products, buf, summands, 1, T)
+        end
+        _ => nothing
+    end
+end
+
 function _atom_ppoly!(tab::PackedPolyTable{T}, expr::BasicSymbolic{T}) where {T}
     vid = var_id!(tab, expr)
     return pvar(T, vid, 1)
@@ -342,6 +405,24 @@ function _to_ppoly!(tab::PackedPolyTable{T}, expr::BasicSymbolic{T}, recurse::Bo
                     poly = f === (*) ? pmul(T, poly, argpoly) : padd(T, poly, argpoly)
                 end
                 return poly
+            elseif f === (*)
+                coeff, rest = _split_arrterm_scalar_coeff(T, expr)
+                rpoly = if recurse && (products = _distribute_ordered_arrprod(T, rest)) !== nothing
+                    if isempty(products)
+                        pzero(T)
+                    else
+                        acc = _to_ppoly!(tab, products[1], false, widen)
+                        for i in 2:length(products)
+                            acc = padd(T, acc, _to_ppoly!(tab, products[i], false, widen))
+                        end
+                        acc
+                    end
+                else
+                    _atom_ppoly!(tab, rest)
+                end
+                _isone(coeff) && return rpoly
+                cpoly = _to_ppoly!(tab, coeff, recurse, widen)
+                return pmul(T, cpoly, rpoly)
             else
                 if recurse
                     expr = BSImpl.Term{T}(f, map(expand, args); type, shape)

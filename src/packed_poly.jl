@@ -30,14 +30,14 @@ function var_id!(t::PackedPolyTable{T}, x::BasicSymbolic{T})::Int where {T}
     end
 end
 
-const _PACKED_EXPONENT_OVERFLOW = OverflowError("monomial exponent out of range")
+struct _PackedExponentOverflow <: Exception end
 
 # Pack (varid, exp) into one UInt64: varid in the high 32 bits, exp in the low
 # 32. varid is bounded by distinct atoms; exp is non-negative (negative powers
 # are routed to atoms by _to_ppoly!). Must throw rather than mask on e > 2^32:
 # a masked exponent silently drops or corrupts the variable.
 @inline function _pack_var(vid::Integer, e::Integer)::UInt64
-    (e < 0 || e > 0xffffffff) && throw(_PACKED_EXPONENT_OVERFLOW)
+    (e < 0 || e > 0xffffffff) && throw(_PackedExponentOverflow())
     return (UInt64(vid) << 32) | UInt64(e)
 end
 @inline _unpack_var(u::UInt64)::Int = Int(u >> 32)
@@ -150,6 +150,9 @@ function _mono_mul!(tmp::Vector{UInt64}, am::Vector{UInt64}, bm::Vector{UInt64})
     end
     while pb <= nb
         push!(tmp, bm[pb]); pb += 1
+    end
+    if sizeof(Int) == 4 && sum(Int64 ∘ _unpack_exp, tmp; init = Int64(0)) > typemax(Int)
+        throw(_PolynomialDegreeOverflow())
     end
     return tmp
 end
@@ -312,6 +315,7 @@ function _to_ppoly!(tab::PackedPolyTable{T}, expr::BasicSymbolic{T}, recurse::Bo
                     poly = pconst(T, _maybe_widen(coeff, widen))
                     for (k, v) in dict
                         if v isa Real && _is_polynomial_exponent(v, Val(true))
+                            v == typemax(Int) && throw(_PackedExponentOverflow())
                             tpoly = _to_ppoly!(tab, k, recurse, widen)
                             _isone(v) || (tpoly = ppow(T, tpoly, Int(v)))
                         else
@@ -325,6 +329,7 @@ function _to_ppoly!(tab::PackedPolyTable{T}, expr::BasicSymbolic{T}, recurse::Bo
         end
         BSImpl.Term(; f, args, type, shape) => begin
             if f === (^) && isconst(args[2]) && (exp = unwrap_const(args[2]); exp isa Real) && _is_polynomial_exponent(exp, Val(true))
+                exp == typemax(Int) && throw(_PackedExponentOverflow())
                 base = args[1]
                 poly = _to_ppoly!(tab, base, true, widen)
                 return ppow(T, poly, Int(exp))

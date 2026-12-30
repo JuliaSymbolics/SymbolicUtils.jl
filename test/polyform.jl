@@ -21,7 +21,7 @@ include("utils.jl")
     @test repr(simplify(simplify_fractions(cos(x) / sin(x) + sin(x) / cos(x)))) == "2 / sin(2x)"
 end
 
-@testset "Wide polynomial degree limits" begin
+@testset "Polynomial degree limits" begin
     @syms x y
     e = 1 << (4 * sizeof(Int))
     inner = term(^, x, e)
@@ -34,7 +34,28 @@ end
     @test isequal(expand(term(*, x^half, y^(half - 1))), x^half * y^(half - 1))
     @test_throws degree_error expand(term(*, x^half, y^half))
     @test_throws degree_error expand(x^half * y^half)
-    @test_throws degree_error expand(term(^, x^typemax(Int), 2))
+    maxexp = typemax(Int)
+    @test_throws degree_error expand(term(^, x^maxexp, 2))
+    @test_throws degree_error expand(term(^, 1 + x^2, maxexp))
+    @test_throws degree_error expand(y * (1 + x^2)^maxexp)
+    @test isequal(expand(term(^, x, maxexp)), x^maxexp)
+    @test isequal(expand(2 * x^maxexp), 2 * x^maxexp)
+    opaque = term(^, 1 + x, maxexp)
+    @test isequal(expand(opaque), opaque)
+    @test isequal(expand(y * opaque), y * opaque)
+    constant_power = term(^, 2, maxexp)
+    @test isequal(expand(constant_power), constant_power)
+end
+
+@testset "Coefficient overflow retry" begin
+    calls = Bool[]
+    result = SymbolicUtils._retry_widened() do widen
+        push!(calls, widen)
+        widen || throw(OverflowError("polynomial degree exceeds typemax(Int)"))
+        return 1
+    end
+    @test result == 1
+    @test calls == [false, true]
 end
 
 @testset "expand" begin

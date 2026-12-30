@@ -268,6 +268,26 @@ end
 const PackedFixedInteger = Union{
     Int8, Int16, Int32, Int64, Int128, UInt8, UInt16, UInt32, UInt64, UInt128, Bool,
 }
+const PackedFixedCoeff = Union{PackedFixedInteger, Complex{<:PackedFixedInteger}}
+
+checked_coeff_mul(a::PackedFixedInteger, b::PackedFixedInteger) = Base.Checked.checked_mul(a, b)
+function checked_coeff_mul(a::PackedFixedCoeff, b::PackedFixedCoeff)
+    # Unary `+` promotes the `Bool` parts of `im` to `Int`.
+    ar, ai = +real(a), +imag(a)
+    br, bi = +real(b), +imag(b)
+    return complex(
+        Base.Checked.checked_sub(Base.Checked.checked_mul(ar, br), Base.Checked.checked_mul(ai, bi)),
+        Base.Checked.checked_add(Base.Checked.checked_mul(ar, bi), Base.Checked.checked_mul(ai, br)),
+    )
+end
+
+checked_coeff_add(a::PackedFixedInteger, b::PackedFixedInteger) = Base.Checked.checked_add(a, b)
+function checked_coeff_add(a::PackedFixedCoeff, b::PackedFixedCoeff)
+    return complex(
+        Base.Checked.checked_add(+real(a), +real(b)),
+        Base.Checked.checked_add(+imag(a), +imag(b)),
+    )
+end
 
 Base.@nospecializeinfer function _coeff_mul(
         @nospecialize(a::Number), @nospecialize(b::Number)
@@ -285,9 +305,9 @@ Base.@nospecializeinfer function _coeff_mul(
         b isa Rational{Int64} && return a * b
         b isa Float64 && return a * b
     end
-    if a isa PackedFixedInteger && b isa PackedFixedInteger
+    if a isa PackedFixedCoeff && b isa PackedFixedCoeff
         try
-            return Base.Checked.checked_mul(a, b)
+            return checked_coeff_mul(a, b)
         catch e
             if e isa InexactError && ((a isa Signed) != (b isa Signed))
                 throw(OverflowError("mixed signed/unsigned coefficient promotion"))
@@ -314,9 +334,9 @@ Base.@nospecializeinfer function _coeff_add(
         b isa Rational{Int64} && return a + b
         b isa Float64 && return a + b
     end
-    if a isa PackedFixedInteger && b isa PackedFixedInteger
+    if a isa PackedFixedCoeff && b isa PackedFixedCoeff
         try
-            return Base.Checked.checked_add(a, b)
+            return checked_coeff_add(a, b)
         catch e
             if e isa InexactError && ((a isa Signed) != (b isa Signed))
                 throw(OverflowError("mixed signed/unsigned coefficient promotion"))
@@ -478,7 +498,7 @@ function _to_ppoly!(tab::PackedPolyTable{T}, expr::BasicSymbolic{T}, recurse::Bo
                         im_expanded = _from_ppoly(tab, im_poly)
                         expr = BSImpl.Term{T}(f, ArgsT{T}((re_expanded, im_expanded)); type, shape)
                     end
-                    return _atom_ppoly!(tab, expr)
+                    return _atom_ppoly!(tab, expr, widen)
                 end
                 re = _to_ppoly!(tab, args[1], recurse, widen)
                 tab.has_complex_term = true

@@ -517,6 +517,15 @@ end
     )
     @test unwrap_const(expand(c_rat^2 - ((1 // 9) * a^2 + (2im // (3 * big_den)) * a * b - (1 // big(big_den)^2) * b^2))) == 0
 
+    # Widening path on integer overflow, in products and sums of complex coefficients
+    big_int = Int64(1) << 32
+    c_int = Term{SymReal}(complex, SymbolicUtils.ArgsT{SymReal}((a, big_int * b)); type = Complex{Real})
+    c_int_sq = expand(c_int^2)
+    @test isequal(real(c_int_sq), a^2 - big(big_int)^2 * b^2)
+    @test isequal(imag(c_int_sq), 2 * big_int * a * b)
+    c_max = Term{SymReal}(complex, SymbolicUtils.ArgsT{SymReal}((a, typemax(Int64) * b)); type = Complex{Real})
+    @test isequal(imag(expand(term(+, c_max, im * b))), (big(typemax(Int64)) + 1) * b)
+
     # SafeReal variant
     xs = SymbolicUtils.Sym{SafeReal}(:x; type = Real)
     ys = SymbolicUtils.Sym{SafeReal}(:y; type = Real)

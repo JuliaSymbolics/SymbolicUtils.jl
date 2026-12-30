@@ -65,12 +65,12 @@ end
     @test !SymbolicUtils.query(SymbolicUtils.isdiv, sf)
     m_val = [1 1; 0 1]
     n_val = [1 0; 1 1]
-    @test SymbolicUtils.evaluate(substitute(sf, Dict(a => 2, M => m_val, N => n_val))) == 3 * (m_val * n_val)
+    @test unwrap_const(SymbolicUtils.evaluate(substitute(sf, Dict(a => 2, M => m_val, N => n_val)))) == 3 * (m_val * n_val)
     sf_rect = simplify_fractions(((a^2 - 1) * R * S) / (a - 1))
     @test !SymbolicUtils.query(SymbolicUtils.isdiv, sf_rect)
     r_val = [1 2 0; 0 1 1]
     s_val = [1 0 2 1; 0 1 1 0; 2 1 0 1]
-    @test SymbolicUtils.evaluate(substitute(sf_rect, Dict(a => 2, R => r_val, S => s_val))) == 3 * (r_val * s_val)
+    @test unwrap_const(SymbolicUtils.evaluate(substitute(sf_rect, Dict(a => 2, R => r_val, S => s_val)))) == 3 * (r_val * s_val)
 
     @syms A::Vector{Real}
     # test that the following works

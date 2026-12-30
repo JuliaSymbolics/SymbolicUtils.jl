@@ -532,14 +532,20 @@ function (mwb::MulWorkerBuffer{T})(terms) where {T}
                 if matchj != 0
                     numexp = nv[i]
                     denexp = dv[matchj]
-                    if (numexp >= denexp)::Bool
-                        nv[i] = numexp - denexp
-                        dv[matchj] = 0
-                    else
+                    if numexp isa Real && denexp isa Real
+                        if (numexp >= denexp)::Bool
+                            nv[i] = numexp - denexp
+                            dv[matchj] = 0
+                        else
+                            nv[i] = 0
+                            dv[matchj] = denexp - numexp
+                        end
+                        anycancelled = true
+                    elseif numexp == denexp
                         nv[i] = 0
-                        dv[matchj] = denexp - numexp
+                        dv[matchj] = 0
+                        anycancelled = true
                     end
-                    anycancelled = true
                 end
                 # den keys in this tie run that matched nothing are passed over
                 # naturally once the numerator hash moves past them; matched keys

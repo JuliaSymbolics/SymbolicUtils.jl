@@ -383,3 +383,36 @@ end
     # it throws ArgumentError instead of building broadcast(substitute, ...).
     @test_throws Union{MethodError, ArgumentError} substitute.(Xarr, w => -w)
 end
+
+@testset "scalarize on scalar element of large atomic array" begin
+    @syms p[1:120, 1:325, 1:325]::Real
+    elem = p[1, 2, 3]
+    scalarize(elem) # warm up
+    res = @timed scalarize(elem)
+    @test res.value === elem
+    @test res.bytes < 10^6
+
+    @syms t::Real q(t)[1:120, 1:325, 1:325]::Real
+    qelem = q[1, 2, 3]
+    scalarize(qelem) # warm up
+    res_q = @timed scalarize(qelem)
+    @test res_q.value === qelem
+    @test res_q.bytes < 10^6
+end
+
+
+struct ScalarizeTestOp <: SymbolicUtils.Operator end
+function (::ScalarizeTestOp)(x::SymbolicUtils.BasicSymbolic{T}) where {T}
+    return SymbolicUtils.BSImpl.Term{T}(
+        ScalarizeTestOp(), SymbolicUtils.ArgsT{T}((x,));
+        type = symtype(x), shape = shape(x)
+    )
+end
+
+@testset "scalarize preserves canonical indexing for one-argument Operator arrays" begin
+    @syms x[1:3]::Real
+    op = ScalarizeTestOp()
+    opx = op(x)
+    raw = SymbolicUtils.term(getindex, opx, 1)
+    @test isequal(scalarize(raw), opx[1])
+end

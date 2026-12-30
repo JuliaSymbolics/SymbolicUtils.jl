@@ -175,7 +175,6 @@ const TypeT = DataType
 The concrete monomial type used inside [`PolynomialT`](@ref) values.
 """
 const MonomialT = MP.monomial_type(PolyVarT)
-const MonomialVecT = typeof(MP.monomials(zero(PolynomialT)))
 
 """
     $TYPEDSIGNATURES
@@ -353,11 +352,6 @@ const OutIdxT{T} = SmallV{Union{Int, BasicSymbolic{T}}}
 The type of the `ranges` field in [`BSImpl.ArrayOp`](@ref).
 """
 const RangesT{T} = Dict{BasicSymbolic{T}, StepRange{Int, Int}}
-"""
-    The type of the `sequence` field in [`BSImpl.ArrayMaker`](@ref).
-"""
-const SequenceT{T} = SmallV{Tuple{SmallV{Union{Int, UnitRange{Int}}}, BasicSymbolic{T}}}
-
 """
     $TYPEDSIGNATURES
 
@@ -930,7 +924,7 @@ end
 ### Metadata
 ###
 metadata(s::BSImpl.Type) = isconst(s) ? nothing : s.metadata
-metadata(s::BasicSymbolic, meta) = Setfield.@set! s.metadata = meta
+metadata(s::BasicSymbolic, meta) = @set s.metadata = meta
 
 """
     hasmetadata(s::Symbolic, ctx)
@@ -1094,7 +1088,7 @@ julia> promote_symtype(+, Real, Real)
 Real
 
 julia> promote_symtype(+, Complex, Real)
-Number
+Complex{Real}
 
 julia> @syms f(x)::Complex
 (f(::Number)::Complex,)
@@ -1112,7 +1106,12 @@ example, one method is implemented for unary `-` and one method for binary `-`. 
 has an `if..elseif` chain to handle possible types. Any call to `promote_type` should be
 typeasserted with `::TypeT`.
 """
-promote_symtype(f, Ts...) = Any
+function promote_symtype(@nospecialize(f), Ts...)
+    if any(T -> T isa UnionAll && T <: Complex, Ts)
+        return promote_symtype(f, map(_normalize_complex_type, Ts)...)
+    end
+    return Any
+end
 
 """
     promote_shape(f, shs::ShapeT...)

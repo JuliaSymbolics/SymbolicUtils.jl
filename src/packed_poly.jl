@@ -306,7 +306,7 @@ function _to_ppoly!(tab::PackedPolyTable{T}, expr::BasicSymbolic{T}, recurse::Bo
                 AddMulVariant.MUL => begin
                     poly = pconst(T, _maybe_widen(coeff, widen))
                     for (k, v) in dict
-                        if safe_isinteger(v) && v >= 0
+                        if v isa Real && safe_isinteger(v) && v >= 0
                             tpoly = _to_ppoly!(tab, k, recurse, widen)
                             _isone(v) || (tpoly = ppow(T, tpoly, Int(v)))
                         else
@@ -367,6 +367,13 @@ function _from_ppoly(tab::PackedPolyTable{T}, p::PackedPoly)::BasicSymbolic{T} w
     add_buffer = ArgsT{T}()
     mul_buffer = ArgsT{T}()
     id_to_sym = tab.id_to_sym
+    # `mul_worker` rejects atoms with a non-numeric symtype, so a lone one is returned as
+    # is. Numeric atoms take the general path, which normalizes them.
+    if nterms(p) == 1 && isone(p.coeffs[1]) && length(p.monos[1]) == 1
+        u = only(p.monos[1])
+        v = id_to_sym[_unpack_var(u)]
+        isone(_unpack_exp(u)) && !_is_array_of_symbolics(v) && !_numeric_or_arrnumeric_symtype(v) && return v
+    end
     for i in 1:nterms(p)
         empty!(mul_buffer)
         push!(mul_buffer, Const{T}(p.coeffs[i]))

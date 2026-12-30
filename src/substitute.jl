@@ -927,6 +927,24 @@ function _inv_scal(::typeof(inv), x::BasicSymbolic{T}, ::Val{toplevel}) where {T
     return (sh isa ShapeVecT && !isempty(sh)) ? [x[idx] for idx in eachindex(x)] : x
 end
 
+scalarization_function(::typeof(complex)) = _scalarize_complex
+
+function _scalarize_complex(::typeof(complex), x::BasicSymbolic{T}, ::Val{toplevel}) where {T, toplevel}
+    sh = shape(x)
+    is_array_shape(sh) && return [x[idx] for idx in eachindex(x)]
+    args = arguments(x)
+    sargs = toplevel ? args : map(scalarize, args)
+    if all(a -> !(a isa BasicSymbolic) || isconst(a), sargs)
+        return Const{T}(complex(map(unwrap_const, sargs)...))
+    end
+    buf = ArgsT{T}()
+    sizehint!(buf, length(sargs))
+    for a in sargs
+        push!(buf, Const{T}(a))
+    end
+    return BSImpl.Term{T}(complex, buf; type = symtype(x), shape = sh)
+end
+
 scalarization_function(::typeof(LinearAlgebra.det)) = _det_scal
 
 function _det_scal(::typeof(LinearAlgebra.det), x::BasicSymbolic{T}, ::Val{toplevel}) where {T, toplevel}
@@ -963,7 +981,15 @@ function _getindex_scal(::typeof(getindex), x::BasicSymbolic{T}, ::Val{toplevel}
         nothing
     end
     if idx !== nothing
-        scal = scalarize(args[1])
+        arr = args[1]
+        is_atomic_arr = @match arr begin
+            BSImpl.Sym() => true
+            BSImpl.Term(; f, args = op_args) =>
+                f isa BasicSymbolic{T} || (f isa Operator && length(op_args) != 1)
+            _ => false
+        end
+        is_atomic_arr && return x
+        scal = scalarize(arr)
         sharr = shape(args[1])
         if scal isa AbstractArray && sharr isa ShapeVecT
             # `scal` is one-based even when `args[1]` has offset axes

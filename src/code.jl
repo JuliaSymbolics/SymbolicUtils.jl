@@ -317,22 +317,6 @@ function toexpr(a::Assignment, st)
     return Expr(:(=), manual_dispatch_toexpr(a.lhs, st), manual_dispatch_toexpr(a.rhs, st))
 end
 
-const NaNMathFuns = (
-    sin,
-    cos,
-    tan,
-    asin,
-    acos,
-    acosh,
-    atanh,
-    log,
-    log2,
-    log10,
-    lgamma,
-    log1p,
-    sqrt,
-)
-
 function function_to_expr_no_nanmath(@nospecialize(op), O::BasicSymbolic{T}, st) where {T}
     expr = Expr(:call)
     if op isa BasicSymbolic{T}
@@ -347,6 +331,15 @@ function function_to_expr_no_nanmath(@nospecialize(op), O::BasicSymbolic{T}, st)
     return expr
 end
 
+@inline function _has_complex_symtype(O::BasicSymbolic{T}) where {T}
+    SymbolicUtils.safe_eltype(symtype(O)) <: Complex && return true
+    args = parent(arguments(O))
+    @union_split_smallvec args for arg in args
+        SymbolicUtils.safe_eltype(symtype(arg)) <: Complex && return true
+    end
+    return false
+end
+
 """
     function_to_expr(op, expr, state)
 
@@ -357,7 +350,7 @@ end
     invariants expected by the surrounding generator.
 """
 function function_to_expr(@nospecialize(op), O, st)
-    # Avoid using `op in NaNMathFuns` since that is dynamic dispatch.
+    # Compare against each function since `op in (...)` is dynamic dispatch.
     # Also avoid using `nameof(op)` for the same reason.
     if !get(st.rewrites, :nanmath, false)::Bool
         return function_to_expr_no_nanmath(op, O, st)
@@ -390,6 +383,7 @@ function function_to_expr(@nospecialize(op), O, st)
     else
         return function_to_expr_no_nanmath(op, O, st)
     end
+    _has_complex_symtype(O) && return function_to_expr_no_nanmath(op, O, st)
     fun = GlobalRef(NaNMath, name)
     return function_to_expr_no_nanmath(fun, O, st)
 end
@@ -661,9 +655,19 @@ const USE_LITERAL_POW_KEY = :use_literal_pow
 
 @inline use_literal_pow(rewrites::Dict{Any, Any}) = get(rewrites, USE_LITERAL_POW_KEY, true)::Bool
 
+@inline function __use_nanmath(rewrites::Dict{Any, Any}, O::BasicSymbolic{T}, base_arg::BasicSymbolic{T}, exp::BasicSymbolic{T}) where {T}
+    return get(rewrites, :nanmath, false)::Bool &&
+        !(
+        SymbolicUtils.safe_eltype(symtype(O)) <: Complex ||
+            SymbolicUtils.safe_eltype(symtype(base_arg)) <: Complex ||
+            SymbolicUtils.safe_eltype(symtype(exp)) <: Complex
+    )
+end
+
 function function_to_expr(op::typeof(^), O::BasicSymbolic{T}, st) where {T}
-    base, exp = arguments(O)
-    base = toexpr(base, st)
+    base_arg, exp = arguments(O)
+    base = toexpr(base_arg, st)
+    use_nanmath = __use_nanmath(st.rewrites, O, base_arg, exp)
     return @match exp begin
         BSImpl.Const(; val) => begin
             if val isa Real
@@ -683,15 +687,14 @@ function function_to_expr(op::typeof(^), O::BasicSymbolic{T}, st) where {T}
                         return Expr(:call, Base.literal_pow, ^, base, p)
                     end
                 end
-                if !(val isa Integer) && get(st.rewrites, :nanmath, false)::Bool
+                if !(val isa Integer) && use_nanmath
                     op = NaNMath.pow
                 end
             end
             return Expr(:call, op, base, val)
         end
         _ => begin
-            sT = symtype(exp)
-            if get(st.rewrites, :nanmath, false)::Bool
+            if use_nanmath
                 return Expr(:call, NaNMath.pow, base, toexpr(exp, st))
             else
                 return Expr(:call, ^, base, toexpr(exp, st))
@@ -726,14 +729,6 @@ function function_to_expr(::typeof(ifelse_branching), O, st)
 end
 
 toexpr(O::Expr, st) = O
-
-function substitute_name(O, st)
-    return if (issym(O) || iscall(O)) && haskey(st.rewrites, O)
-        st.rewrites[O]
-    else
-        O
-    end
-end
 
 function toexpr(O, st)
     u = unwrap(O)
@@ -859,9 +854,6 @@ function get_rewrites(args::Union{AbstractArray, Tuple})
 end
 get_rewrites(x) = []
 get_rewrites(x::BasicSymbolic) = iscall(x) ? Any[x] : []
-
-# Used in Symbolics
-Base.@deprecate_binding get_symbolify get_rewrites
 
 @inline function destructured_elem_expr(@nospecialize(name), @nospecialize(idx))
     if idx isa Symbol
@@ -1187,8 +1179,6 @@ julia> executable(1, 2.0, [2,3.0], x->string(x); var"z(t)" = sqrt(42))
 Func
 
 include("symbolic_codegen_primitives.jl")
-
-toexpr_kw(f, st) = Expr(:kw, toexpr(f, st).args...)
 
 function toexpr(f::Func, st)
     for arg in f.args
@@ -2536,6 +2526,6 @@ end
 # Helpers that the `codegen_function!` implementer contract documents and requires.
 @public declare!, enter_scope, exit_scope!, rollback!
 @public FUSE_BROADCASTS_KEY, FUSE_UNALIAS_KEY, FUSE_OUTPUT_ELTYPE_KEY, USE_LITERAL_POW_KEY
-@public SCALAR_WRITE_TABLES_KEY
+@public SCALAR_WRITE_TABLES_KEY, EAGER_SCALAR_WRITES_KEY
 
 end

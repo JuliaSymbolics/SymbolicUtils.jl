@@ -66,7 +66,7 @@ non-polynomial subexpressions become single polynomial variables.
 A [`PolyVarT`](@ref) or [`PolynomialT`](@ref) representing `expr`.
 """
 function to_poly!(poly_to_bs::AbstractDict, bs_to_poly::AbstractDict, expr, recurse::Bool = true)
-    return _to_poly!(poly_to_bs, bs_to_poly, expr, recurse, false, Val(false))
+    return _to_poly!(poly_to_bs, bs_to_poly, expr, recurse, false)
 end
 
 # `Rational{Int}` arithmetic inside polynomial operations is checked and throws
@@ -103,25 +103,31 @@ function _retry_widened(f)
     try
         return f(false)
     catch e
-        e isa OverflowError && e !== _POLYNOMIAL_DEGREE_OVERFLOW || rethrow()
+        e isa OverflowError && e !== _POLYNOMIAL_DEGREE_OVERFLOW &&
+            e !== _PACKED_EXPONENT_OVERFLOW || rethrow()
         return f(true)
     end
 end
 
-function _is_polynomial_exponent(@nospecialize(x::Real), ::Val{CHECK}) where {CHECK}
-    return (safe_isinteger(x) || CHECK && x == typemax(Int)) && x >= 0
+_is_polynomial_exponent(@nospecialize(x::Real), ::Val{CHECK}) where {CHECK} =
+    (safe_isinteger(x) || CHECK && x == typemax(Int)) && x >= 0
+
+function _poly_power(p, exp, ::Val{CHECK}) where {CHECK}
+    _isone(exp) && return p
+    n = Int(exp)
+    CHECK && last(Base.Checked.mul_with_overflow(MP.maxdegree(p), n)) &&
+        throw(_POLYNOMIAL_DEGREE_OVERFLOW)
+    return p^n
 end
 
-_check_poly_degree(op, a, b, ::Val{false}) = nothing
-function _check_poly_degree(op, a, b, ::Val{true})
-    degree_b = b isa Int ? b : MP.maxdegree(b)
-    _, overflow = op(MP.maxdegree(a), degree_b)
-    overflow && throw(_POLYNOMIAL_DEGREE_OVERFLOW)
-    return nothing
+function _poly_mul!(p, q, ::Val{CHECK}) where {CHECK}
+    CHECK && last(Base.Checked.add_with_overflow(MP.maxdegree(p), MP.maxdegree(q))) &&
+        throw(_POLYNOMIAL_DEGREE_OVERFLOW)
+    return MA.operate!(*, p, q isa PolynomialT ? q : MP.polynomial(q))
 end
 
-_to_poly!(::AbstractDict, ::AbstractDict, expr, ::Bool, widen::Bool, ::Val) = MA.operate!(+, zeropoly(), _maybe_widen(expr, widen))
-function _to_poly!(poly_to_bs::AbstractDict, bs_to_poly::AbstractDict, expr::BasicSymbolic{T}, recurse::Bool, widen::Bool, check_degree::Val)::Union{PolyVarT, PolynomialT} where {T}
+_to_poly!(::AbstractDict, ::AbstractDict, expr, ::Bool, widen::Bool, ::Val = Val(false)) = MA.operate!(+, zeropoly(), _maybe_widen(expr, widen))
+function _to_poly!(poly_to_bs::AbstractDict, bs_to_poly::AbstractDict, expr::BasicSymbolic{T}, recurse::Bool, widen::Bool, check_degree::Val = Val(false))::Union{PolyVarT, PolynomialT} where {T}
     return @match expr begin
         BSImpl.Const(; val) => _to_poly!(poly_to_bs, bs_to_poly, val, recurse, widen, check_degree)
         BSImpl.Sym() => begin
@@ -152,16 +158,11 @@ function _to_poly!(poly_to_bs::AbstractDict, bs_to_poly::AbstractDict, expr::Bas
                     for (k, v) in dict
                         if v isa Real && _is_polynomial_exponent(v, check_degree)
                             tpoly = _to_poly!(poly_to_bs, bs_to_poly, k, recurse, widen, check_degree)
-                            if !_isone(v)
-                                exponent = Int(v)
-                                _check_poly_degree(Base.Checked.mul_with_overflow, tpoly, exponent, check_degree)
-                                tpoly = tpoly^exponent
-                            end
+                            tpoly = _poly_power(tpoly, v, check_degree)
                         else
                             tpoly = _to_poly!(poly_to_bs, bs_to_poly, k^v, recurse, widen, check_degree)
                         end
-                        _check_poly_degree(Base.Checked.add_with_overflow, poly, tpoly, check_degree)
-                        MA.operate!(*, poly, tpoly isa PolynomialT ? tpoly : MP.polynomial(tpoly))
+                        _poly_mul!(poly, tpoly, check_degree)
                     end
                     return poly
                 end
@@ -175,11 +176,7 @@ function _to_poly!(poly_to_bs::AbstractDict, bs_to_poly::AbstractDict, expr::Bas
                     _isone(exp) && return poly
                     return MP.polynomial(PolyCoeffT[1], [MP.monomial([poly], [Int(exp)])])
                 end
-                if !_isone(exp)
-                    exponent = Int(exp)
-                    _check_poly_degree(Base.Checked.mul_with_overflow, poly, exponent, check_degree)
-                    poly = poly^exponent
-                end
+                poly = _poly_power(poly, exp, check_degree)
                 new_expr = from_poly(poly_to_bs, poly)
                 if !isequal(expr, new_expr)
                     poly = _to_poly!(poly_to_bs, bs_to_poly, new_expr, recurse, widen, check_degree)
@@ -195,11 +192,7 @@ function _to_poly!(poly_to_bs::AbstractDict, bs_to_poly::AbstractDict, expr::Bas
                 end
                 for arg in restargs
                     argpoly = _to_poly!(poly_to_bs, bs_to_poly, arg, true, widen, check_degree)
-                    if f === (*)
-                        _check_poly_degree(Base.Checked.add_with_overflow, poly, argpoly, check_degree)
-                        argpoly isa PolynomialT || (argpoly = MP.polynomial(argpoly))
-                    end
-                    MA.operate!(f, poly, argpoly)
+                    f === (*) ? _poly_mul!(poly, argpoly, check_degree) : MA.operate!(+, poly, argpoly)
                 end
                 return poly
             else
@@ -281,24 +274,28 @@ greater than `typemax(Int)` throws an `OverflowError`.
 """
 function expand(expr::BasicSymbolic{T}, recurse = true)::BasicSymbolic{T} where {T}
     iscall(expr) || return expr
-    try
-        return _retry_widened() do widen
-            tab = PackedPolyTable{T}()
-            partial_poly = _to_ppoly!(tab, expr, recurse, widen)
-            widen && _narrow_ppoly!(partial_poly, _has_bigfloat(expr))
-            _from_ppoly(tab, partial_poly)
-        end
-    catch e
-        e isa _PackedExponentOverflow || rethrow()
-        return _retry_widened() do widen
-            poly_to_bs = Dict{PolyVarT, BasicSymbolic{T}}()
-            bs_to_poly = Dict{BasicSymbolic{T}, PolyVarT}()
-            partial_poly = _to_poly!(poly_to_bs, bs_to_poly, expr, recurse, widen, Val(true))
-            from_poly(poly_to_bs, widen ? _narrow_coeffs(partial_poly, _has_bigfloat(expr)) : partial_poly)
-        end
+    return _expand_with_fallback(expr, recurse) do widen
+        tab = PackedPolyTable{T}()
+        partial_poly = _to_ppoly!(tab, expr, recurse, widen)
+        widen && _narrow_ppoly!(partial_poly, _has_bigfloat(expr))
+        _from_ppoly(tab, partial_poly)
     end
 end
 expand(x, _...) = x
+
+function _expand_with_fallback(packed, expr::BasicSymbolic{T}, recurse) where {T}
+    try
+        return _retry_widened(packed)
+    catch e
+        e === _PACKED_EXPONENT_OVERFLOW || rethrow()
+    end
+    return _retry_widened() do widen
+        poly_to_bs = Dict{PolyVarT, BasicSymbolic{T}}()
+        bs_to_poly = Dict{BasicSymbolic{T}, PolyVarT}()
+        partial_poly = _to_poly!(poly_to_bs, bs_to_poly, expr, recurse, widen, Val(true))
+        from_poly(poly_to_bs, widen ? _narrow_coeffs(partial_poly, _has_bigfloat(expr)) : partial_poly)
+    end
+end
 
 ## Rational Polynomial form with Div
 
@@ -479,8 +476,8 @@ end
 function _simplify_div(num::BasicSymbolic{T}, den::BasicSymbolic{T}, widen::Bool) where {T <: SymVariant}
     poly_to_bs = Dict{PolyVarT, BasicSymbolic{T}}()
     bs_to_poly = Dict{BasicSymbolic{T}, PolyVarT}()
-    partial_poly1 = _to_poly!(poly_to_bs, bs_to_poly, num, false, widen, Val(false))
-    partial_poly2 = _to_poly!(poly_to_bs, bs_to_poly, den, false, widen, Val(false))
+    partial_poly1 = _to_poly!(poly_to_bs, bs_to_poly, num, false, widen)
+    partial_poly2 = _to_poly!(poly_to_bs, bs_to_poly, den, false, widen)
     # `factor` is computed on `poly_to_gcd_form` conversions, so the partial
     # polynomials must use matching concrete coefficient types; otherwise
     # `div_multiple` mixes e.g. `Rational{BigInt}` and `Rational{Int64}`

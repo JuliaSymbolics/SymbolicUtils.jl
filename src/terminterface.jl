@@ -317,7 +317,7 @@ function TermInterface.maketerm(::Type{BasicSymbolic{T}}, f, args, metadata; @no
         _f, _args = Iterators.peel(args)
         res = broadcast(unwrap_const(_f), _args...)
         if metadata !== nothing && iscall(res)
-            @set! res.metadata = metadata
+            @reset res.metadata = metadata
         end
         return res::BasicSymbolic{T}
     elseif f isa Fill
@@ -325,9 +325,15 @@ function TermInterface.maketerm(::Type{BasicSymbolic{T}}, f, args, metadata; @no
     elseif f === getindex
         # This can't call `getindex` because that goes through `@cache`, which is unstable
         # and doesn't precompile.
-        res = _getindex(T, unwrap_const.(args)...)
+        # A loop, because broadcasting over `args` infers through generic iteration methods,
+        # which any package that adds an integer type invalidates.
+        idxs = Any[]
+        for arg in args
+            push!(idxs, unwrap_const(arg))
+        end
+        res = _getindex(T, idxs...)
         if metadata !== nothing && iscall(res)
-            @set! res.metadata = metadata
+            @reset res.metadata = metadata
         end
         return res::BasicSymbolic{T}
     elseif f === array_literal
@@ -340,7 +346,7 @@ function TermInterface.maketerm(::Type{BasicSymbolic{T}}, f, args, metadata; @no
         if f === (+)
             res = add_worker(T, args)
             if metadata !== nothing && (isadd(res) || (isterm(res) && operation(res) == (+)))
-                @set! res.metadata = metadata
+                @reset res.metadata = metadata
             end
             return res
         elseif f === (-)
@@ -350,20 +356,20 @@ function TermInterface.maketerm(::Type{BasicSymbolic{T}}, f, args, metadata; @no
                 res = add_worker(T, (args[1], -args[2]))
             end
             if metadata !== nothing && (isadd(res) || (isterm(res) && operation(res) == (+)))
-                @set! res.metadata = metadata
+                @reset res.metadata = metadata
             end
             return res
         elseif f === (*)
             res = mul_worker(T, args)
             if metadata !== nothing && (ismul(res) || (isterm(res) && operation(res) == (*)))
-                @set! res.metadata = metadata
+                @reset res.metadata = metadata
             end
             return res
         elseif f === (/)
             @assert length(args) == 2
             res = args[1] / args[2]
             if metadata !== nothing && isdiv(res)
-                @set! res.metadata = metadata
+                @reset res.metadata = metadata
             end
             return res
         elseif f === (^) && length(args) == 2
@@ -373,12 +379,13 @@ function TermInterface.maketerm(::Type{BasicSymbolic{T}}, f, args, metadata; @no
                 @goto FALLBACK
             end
             if base_value isa Number && exponent_value isa Rational
-                value = _fold_rational_power(base_value, exponent_value)
+                # See `_constant_rational_power` for the `invokelatest`.
+                value = invokelatest(_fold_rational_power, base_value, exponent_value)
                 return base isa BasicSymbolic || exponent isa BasicSymbolic ? Const{T}(value) : value
             end
             res = base^exponent
             if metadata !== nothing && ispow(res)
-                @set! res.metadata = metadata
+                @reset res.metadata = metadata
             end
             return res
         else

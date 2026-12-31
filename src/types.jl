@@ -175,7 +175,6 @@ const TypeT = DataType
 The concrete monomial type used inside [`PolynomialT`](@ref) values.
 """
 const MonomialT = MP.monomial_type(PolyVarT)
-const MonomialVecT = typeof(MP.monomials(zero(PolynomialT)))
 
 """
     $TYPEDSIGNATURES
@@ -198,8 +197,16 @@ Create a polynomial representing the constant 1.
 - A `PolynomialT` representing the constant polynomial 1 with an empty monomial vector
 """
 function onepoly()
-    return MP.polynomial(PolyCoeffT[1], [MP.constant_monomial(MonomialT)])
+    return make_polynomial(PolyCoeffT[1], [MP.constant_monomial(MonomialT)])
 end
+
+# Not `MP.monomial_vector_type`: DynamicPolynomials 0.6 returns its own vector type here.
+const MonomialsT = typeof(MP.monomials(zero(PolynomialT)))
+
+# `invokelatest` because `PolyCoeffT` is abstract: both infer through generic arithmetic,
+# which packages with their own number types extend.
+make_polynomial(args...) = invokelatest(MP.polynomial, args...)::PolynomialT
+monomials_of(poly::PolynomialT) = invokelatest(MP.monomials, poly)::MonomialsT
 
 """
     $(TYPEDEF)
@@ -354,11 +361,6 @@ The type of the `ranges` field in [`BSImpl.ArrayOp`](@ref).
 """
 const RangesT{T} = Dict{BasicSymbolic{T}, StepRange{Int, Int}}
 """
-    The type of the `sequence` field in [`BSImpl.ArrayMaker`](@ref).
-"""
-const SequenceT{T} = SmallV{Tuple{SmallV{Union{Int, UnitRange{Int}}}, BasicSymbolic{T}}}
-
-"""
     $TYPEDSIGNATURES
 
 Return the Julia type that the given symbolic expression `x` represents.
@@ -497,11 +499,12 @@ operation_hasname(@nospecialize(f), args) = false
 operation_hasname(::typeof(getindex), args) = hasname(args[1])
 
 function SymbolicIndexingInterface.getname(x::BasicSymbolic{T}) where {T}
-    return @match x begin
+    name = @match x begin
         BSImpl.Sym(; name) => name
         BSImpl.Term(; f) && if f isa BasicSymbolic{T} end => getname(f)
         BSImpl.Term(; f, args) => operation_getname(f, args)
     end
+    return name::Symbol
 end
 
 function SymbolicIndexingInterface.hasname(x::BasicSymbolic{T}) where {T}
@@ -930,7 +933,7 @@ end
 ### Metadata
 ###
 metadata(s::BSImpl.Type) = isconst(s) ? nothing : s.metadata
-metadata(s::BasicSymbolic, meta) = Setfield.@set! s.metadata = meta
+metadata(s::BasicSymbolic, meta) = @set s.metadata = meta
 
 """
     hasmetadata(s::Symbolic, ctx)

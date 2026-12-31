@@ -74,11 +74,10 @@ function pconst(::Type{T}, c) where {T}
     return PackedPoly{T}([copy(_EMPTY_MONO)], Number[c], UInt64[_EMPTY_MONO_HASH])
 end
 
-# single atom^e as a polynomial
-function pvar(::Type{T}, vid::Integer, e::Integer = 1) where {T}
-    iszero(e) && return pconst(T, 1)
-    mono = UInt64[_pack_var(vid, e)]
-    return PackedPoly{T}([mono], Number[1], UInt64[hash(mono)])
+# A single atom with unit coefficient in the current integer type.
+function pvar(::Type{T}, vid::Integer, unit::Integer) where {T}
+    mono = UInt64[_pack_var(vid, 1)]
+    return PackedPoly{T}([mono], Number[unit], UInt64[hash(mono)])
 end
 
 mutable struct _PolyAddIndex
@@ -200,6 +199,30 @@ function _mono_mul!(tmp::Vector{UInt64}, am::Vector{UInt64}, bm::Vector{UInt64})
     return tmp
 end
 
+function _pmul_square_reserve(p::PackedPoly, cap::Int)
+    min_id = typemax(Int)
+    max_id = 0
+    max_degree = 0
+    for mono in p.monos
+        isempty(mono) && continue
+        min_id = min(min_id, _unpack_var(first(mono)))
+        max_id = max(max_id, _unpack_var(last(mono)))
+        max_id - min_id >= 4 && return cap
+
+        degree = 0
+        for u in mono
+            exp = _unpack_exp(u)
+            exp > 127 - degree && return cap
+            degree += exp
+        end
+        max_degree = max(max_degree, degree)
+    end
+    max_degree == 0 && return cap
+    nvars = max_id - min_id + 1
+    # A square of degree ≤ 2d in k variables has at most binomial(2d + k, k) terms.
+    return min(cap, binomial(2 * max_degree + nvars, nvars))
+end
+
 # out-of-place multiply: r = a * b via merge-join of sorted packed monomials.
 function pmul(::Type{T}, a::PackedPoly, b::PackedPoly) where {T}
     na = nterms(a); nb = nterms(b)
@@ -212,6 +235,9 @@ function pmul(::Type{T}, a::PackedPoly, b::PackedPoly) where {T}
     end
     r = PackedPoly{T}()
     cap = na * nb
+    if a === b && na > 32
+        cap = _pmul_square_reserve(a, cap)
+    end
     sizehint!(r.monos, cap)
     sizehint!(r.coeffs, cap)
     sizehint!(r.keys, cap)
@@ -240,8 +266,8 @@ function pmul(::Type{T}, a::PackedPoly, b::PackedPoly) where {T}
 end
 
 # r = p^n for integer n >= 0 via binary exponentiation.
-function ppow(::Type{T}, p::PackedPoly, n::Integer) where {T}
-    n == 0 && return pconst(T, 1)
+function ppow(::Type{T}, p::PackedPoly, n::Integer, widen::Bool) where {T}
+    n == 0 && return pconst(T, _maybe_widen(1, widen))
     n == 1 && return p
     n < 0 && throw(ArgumentError("negative polynomial power"))
     result = pconst(T, 1)
@@ -284,15 +310,17 @@ end
 # other combinations fall through to generic `*`/`+`. `@nospecialize` avoids
 # one specialization per runtime type pair.
 #
-# Plain `*`/`+` matches DynamicPolynomials' overflow behavior: Rational{Int64}
-# arithmetic is checked and throws OverflowError (caught by `_retry_widened`);
-# Int64 wraps silently in both.
+# Checked fixed-width integer operations trigger the same widened retry as
+# overflowing rational operations. Other coefficient types use normal arithmetic.
+const PackedFixedInteger = Union{
+    Int8, Int16, Int32, Int64, Int128, UInt8, UInt16, UInt32, UInt64, UInt128, Bool,
+}
 
 Base.@nospecializeinfer function _coeff_mul(
         @nospecialize(a::Number), @nospecialize(b::Number)
     )
     if a isa Int64
-        b isa Int64 && return a * b
+        b isa Int64 && return Base.Checked.checked_mul(a, b)
         b isa Rational{Int64} && return a * b
         b isa Float64 && return a * b
     elseif a isa Rational{Int64}
@@ -303,6 +331,16 @@ Base.@nospecializeinfer function _coeff_mul(
         b isa Int64 && return a * b
         b isa Rational{Int64} && return a * b
         b isa Float64 && return a * b
+    end
+    if a isa PackedFixedInteger && b isa PackedFixedInteger
+        try
+            return Base.Checked.checked_mul(a, b)
+        catch e
+            if e isa InexactError && ((a isa Signed) != (b isa Signed))
+                throw(OverflowError("mixed signed/unsigned coefficient promotion"))
+            end
+            rethrow()
+        end
     end
     return a * b
 end
@@ -311,7 +349,7 @@ Base.@nospecializeinfer function _coeff_add(
         @nospecialize(a::Number), @nospecialize(b::Number)
     )
     if a isa Int64
-        b isa Int64 && return a + b
+        b isa Int64 && return Base.Checked.checked_add(a, b)
         b isa Rational{Int64} && return a + b
         b isa Float64 && return a + b
     elseif a isa Rational{Int64}
@@ -323,6 +361,16 @@ Base.@nospecializeinfer function _coeff_add(
         b isa Rational{Int64} && return a + b
         b isa Float64 && return a + b
     end
+    if a isa PackedFixedInteger && b isa PackedFixedInteger
+        try
+            return Base.Checked.checked_add(a, b)
+        catch e
+            if e isa InexactError && ((a isa Signed) != (b isa Signed))
+                throw(OverflowError("mixed signed/unsigned coefficient promotion"))
+            end
+            rethrow()
+        end
+    end
     return a + b
 end
 
@@ -330,15 +378,15 @@ end
 # `_to_ppoly!` must classify subexpressions as polynomial structure or opaque
 # atoms exactly as `_to_poly!` does; the two must change together.
 
-function _atom_ppoly!(tab::PackedPolyTable{T}, expr::BasicSymbolic{T}) where {T}
+function _atom_ppoly!(tab::PackedPolyTable{T}, expr::BasicSymbolic{T}, widen::Bool) where {T}
     vid = var_id!(tab, expr)
-    return pvar(T, vid, 1)
+    return pvar(T, vid, _maybe_widen(1, widen))
 end
 
 function _to_ppoly!(tab::PackedPolyTable{T}, expr::BasicSymbolic{T}, recurse::Bool, widen::Bool) where {T}
     return @match expr begin
         BSImpl.Const(; val) => pconst(T, _maybe_widen(val, widen))
-        BSImpl.Sym() => _atom_ppoly!(tab, expr)
+        BSImpl.Sym() => _atom_ppoly!(tab, expr, widen)
         BSImpl.AddMul(; coeff, dict, variant) => begin
             @match variant begin
                 AddMulVariant.ADD => begin
@@ -356,9 +404,9 @@ function _to_ppoly!(tab::PackedPolyTable{T}, expr::BasicSymbolic{T}, recurse::Bo
                 AddMulVariant.MUL => begin
                     poly = pconst(T, _maybe_widen(coeff, widen))
                     for (k, v) in dict
-                        if v isa Real && safe_isinteger(v) && v >= 0
+                        if v isa Real && safe_isinteger(v) && 0 <= v
                             tpoly = _to_ppoly!(tab, k, recurse, widen)
-                            _isone(v) || (tpoly = ppow(T, tpoly, Int(v)))
+                            _isone(v) || (tpoly = ppow(T, tpoly, Int(v), widen))
                         else
                             tpoly = _to_ppoly!(tab, k^v, recurse, widen)
                         end
@@ -369,10 +417,10 @@ function _to_ppoly!(tab::PackedPolyTable{T}, expr::BasicSymbolic{T}, recurse::Bo
             end
         end
         BSImpl.Term(; f, args, type, shape) => begin
-            if f === (^) && isconst(args[2]) && (exp = unwrap_const(args[2]); exp isa Real) && safe_isinteger(exp) && exp >= 0
+            if f === (^) && isconst(args[2]) && (exp = unwrap_const(args[2]); exp isa Real) && safe_isinteger(exp) && 0 <= exp
                 base = args[1]
                 poly = _to_ppoly!(tab, base, true, widen)
-                return ppow(T, poly, Int(exp))
+                return ppow(T, poly, Int(exp), widen)
             elseif f === (*) || f === (+)
                 arg1, restargs = Iterators.peel(args)
                 poly = _to_ppoly!(tab, arg1, true, widen)
@@ -394,29 +442,32 @@ function _to_ppoly!(tab::PackedPolyTable{T}, expr::BasicSymbolic{T}, recurse::Bo
                 if recurse
                     expr = BSImpl.Term{T}(f, map(expand, args); type, shape)
                 end
-                return _atom_ppoly!(tab, expr)
+                return _atom_ppoly!(tab, expr, widen)
             end
         end
         BSImpl.Div(; num, den, type, shape) => begin
             if isconst(den)
                 npoly = _to_ppoly!(tab, num, recurse, widen)
                 d = _maybe_widen(unwrap_const(den), widen)
-                c = d isa Union{Integer, Rational} ? (1 // d) : (1 / d)
+                c = d isa Integer ? safe_div(1, d) : (1 / d)
                 return pscale(T, npoly, c)
             end
             if recurse
                 expr = BSImpl.Div{T}(expand(num), expand(den), false; type, shape)
             end
-            return _atom_ppoly!(tab, expr)
+            return _atom_ppoly!(tab, expr, widen)
         end
-        _ => _atom_ppoly!(tab, expr)
+        _ => _atom_ppoly!(tab, expr, widen)
     end
 end
 
-# Narrow every coefficient in place on the widen path (mirrors `_narrow_coeffs`).
 function _narrow_ppoly!(p::PackedPoly, keep_big::Bool)
+    # Keep a widened integer coefficient domain when a term still needs it.
+    keep_bigint = any(c -> c isa BigInt && !(typemin(Int) <= c <= typemax(Int)), p.coeffs)
     for i in 1:nterms(p)
-        p.coeffs[i] = _narrow_coeff(p.coeffs[i], keep_big)
+        c = p.coeffs[i]
+        keep_bigint && c isa BigInt && continue
+        p.coeffs[i] = _narrow_coeff(c, keep_big)
     end
     return p
 end
@@ -426,6 +477,13 @@ function _from_ppoly(tab::PackedPolyTable{T}, p::PackedPoly)::BasicSymbolic{T} w
     add_buffer = ArgsT{T}()
     mul_buffer = ArgsT{T}()
     id_to_sym = tab.id_to_sym
+    # `mul_worker` rejects atoms with a non-numeric symtype, so a lone one is returned as
+    # is. Numeric atoms take the general path, which normalizes them.
+    if nterms(p) == 1 && isone(p.coeffs[1]) && length(p.monos[1]) == 1
+        u = only(p.monos[1])
+        v = id_to_sym[_unpack_var(u)]
+        isone(_unpack_exp(u)) && !_is_array_of_symbolics(v) && !_numeric_or_arrnumeric_symtype(v) && return v
+    end
     for i in 1:nterms(p)
         empty!(mul_buffer)
         push!(mul_buffer, Const{T}(p.coeffs[i]))

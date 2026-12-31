@@ -264,15 +264,6 @@ function print_arg(io::IO, @nospecialize(f), x::BasicSymbolic; paren = true)
     end
 end
 
-function remove_minus(t::BasicSymbolic{T}) where {T}
-    return @match t begin
-        BSImpl.Const(; val) => return BSImpl.Const{T}(-val; unsafe = false)
-        BSImpl.AddMul(; coeff, dict, type, shape, variant) && if variant === AddMulVariant.MUL end => begin
-            return BSImpl.AddMul{T}(-coeff, dict, variant; type, shape, unsafe = false)
-        end
-    end
-end
-
 function show_add(io::IO, x::BasicSymbolic)
     return show_add(io, parent(sorted_arguments(x)))
 end
@@ -409,7 +400,7 @@ function show_arrayop(io::IO, aop::BasicSymbolic)
             end
             print(io, "@arrayop")
             print(io, "(_[$(join(string.(output_idx), ","))] := $(expr))")
-            if reduce != +
+            if reduce !== (+)
                 print(io, " ($(reduce))")
             end
 

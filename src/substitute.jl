@@ -266,19 +266,19 @@ end
 
 function _substitute_root_factor(s::DefaultSubstituter{Fold}, factor::BasicSymbolic{T}) where {Fold, T}
     args = _root_factor_power(factor)
-    args === nothing && return s(factor) => 1
+    args === nothing && return (s(factor), 1)
     replacement = unwrap(get(s.dict, factor, nothing))
-    replacement === nothing || return Const{T}(replacement) => 1
-    s.filter(factor) || return factor => 1
+    replacement === nothing || return (Const{T}(replacement), 1)
+    s.filter(factor) || return (factor, 1)
     op = unwrap_const(s(^))
-    op === (^) || return _substitute_call(s, factor, ^, op) => 1
+    op === (^) || return (_substitute_call(s, factor, ^, op), 1)
 
     base, exponent = s(args[1]), s(args[2])
     n = unwrap_const(exponent)
     if unwrap_const(base) isa RootProductNumber && _positive_root_factor_exponent(n)
-        return base => n
+        return (base, n::Real)
     end
-    return _rebuild_root_call(Val(Fold), factor, ^, base, exponent) => 1
+    return (_rebuild_root_call(Val(Fold), factor, ^, base, exponent), 1)
 end
 
 function _substitute_product_root(s::DefaultSubstituter{Fold}, ex::BasicSymbolic{T}, op, product) where {Fold, T}
@@ -301,9 +301,16 @@ function _substitute_product_root(s::DefaultSubstituter{Fold}, ex::BasicSymbolic
     end
 
     args = arguments(product)
-    factors = map(Base.Fix1(_substitute_root_factor, s), args)
+    factors = Vector{Tuple{BasicSymbolic{T}, Real}}(undef, length(args)::Int)
+    for i in eachindex(factors)
+        factors[i] = _substitute_root_factor(s, args[i])
+    end
     if all(p -> unwrap_const(first(p)) isa RootProductNumber, factors)
-        numbers = map(p -> unwrap_const(first(p)) => last(p), factors)
+        numbers = Vector{Tuple{RootProductNumber, Real}}(undef, length(factors))
+        for i in eachindex(factors)
+            base, n = factors[i]
+            numbers[i] = (unwrap_const(base)::RootProductNumber, n)
+        end
         if Fold || exponent !== nothing
             root = exponent === nothing ? sqrt : Base.Fix2(^, e)
             return Const{T}(_evaluate_product_root(root, numbers))

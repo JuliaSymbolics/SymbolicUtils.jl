@@ -275,6 +275,7 @@ PrecompileTools.@setup_workload begin
         Const{SymReal}(x; unsafe = true)
         show(devnull, x^2 + y * x + y / 3x)
         expand((x + y)^2)
+        simplify(x + y + x)
         ex = x + 2y + sin(x)
         rules1 = Dict(x => y)
         rules2 = Dict(x => 1)
@@ -289,6 +290,9 @@ PrecompileTools.@setup_workload begin
         q[1]
         q'q
         sorted_arguments(x^2 + 2x + x / y + q[1] + f(x)^x)
+        fn = Code.Func([x, y], [], x + y)
+        Code.toexpr(fn)
+        Code.fast_toexpr(fn, IRStructure{SymReal}(), Dict{Any, Any}())
     end
 end
 

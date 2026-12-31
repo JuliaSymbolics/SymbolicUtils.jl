@@ -429,6 +429,15 @@ end
     end
 end
 
+@testset "dividing a polynomial by a rational constant" begin
+    @syms x y
+    poly_to_bs = Dict{SymbolicUtils.PolyVarT, SymbolicUtils.BasicSymbolic{SymReal}}()
+    bs_to_poly = Dict{SymbolicUtils.BasicSymbolic{SymReal}, SymbolicUtils.PolyVarT}()
+    poly = SymbolicUtils.to_poly!(poly_to_bs, bs_to_poly, (x + y) / (2 // 3))
+    back = SymbolicUtils.from_poly(poly_to_bs, poly)
+    @test isequal(expand(back), expand((3 // 2) * x + (3 // 2) * y))
+end
+
 @testset "packed integer coefficient overflow" begin
     @syms x y
     a = Int64(1) << 32

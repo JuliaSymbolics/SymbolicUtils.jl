@@ -2388,6 +2388,11 @@ function _extract_perfect_square(x, variant)
     val < 0 && return nothing
     iszero(val) && return 0
     isone(val) && return 1
+    # Arithmetic on abstract integers, which packages with their own integer types extend.
+    return invokelatest(_extract_nontrivial_square, val, variant)
+end
+
+function _extract_nontrivial_square(val, variant)
     # sqrt(num//den) == sqrt(num*den)//den
     num, den = numerator(val), denominator(val)
     s, r = _split_perfect_square(widemul(num, den))

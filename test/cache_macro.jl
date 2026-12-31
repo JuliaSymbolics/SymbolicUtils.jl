@@ -33,16 +33,19 @@ end
     @test get_limit(f1) == 10
     SymbolicUtils.set_retain_fraction!(f1, 0.1)
     @test SymbolicUtils.get_retain_fraction(f1) == 0.1
-    SymbolicUtils.set_retain_fraction!(f1, 1.0)
+    SymbolicUtils.set_retain_fraction!(f1, 0.0)
     for i in 1:8
         xx = setmetadata(xx, Int, i)
         f1(xx)
         @test length(cache) == i + 2
     end
     xx = setmetadata(xx, Int, 9)
-    f1(xx)
-    @test length(cache) == 11
+    val = f1(xx)
+    @test length(cache) == 1
     @test stats.clears == 1
+    hits = stats.hits
+    @test f1(xx) === val
+    @test stats.hits == hits + 1
 
     hits = stats.hits
     misses = stats.misses

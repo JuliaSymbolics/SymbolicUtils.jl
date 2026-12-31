@@ -50,15 +50,13 @@ end
 @testset "fuzz StableIndex" begin
     for axes_tup in ((-3:2, 4:8), (0:3, -2:1, 1:5), (2:4, -2:-1, 0:2, 5:5), (-1:2, 4:7, 1:3, 0:2, -3:0))
         axes = collect(axes_tup)
-        for cartidx in CartesianIndices(axes_tup)
+        for (expected, cartidx) in enumerate(CartesianIndices(axes_tup))
             idx = collect(Tuple(cartidx))
             si = SymbolicUtils.StableIndex(idx)
 
-            cart_idx_truth = findfirst(isequal(cartidx), CartesianIndices(axes_tup))
-            lin_idx_truth = LinearIndices(axes_tup)[cart_idx_truth]
             lin_idx_generated = SymbolicUtils.as_linear_idx(axes_tup, si)
             lin_idx_shapevect = SymbolicUtils.as_linear_idx(SymbolicUtils.ShapeVecT(axes), si)
-            if lin_idx_generated == lin_idx_truth == lin_idx_shapevect
+            if lin_idx_generated == expected == lin_idx_shapevect
                 @test true
             else
                 @test_broken false
@@ -67,7 +65,7 @@ end
                     Broken StableIndex test:
                     - axes: $axes
                     - idx: $idx
-                    - lin_idx_truth: $lin_idx_truth
+                    - expected: $expected
                     - lin_idx_generated: $lin_idx_generated
                     - lin_idx_shapevect: $lin_idx_shapevect
                     """

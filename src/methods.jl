@@ -195,7 +195,7 @@ end
 )
 
 for f in vcat(diadic, [+, -, *, ^, Base.add_sum, Base.mul_prod])
-    f === hypot && continue
+    (f === hypot || f === hankelh1 || f === hankelh2) && continue
     @eval function promote_symtype(::$(typeof(f)), T::TypeT, S::TypeT)
         if T === S
             return T
@@ -277,6 +277,22 @@ for f in vcat(diadic, [+, -, *, ^, Base.add_sum, Base.mul_prod])
             return Complex{Real}
         else
             return promote_type(T, S)::TypeT
+        end
+    end
+end
+
+for f in (hankelh1, hankelh2)
+    @eval function promote_symtype(::$(typeof(f)), T::TypeT, S::TypeT)
+        P = promote_type_fast_path(T, S)
+        if P === Complex{Real}
+            return Complex{Real}
+        elseif P <: Complex
+            rT = P.parameters[1]::TypeT
+            return Complex{rT <: AbstractFloat ? rT : Real}::TypeT
+        elseif P <: AbstractFloat
+            return Complex{P}::TypeT
+        else
+            return Complex{Real}
         end
     end
 end
@@ -2372,6 +2388,11 @@ function _extract_perfect_square(x, variant)
     val < 0 && return nothing
     iszero(val) && return 0
     isone(val) && return 1
+    # Arithmetic on abstract integers, which packages with their own integer types extend.
+    return invokelatest(_extract_nontrivial_square, val, variant)
+end
+
+function _extract_nontrivial_square(val, variant)
     # sqrt(num//den) == sqrt(num*den)//den
     num, den = numerator(val), denominator(val)
     s, r = _split_perfect_square(widemul(num, den))

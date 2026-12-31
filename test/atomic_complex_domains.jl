@@ -8,6 +8,8 @@ using SymbolicUtils.Code: toexpr, fast_toexpr, NameState
 
 evalat(ex, bindings) = unwrap_const(substitute(ex, bindings; fold = Val(true)))
 
+struct FixedReal{N} <: Real end
+
 function count_expr_nodes(ex)
     ex isa Expr || return 1
     return 1 + sum(count_expr_nodes, ex.args; init = 0)
@@ -344,6 +346,33 @@ end
             @test promote_symtype(f, CT, CT) <: Complex
         end
     end
+
+    # Outer UnionAll type variables belonging to the component type must preserve the component domain.
+    T_rat = Complex{Rational{T}} where {T <: Integer}
+    s_rat = SymbolicUtils.Sym{SymReal}(:q_ua; type = T_rat)
+    s_int = SymbolicUtils.Sym{SymReal}(:q_ua; type = Complex{Integer})
+    @test symtype(s_rat) === Complex{Rational}
+    @test s_rat !== s_int
+    @test !isequal(s_rat, s_int)
+    @test isequal(substitute(s_rat, Dict(s_int => 1 + 2im)), s_rat)
+
+    @test symtype(SymbolicUtils.Term{SymReal}(identity, [s_rat]; type = T_rat)) === Complex{Rational}
+    @test symtype(
+        SymbolicUtils.Add{SymReal}(
+            0, SymbolicUtils.ACDict{SymReal}(s_rat => 1, z => 1); type = T_rat
+        )
+    ) === Complex{Rational}
+    @test symtype(
+        SymbolicUtils.Mul{SymReal}(
+            1, SymbolicUtils.ACDict{SymReal}(s_rat => 1, z => 1); type = T_rat
+        )
+    ) === Complex{Rational}
+    @test symtype(SymbolicUtils.Div{SymReal}(s_rat, z, false; type = T_rat)) === Complex{Rational}
+
+    T_fixed = Complex{FixedReal{N}} where {N}
+    s_fixed = SymbolicUtils.Sym{SymReal}(:f_ua; type = T_fixed)
+    @test symtype(s_fixed) === Complex{FixedReal}
+    @test symtype(SymbolicUtils.Term{SymReal}(identity, [s_fixed]; type = T_fixed)) === Complex{FixedReal}
     @test_throws ArgumentError SymbolicUtils.promote_shape(reim, SymbolicUtils.ShapeVecT((1:2,)))
 end
 

@@ -376,12 +376,10 @@ function has_complex_promotion(re_arg::BasicSymbolic, im_arg::BasicSymbolic)
     Ti = symtype(im_arg)
     Tr === Ti && return false
     if Tr === Int
-        (Ti === Real || Ti === Number) && return false
+        Ti === Real && return false
         (Ti <: AbstractFloat || Ti <: Rational) &&
             isconst(re_arg) && _iszero(unwrap_const(re_arg)) && return false
-    elseif Ti === Int && (Tr === Real || Tr === Number)
-        return false
-    elseif (Tr === Real && Ti === Number) || (Tr === Number && Ti === Real)
+    elseif Ti === Int && Tr === Real
         return false
     end
     return true
@@ -391,12 +389,27 @@ function can_expand_complex_term(args, shape)
     length(args) == 2 && isempty(shape) || return false
     re_arg, im_arg = args[1], args[2]
     isconst(re_arg) && isconst(im_arg) && return false
-    (symtype(re_arg) <: Real || symtype(re_arg) === Number) &&
-        (symtype(im_arg) <: Real || symtype(im_arg) === Number) || return false
+    symtype(re_arg) <: Real && symtype(im_arg) <: Real || return false
     !(isconst(im_arg) && _iszero(unwrap_const(im_arg))) || return false
     !is_negzero_const(re_arg) || return false
     !has_complex_promotion(re_arg, im_arg) || return false
     return true
+end
+
+"""
+    keep_complex_domain(expr, S)
+
+`expr`, with an explicit zero imaginary part if it is real while the expression it was expanded
+from had the complex symtype `S`. Otherwise `sqrt` of a negative result would throw.
+"""
+function keep_complex_domain(expr::BasicSymbolic{T}, @nospecialize(S))::BasicSymbolic{T} where {T}
+    S <: Complex && symtype(expr) <: Real || return expr
+    if isconst(expr)
+        val = unwrap_const(expr)
+        return _iszero(val) ? expr : Const{T}(complex(val))
+    end
+    type = promote_symtype(complex, symtype(expr), Int)
+    return BSImpl.Term{T}(complex, ArgsT{T}((expr, zero_of_vartype(T))); type)
 end
 
 function normalize_real_coeff(@nospecialize(c))
@@ -486,6 +499,8 @@ function _to_ppoly!(tab::PackedPolyTable{T}, expr::BasicSymbolic{T}, recurse::Bo
                     poly = f === (*) ? pmul(T, poly, argpoly) : padd(T, poly, argpoly)
                 end
                 return poly
+            elseif f === zero && length(args) == 1 && isempty(shape)
+                return pconst(T, _maybe_widen(0, widen))
             elseif f === complex && is_foldable_complex_literals(args, shape)
                 v1 = _maybe_widen(unwrap_const(args[1]), widen)
                 v2 = _maybe_widen(unwrap_const(args[2]), widen)

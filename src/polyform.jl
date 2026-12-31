@@ -155,6 +155,16 @@ function _has_bigfloat(x::BasicSymbolic)
     return iscall(x) && any(_has_bigfloat(arg) for arg in arguments(x))
 end
 
+"""
+Whether `complex(re, im)` terms are lowered to `re + im * im` in polynomial conversion, and
+whether any were.
+"""
+mutable struct ComplexLowering
+    const enabled::Bool
+    used::Bool
+end
+ComplexLowering(enabled::Bool) = ComplexLowering(enabled, false)
+
 function _retry_widened(f)
     try
         return f(false)
@@ -164,17 +174,17 @@ function _retry_widened(f)
     end
 end
 
-_to_poly!(::AbstractDict, ::AbstractDict, expr, ::Bool, widen::Bool, ::Base.RefValue{Bool} = Ref(false)) = MA.operate!(+, zeropoly(), _maybe_widen(expr, widen))
+_to_poly!(::AbstractDict, ::AbstractDict, expr, ::Bool, widen::Bool, ::ComplexLowering = ComplexLowering(true)) = MA.operate!(+, zeropoly(), _maybe_widen(expr, widen))
 function _to_poly!(
         poly_to_bs::AbstractDict,
         bs_to_poly::AbstractDict,
         expr::BasicSymbolic{T},
         recurse::Bool,
         widen::Bool,
-        has_complex::Base.RefValue{Bool} = Ref(false),
+        lowering::ComplexLowering = ComplexLowering(true),
     )::Union{PolyVarT, PolynomialT} where {T}
     return @match expr begin
-        BSImpl.Const(; val) => _to_poly!(poly_to_bs, bs_to_poly, val, recurse, widen, has_complex)
+        BSImpl.Const(; val) => _to_poly!(poly_to_bs, bs_to_poly, val, recurse, widen, lowering)
         BSImpl.Sym() => begin
             pvar = basicsymbolic_to_polyvar(bs_to_poly, expr)
             get!(poly_to_bs, pvar, expr)
@@ -186,7 +196,7 @@ function _to_poly!(
                     poly = zeropoly()
                     MA.operate!(+, poly, _maybe_widen(MA.copy_if_mutable(coeff), widen))
                     for (k, v) in dict
-                        tpoly = _to_poly!(poly_to_bs, bs_to_poly, k, recurse, widen, has_complex)
+                        tpoly = _to_poly!(poly_to_bs, bs_to_poly, k, recurse, widen, lowering)
                         cv = _maybe_widen(v, widen)
                         if tpoly isa PolyVarT
                             tpoly = tpoly * cv
@@ -202,10 +212,10 @@ function _to_poly!(
                     MA.operate!(*, poly, _maybe_widen(MA.copy_if_mutable(coeff), widen))
                     for (k, v) in dict
                         if v isa Real && safe_isinteger(v) && 0 <= v
-                            tpoly = _to_poly!(poly_to_bs, bs_to_poly, k, recurse, widen, has_complex)
+                            tpoly = _to_poly!(poly_to_bs, bs_to_poly, k, recurse, widen, lowering)
                             _isone(v) || (tpoly = tpoly^Int(v))
                         else
-                            tpoly = _to_poly!(poly_to_bs, bs_to_poly, k^v, recurse, widen, has_complex)
+                            tpoly = _to_poly!(poly_to_bs, bs_to_poly, k^v, recurse, widen, lowering)
                         end
                         MA.operate!(*, poly, tpoly isa PolynomialT ? tpoly : make_polynomial(PolyCoeffT[1], [MP.monomial(tpoly)]))
                     end
@@ -216,7 +226,7 @@ function _to_poly!(
         BSImpl.Term(; f, args, type, shape) => begin
             if f === (^) && isconst(args[2]) && (exp = unwrap_const(args[2]); exp isa Real) && safe_isinteger(exp) && 0 <= exp
                 base = args[1]
-                poly = _to_poly!(poly_to_bs, bs_to_poly, base, true, widen, has_complex)
+                poly = _to_poly!(poly_to_bs, bs_to_poly, base, true, widen, lowering)
                 if poly isa PolyVarT
                     _isone(exp) && return poly
                     return make_polynomial(PolyCoeffT[1], [MP.monomial([poly], [Int(exp)])])
@@ -224,32 +234,34 @@ function _to_poly!(
                 _isone(exp) || (poly = poly^Int(exp))
                 new_expr = from_poly(poly_to_bs, poly)
                 if !isequal(expr, new_expr)
-                    poly = _to_poly!(poly_to_bs, bs_to_poly, from_poly(poly_to_bs, poly), recurse, widen, has_complex)
+                    poly = _to_poly!(poly_to_bs, bs_to_poly, from_poly(poly_to_bs, poly), recurse, widen, lowering)
                 end
                 return poly
             elseif f === (*) || f === (+)
                 arg1, restargs = Iterators.peel(args)
-                poly = _to_poly!(poly_to_bs, bs_to_poly, arg1, true, widen, has_complex)
+                poly = _to_poly!(poly_to_bs, bs_to_poly, arg1, true, widen, lowering)
                 if !(poly isa PolynomialT)
                     _poly = zeropoly()
                     MA.operate!(+, _poly, poly)
                     poly = _poly
                 end
                 for arg in restargs
-                    argpoly = _to_poly!(poly_to_bs, bs_to_poly, arg, true, widen, has_complex)
+                    argpoly = _to_poly!(poly_to_bs, bs_to_poly, arg, true, widen, lowering)
                     if f === (*) && !(argpoly isa PolynomialT)
                         argpoly = make_polynomial(PolyCoeffT[1], [MP.monomial(argpoly)])
                     end
                     MA.operate!(f, poly, argpoly)
                 end
                 return poly
+            elseif f === zero && length(args) == 1 && isempty(shape)
+                return zeropoly()
             elseif f === complex && is_foldable_complex_literals(args, shape) &&
                     isfinite(unwrap_const(args[1])) && isfinite(unwrap_const(args[2]))
                 v1 = _maybe_widen(unwrap_const(args[1]), widen)
                 v2 = _maybe_widen(unwrap_const(args[2]), widen)
                 return MA.operate!(+, zeropoly(), complex(v1, v2))
-            elseif f === complex && can_expand_complex_term(args, shape)
-                im_part = _to_poly!(poly_to_bs, bs_to_poly, args[2], recurse, widen, has_complex)
+            elseif f === complex && lowering.enabled && can_expand_complex_term(args, shape)
+                im_part = _to_poly!(poly_to_bs, bs_to_poly, args[2], recurse, widen, lowering)
                 if !(im_part isa PolyVarT) && iszero(im_part)
                     if recurse
                         re_expanded = expand(args[1])
@@ -260,8 +272,8 @@ function _to_poly!(
                     get!(poly_to_bs, pvar, expr)
                     return pvar
                 end
-                re = _to_poly!(poly_to_bs, bs_to_poly, args[1], recurse, widen, has_complex)
-                has_complex[] = true
+                re = _to_poly!(poly_to_bs, bs_to_poly, args[1], recurse, widen, lowering)
+                lowering.used = true
                 im_coeff = _maybe_widen(im, widen)
                 if im_part isa PolyVarT
                     im_part = im_part * im_coeff
@@ -286,7 +298,7 @@ function _to_poly!(
         end
         BSImpl.Div(; num, den, type, shape) => begin
             if isconst(den)
-                npoly = _to_poly!(poly_to_bs, bs_to_poly, num, recurse, widen, has_complex)
+                npoly = _to_poly!(poly_to_bs, bs_to_poly, num, recurse, widen, lowering)
                 den = _maybe_widen(unwrap_const(den), widen)
                 if npoly isa PolyVarT
                     coeff = den isa Integer ? safe_div(1, den) : (1 / den)
@@ -366,7 +378,8 @@ function expand(expr::BasicSymbolic{T}, recurse = true)::BasicSymbolic{T} where 
         tab = PackedPolyTable{T}()
         partial_poly = _to_ppoly!(tab, expr, recurse, widen)
         widen && _narrow_ppoly!(partial_poly, _has_bigfloat(expr))
-        _from_ppoly(tab, partial_poly)
+        res = _from_ppoly(tab, partial_poly)
+        tab.has_complex_term ? keep_complex_domain(res, symtype(expr)) : res
     end
 end
 expand(x, _...) = x
@@ -638,15 +651,18 @@ function cancel_gcd_polys(p1, p2)
     return qs
 end
 
-function _simplify_div(num::BasicSymbolic{T}, den::BasicSymbolic{T}, widen::Bool) where {T <: SymVariant}
+function _simplify_div(
+        num::BasicSymbolic{T}, den::BasicSymbolic{T}, widen::Bool,
+        lowering::ComplexLowering = ComplexLowering(true),
+    ) where {T <: SymVariant}
     poly_to_bs = Dict{PolyVarT, BasicSymbolic{T}}()
     bs_to_poly = Dict{BasicSymbolic{T}, PolyVarT}()
-    has_complex = Ref(false)
-    partial_poly1 = _to_poly!(poly_to_bs, bs_to_poly, num, false, widen, has_complex)
-    partial_poly2 = _to_poly!(poly_to_bs, bs_to_poly, den, false, widen, has_complex)
+    partial_poly1 = _to_poly!(poly_to_bs, bs_to_poly, num, false, widen, lowering)
+    partial_poly2 = _to_poly!(poly_to_bs, bs_to_poly, den, false, widen, lowering)
     qs = nothing
-    if (has_nonzero_imag(partial_poly1) || has_nonzero_imag(partial_poly2)) &&
-            all_exact_coeffs(partial_poly1) && all_exact_coeffs(partial_poly2)
+    lifted = (has_nonzero_imag(partial_poly1) || has_nonzero_imag(partial_poly2)) &&
+        all_exact_coeffs(partial_poly1) && all_exact_coeffs(partial_poly2)
+    if lifted
         l1 = lift_complex_poly(partial_poly1, IMAG_POLYVAR)
         l2 = lift_complex_poly(partial_poly2, IMAG_POLYVAR)
         lqs = cancel_gcd_polys(l1, l2)
@@ -655,14 +671,16 @@ function _simplify_div(num::BasicSymbolic{T}, den::BasicSymbolic{T}, widen::Bool
                 unlift_complex_poly(lqs[1], IMAG_POLYVAR),
                 unlift_complex_poly(lqs[2], IMAG_POLYVAR),
             )
-        elseif has_complex[]
-            return num, den
         end
     end
-    if qs === nothing
+    if qs === nothing && !(lifted && lowering.used)
         qs = cancel_gcd_polys(partial_poly1, partial_poly2)
     end
-    qs === nothing && return num, den
+    if qs === nothing
+        # Using `im^2 == -1` can hide a common factor that contains a `complex` term.
+        lowering.used && return _simplify_div(num, den, widen, ComplexLowering(false))
+        return num, den
+    end
     partial_poly1, partial_poly2 = qs
     partial_poly1 = _canonicalize_poly(partial_poly1)
     partial_poly2 = _canonicalize_poly(partial_poly2)
@@ -671,8 +689,12 @@ function _simplify_div(num::BasicSymbolic{T}, den::BasicSymbolic{T}, widen::Bool
         partial_poly1 = _narrow_coeffs(partial_poly1, keep_big)
         partial_poly2 = _narrow_coeffs(partial_poly2, keep_big)
     end
-    if has_complex[]
-        return from_poly_complex(poly_to_bs, partial_poly1), from_poly_complex(poly_to_bs, partial_poly2)
+    if lowering.used
+        new_num = from_poly_complex(poly_to_bs, partial_poly1)
+        new_den = from_poly_complex(poly_to_bs, partial_poly2)
+        # A complex denominator can cancel the complex part of the numerator, a real one cannot.
+        symtype(den) <: Real && (new_num = keep_complex_domain(new_num, symtype(num)))
+        return new_num, new_den
     end
     return from_poly(poly_to_bs, partial_poly1), from_poly(poly_to_bs, partial_poly2)
 end

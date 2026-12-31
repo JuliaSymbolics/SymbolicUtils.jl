@@ -652,3 +652,34 @@ end
     )
     @test tp14.bytes < 5 * tp6.bytes
 end
+
+@testset "complex terms keep their domain, components and cancellation" begin
+    cterm(re, im; type) = Term{SymReal}(complex, SymbolicUtils.ArgsT{SymReal}((re, im)); type)
+    evaluate(ex, vars, vals) = eval(SymbolicUtils.Code.toexpr(SymbolicUtils.Code.Func(vars, [], ex)))
+    call(ex, vars, vals) = Base.invokelatest(evaluate(ex, vars, vals), vals...)
+
+    # The imaginary parts cancel, but the result stays in the domain of `sqrt`
+    @syms x::Float64 y::Float64
+    q = term(+, cterm(x, y; type = ComplexF64), cterm(x, -y; type = ComplexF64); type = ComplexF64)
+    @test symtype(expand(q)) <: Complex
+    @test call(expand(q), [x, y], (-2.0, 3.0)) == -4.0
+    @test call(expand(term(sqrt, q; type = ComplexF64)), [x, y], (-2.0, 3.0)) ≈ 2.0im
+    @test unwrap_const(expand(q - 2 * cterm(x, 0.0 * x + y; type = ComplexF64) + 2im * y)) == 0
+
+    # `Number` operands may be bound to complex values or infinities, so they stay opaque
+    @syms r::Number s::Number d::Real
+    c = cterm(r, s; type = Complex{Real})
+    for ex in (expand(c), simplify_fractions((c * d + c) / (d + 1)))
+        @test isequal(ex, c)
+        for vals in ((2.0, Inf), (2.0, 3.0), (-0.0, 0.0))
+            @test isequal(call(ex, [r, s], vals), complex(vals...))
+        end
+    end
+
+    # A common factor that contains a complex term still cancels
+    @syms a::Int64 b::Int64
+    t = cterm(a, b; type = Complex{Int64})
+    @test isequal(simplify_fractions((t^2 + t) / (t + 1)), t)
+    @test isequal(simplify_fractions((a * t + t) / (a + 1)), t)
+    @test unwrap_const(simplify_fractions((t + 1) / (a + im * b + 1))) == 1
+end

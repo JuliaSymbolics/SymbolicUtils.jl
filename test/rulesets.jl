@@ -184,9 +184,9 @@ end
     )
     @eqtest simplify(c_zero) == Term{SymReal}(complex, SymbolicUtils.ArgsT{SymReal}((Const{SymReal}(0), x)); type = Complex{Real})
     @eqtest unwrap_const(simplify(c_zero - 1im * x; expand = true)) == 0
-    c_pair = Term{SymReal}(complex, SymbolicUtils.ArgsT{SymReal}((b, x)); type = Complex{Real})
+    c_pair = Term{SymReal}(complex, SymbolicUtils.ArgsT{SymReal}((x^2, x)); type = Complex{Real})
     @eqtest simplify(c_pair) == c_pair
-    @eqtest unwrap_const(simplify(c_pair - (b + im * x); expand = true)) == 0
+    @eqtest unwrap_const(simplify(c_pair - (x^2 + im * x); expand = true)) == 0
     @eqtest simplify(x - y) == x + -1 * y
     @eqtest simplify(x - sin(y)) == x + -1 * sin(y)
     @eqtest simplify(-sin(x)) == -1 * sin(x)

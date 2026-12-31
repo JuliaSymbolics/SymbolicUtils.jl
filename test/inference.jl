@@ -162,18 +162,8 @@ end
 end
 
 @testset "`simplify`" begin
-    function random_term(len; atoms, funs, fallback_atom = 1)
-        xs = rand(atoms, len)
-        while length(xs) > 1
-            xs = map(Iterators.partition(xs, 2)) do xy
-                x = xy[1]; y = get(xy, 2, fallback_atom)
-                rand(funs)(x, y)
-            end
-        end
-        xs[]
-    end
-    ex1 = random_term(10, atoms = [a, b, c, d, a^(-1), b^(-1), 1, 2.0], funs = [+, *])
-    ex2 = random_term(10, atoms = [a, b, c, d, a^(-1), b^(-1), 1, 2.0], funs = [/, *])
+    ex1 = (a + 1) * (b + 2.0) + (a^(-1) + c) * (b^(-1) + d)
+    ex2 = ((a * 2.0) / (b * c)) * ((a^(-1) * d) / (b^(-1) * c))
     @test_nowarn @inferred simplify(ex1; simplify_fractions = true)
     @test_nowarn @inferred simplify(ex2; simplify_fractions = true)
     @test_nowarn @inferred simplify(ex1; simplify_fractions = false)

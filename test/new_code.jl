@@ -130,7 +130,7 @@ test_repr(a, b) = @test repr(Base.remove_linenums!(a)) == repr(Base.remove_linen
     @test operation(newsym) === (+) && issetequal(arguments(newsym), [x(t + 1), x(t), a, b])
     @test fexpr1 != fexpr2
 
-    fexpr = Code.fast_toexpr(Func([], [], :(rand()), [Expr(:meta, :inline)]), ir, Dict())
+    fexpr = Code.fast_toexpr(Func([], [], :(one(Float64)), [Expr(:meta, :inline)]), ir, Dict())
     @test any(isequal(Expr(:meta, :inline)), fexpr.args[2].args)
 
     ex = Code.fast_toexpr(Func([DestructuredArgs([x, x(t)], :state, inbounds = true)], [], x(t + 1) + x(t)), ir, Dict())
@@ -1019,9 +1019,9 @@ end
         w[3:3, 2:2] => [z[1];;]
         w[3:3, 3:3] => [z'z;;]
     end
-    xv = rand(3)
-    yv = rand(3)
-    zv = rand(3)
+    xv = [0.25, -1.5, 2.0]
+    yv = [3.0, 0.5, -0.75]
+    zv = [-0.5, 2.5, 1.25]
     expected = eval(
         quote
             let x = $xv, y = $yv, z = $zv

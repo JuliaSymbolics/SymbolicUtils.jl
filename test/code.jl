@@ -102,7 +102,7 @@ end
     @test operation(newsym) === (+) && issetequal(arguments(newsym), [x(t + 1), x(t), a, b])
     @test fexpr1 != fexpr2
 
-    fexpr = toexpr(Func([], [], :(rand()), [Expr(:meta, :inline)]))
+    fexpr = toexpr(Func([], [], :(one(Float64)), [Expr(:meta, :inline)]))
     @test any(isequal(Expr(:meta, :inline)), fexpr.args[2].args)
 
     ex = toexpr(Func([DestructuredArgs([x, x(t)], :state, inbounds = true)], [], x(t + 1) + x(t)))
@@ -705,7 +705,7 @@ end
 end
 
 @testset "`create_array` with `ReshapedArray`" begin
-    v = rand(5)
+    v = [0.25, -0.5, 0.75, -1.0, 1.25]
     r = reshape(view(v, 1:4), 2, 2)
     @test r isa Base.ReshapedArray
     a = Code.create_array(typeof(r), nothing, Val(2), Val((2, 2)), r...)

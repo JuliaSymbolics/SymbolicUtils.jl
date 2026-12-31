@@ -38,9 +38,9 @@ end
     end
 
     @testset "codegen" begin
-        xv = rand(3)
-        yv = rand(3)
-        zv = rand(3)
+        xv = [0.25, -1.5, 2.0]
+        yv = [3.0, 0.5, -0.75]
+        zv = [-0.5, 2.5, 1.25]
         truev = eval(
             quote
                 let x = $xv, y = $yv, z = $zv

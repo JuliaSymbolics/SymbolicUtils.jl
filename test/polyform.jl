@@ -1,6 +1,6 @@
 using SymbolicUtils: Term, symtype, unwrap_const, Add, Mul
 using Test, SymbolicUtils
-import Random
+using StableRNGs: StableRNG
 
 include("utils.jl")
 
@@ -306,7 +306,7 @@ end
         end
     end
 
-    rng = Random.MersenneTwister(1139)
+    rng = StableRNG(1139)
     rpoly(n) = sum(rand(rng, -20:20) * x^i for i in 0:n) + x^(n + 1)
     for _ in 1:30
         k = rand(rng, -4:4)

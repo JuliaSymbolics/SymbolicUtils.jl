@@ -23,6 +23,9 @@ if GROUP == "Core"
                 # fails differently in Pkg.test locally, and is fine when run as a script.
                 # @safetestset "Precompilation" begin include("precompilation.jl") end
             end
+            @safetestset "Invalidations" begin
+                include("invalidations.jl")
+            end
             @safetestset "Basics" begin
                 include("basics.jl")
             end

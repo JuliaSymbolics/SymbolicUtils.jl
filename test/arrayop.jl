@@ -594,3 +594,18 @@ end
     fn = Func([x, y], [], outer)
     @test Base.invokelatest(eval(Code.fast_toexpr(fn, SymbolicUtils.IRStructure{SymReal}(), Dict{Any, Any}())), xs, ys) ≈ atan.(row_sums, sum(row_sums))
 end
+
+# A reducer whose first term is transformed as well: the sum of squared magnitudes.
+struct SquaredNorm end
+(::SquaredNorm)(a, b) = a + abs2(b)
+Base.reduce_first(::SquaredNorm, x::SymbolicUtils.BasicSymbolic) = abs2(x)
+
+@testset "a custom reducer's `reduce_first` applies to the first term" begin
+    @syms i j
+    for (row, expected) in (([3 + 4im], 25), ([3 + 4im, 5 + 12im], 194))
+        values = Const{SymReal}(permutedims(row))
+        norms = @arrayop (i,) values[i, j] reduce = SquaredNorm()
+        @test isequal(SymbolicUtils.unwrap_const(substitute(norms[1], Dict(); fold = Val(true))), expected)
+        @test isequal(SymbolicUtils.unwrap_const(only(SymbolicUtils.scalarize(norms))), expected)
+    end
+end

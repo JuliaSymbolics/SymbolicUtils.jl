@@ -135,6 +135,75 @@ function __sorted_args(x::BasicSymbolic{T})::ROArgsT{T} where {T}
     end
 end
 
+struct _StructuralKey{F}
+    atom_key::F
+    memo::IdDict{BasicSymbolic, Tuple}
+end
+
+"""
+    sorted_arguments(x::BasicSymbolic, atom_key)
+
+Order the operands of a commutative sum or product by degree. Break ties by
+comparing the operations and arguments recursively. Symbols compare by name.
+A nested commutative sum or product has the same key for every permutation of
+its arguments. Other calls retain their argument order.
+
+For literals and non-symbolic operations, `atom_key(value, key_of)` supplies
+the comparison key. A callback can use `key_of(field)` to include a field in
+its key. This uses the same ordering and per-sort cache as an ordinary
+argument. Use `key_of` only during the sort and recurse only into components
+of the value. A callback for a literal can ignore its second argument.
+
+Keys returned by `atom_key` must be mutually orderable by `isless`. Use
+stable, distinct keys for atoms whose relative order matters. Operands with equal
+structural keys retain their input order.
+
+Keys are computed only to break ties and are cached for this call, so the
+callback can use context such as the names assigned by a code generator.
+"""
+function TermInterface.sorted_arguments(x::BasicSymbolic{T}, atom_key::F)::ROArgsT{T} where {T, F}
+    args = arguments(x)
+    if !isaddmul(x)
+        return args
+    end
+    degree_lt = isadd(x) ? monomial_lt : isless
+    key_of = Ref{_StructuralKey{F}}()
+    function before(a, b)
+        da, db = get_degrees(a), get_degrees(b)
+        if degree_lt(da, db)
+            return true
+        elseif degree_lt(db, da)
+            return false
+        elseif length(da) != length(db)
+            # monomial_lt treats a proper prefix as a tie at equal total degree.
+            return length(da) < length(db)
+        end
+        if !isassigned(key_of)
+            key_of[] = _StructuralKey(atom_key, IdDict{BasicSymbolic, Tuple}())
+        end
+        key = key_of[]
+        return isless(key(a), key(b))
+    end
+    return ROArgsT{T}(sort!(copy(parent(args)); lt = before))
+end
+
+(key_of::_StructuralKey)(x) = (:atom, key_of.atom_key(x, key_of))
+
+function (key_of::_StructuralKey)(x::BasicSymbolic)
+    if isconst(x)
+        return key_of(unwrap_const(x))
+    elseif !iscall(x)
+        return (:symbol, getname(x))
+    end
+    return get!(key_of.memo, x) do
+        children = Tuple[key_of(a) for a in arguments(x)]
+        if isaddmul(x)
+            sort!(children)
+        end
+        return (:term, key_of(operation(x)), children)
+    end
+end
+
 @inline function _get_cached_arguments(cache::ArgsCacheT{T}) where {T}
     return @atomic :acquire cache.value
 end

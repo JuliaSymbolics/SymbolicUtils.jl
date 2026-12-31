@@ -17,24 +17,26 @@ using SymbolicUtils: BasicSymbolic
 ChainRulesCore.@non_differentiable (f::BasicSymbolic)(args::BasicSymbolic...)
 
 # One tangent per primal argument (f, A, T, Val{nd}, Val{dims}, elems...); N static so the pullback infers.
-function rrule(::typeof(Code.create_array), A::Type{<:AbstractArray}, T, u::Val{j}, d::Val{dims},
-               elems::Vararg{Any,N}) where {dims, j, N}
-  y = Code.create_array(A, T, u, d, elems...)
-  function create_array_pullback(Δ)
-    dx = unthunk(Δ)
-    (NoTangent(), NoTangent(), NoTangent(), NoTangent(), NoTangent(), ntuple(i -> dx[i], Val(N))...)
-  end
-  y, create_array_pullback
+function rrule(
+        ::typeof(Code.create_array), A::Type{<:AbstractArray}, T, u::Val{j}, d::Val{dims},
+        elems::Vararg{Any, N}
+    ) where {dims, j, N}
+    y = Code.create_array(A, T, u, d, elems...)
+    function create_array_pullback(Δ)
+        dx = unthunk(Δ)
+        return (NoTangent(), NoTangent(), NoTangent(), NoTangent(), NoTangent(), ntuple(i -> dx[i], Val(N))...)
+    end
+    return y, create_array_pullback
 end
 
 function rrule(::typeof(SymbolicUtils.array_literal), sz::NTuple{D, Int}, elems::Vararg{Any, N}) where {D, N}
-  y = SymbolicUtils.array_literal(sz, elems...)
-  project = ntuple(i -> ProjectTo(elems[i]), Val(N))
-  function array_literal_pullback(Δ)
-    dx = unthunk(Δ)
-    ntuple(i -> i <= 2 ? NoTangent() : project[i - 2](dx[i - 2]), Val(N + 2))
-  end
-  y, array_literal_pullback
+    y = SymbolicUtils.array_literal(sz, elems...)
+    project = ntuple(i -> ProjectTo(elems[i]), Val(N))
+    function array_literal_pullback(Δ)
+        dx = unthunk(Δ)
+        return ntuple(i -> i <= 2 ? NoTangent() : project[i - 2](dx[i - 2]), Val(N + 2))
+    end
+    return y, array_literal_pullback
 end
 
 end

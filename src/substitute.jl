@@ -86,7 +86,7 @@ Clear the cached values associated with `subst`. See the documentation of
 [`SymbolicUtils.Substituter`](@ref) for more details.
 """
 function clear_cache!(subst::DefaultSubstituter)
-    empty!(subst.cache)
+    return empty!(subst.cache)
 end
 
 """
@@ -141,10 +141,10 @@ end
     return DefaultSubstituter{Fold}(d, filter, infer_vartype(d))
 end
 @inline function DefaultSubstituter{Fold}(d::Pair, filter::F) where {Fold, F}
-    DefaultSubstituter{Fold}(OrderedDict(d), filter)
+    return DefaultSubstituter{Fold}(OrderedDict(d), filter)
 end
 @inline function DefaultSubstituter{Fold}(d::AbstractArray{<:Pair}, filter::F) where {Fold, F}
-    DefaultSubstituter{Fold}(OrderedDict(d), filter)
+    return DefaultSubstituter{Fold}(OrderedDict(d), filter)
 end
 
 function (s::Substituter)(ex)
@@ -152,7 +152,7 @@ function (s::Substituter)(ex)
 end
 
 function (s::Substituter)(ex::AbstractArray)
-    [s(x) for x in ex]
+    return [s(x) for x in ex]
 end
 
 function (s::Substituter)(ex::SparseMatrixCSC)
@@ -290,7 +290,7 @@ end
 
 function combine_fold(::Type{T}, op, args::Union{ROArgsT{T}, ArgsT{T}}, meta::MetadataT, can_fold::Bool) where {T}
     @nospecialize op args meta
-    if can_fold
+    return if can_fold
         if length(args) == 1
             Const{T}(op(unwrap_const(args[1])))
         elseif length(args) == 2
@@ -319,7 +319,7 @@ the operation (preventing substitution within operator calls), and `true` otherw
 - `Bool`: `false` if the expression should not be substituted into, `true` otherwise.
 """
 @inline function default_substitute_filter(ex::BasicSymbolic{T}) where {T}
-    @match ex begin
+    return @match ex begin
         BSImpl.Term(; f) && if f isa Operator end => false
         BSImpl.Term(; f) && if f isa BasicSymbolic{T} end => is_function_symbolic(f)
         _ => true
@@ -342,7 +342,7 @@ julia> substitute(1+sqrt(y), Dict(y => 2), fold=Val(false))
 1 + sqrt(2)
 ```
 """
-function substitute(expr, dict; fold::Val{Fold}=Val{false}(), filterer=default_substitute_filter) where {Fold}
+function substitute(expr, dict; fold::Val{Fold} = Val{false}(), filterer = default_substitute_filter) where {Fold}
     # This is kind of ugly (inlines some of the constructor logic of `DefaultSubstituter` but is needed to avoid runtime subtyping in
     # when calling this function. It makes a very big difference in runtime.
     d = dict isa AbstractDict ? dict : OrderedDict(dict)
@@ -376,6 +376,14 @@ function evaluate(expr; filterer = default_substitute_filter)
 end
 
 """
+    $(TYPEDSIGNATURES)
+
+Cache used by [`query`](@ref). Reusing one cache across multiple `query` call may skip
+subtrees. `empty!` the cache between unrelated expressions.
+"""
+const QueryCacheT{T} = Base.IdDict{BasicSymbolic{T}, Bool}
+
+"""
     $TYPEDSIGNATURES
 
 Recursively search an expression tree to determine if any subexpression satisfies a given
@@ -384,61 +392,64 @@ returns `true` for any node in the tree.
 
 # Arguments
 - `predicate::F`: A function that takes an expression and returns a `Bool`.
-- `expr::BasicSymbolic`: The expression to search.
+- `expr::BasicSymbolic{T}`: The expression to search.
 
 # Keyword Arguments
 - `recurse::G=iscall`: A function determining whether to recurse into a subexpression.
 - `default::Bool=false`: The default value to return if the expression is not a call or
   recursion is prevented.
+- `cache::QueryCacheT{T} = QueryCacheT{T}()`.
 
 # Returns
 - `Bool`: `true` if any subexpression satisfies the predicate, `false` otherwise.
 """
-function query(predicate::F, expr::BasicSymbolic{T}; recurse::G = iscall, default::Bool = false) where {F, G, T}
-    return _query(predicate, expr, recurse, default, nothing)
+function query(
+        predicate::F, expr::BasicSymbolic{T}; recurse::G = iscall, default::Bool = false,
+        cache::QueryCacheT{T} = QueryCacheT{T}()
+    ) where {F, G, T}
+    return _query(predicate, expr, recurse, default, cache)
 end
 query(predicate::F, expr; kw...) where {F} = predicate(expr)
 
-function _query(predicate::F, expr::BasicSymbolic{T}, recurse::G, default::Bool,
-        _seen::Union{Base.IdSet{BasicSymbolic{T}}, Nothing}) where {F, G, T}
+function _query(
+        predicate::F, expr::BasicSymbolic{T}, recurse::G, default::Bool,
+        seen::QueryCacheT{T}
+    ) where {F, G, T}
     predicate(expr) && return true
     iscall(expr) || return default
     recurse(expr) || return default
 
-    # A node in `seen` was already explored
-    # without ending the query, so revisiting cannot change the result.
-    if _seen === nothing
-        seen = Base.IdSet{BasicSymbolic{T}}()
-    else
-        seen = _seen
-        expr in seen && return false
-    end
-    push!(seen, expr)
+    cached = get(seen, expr, nothing)
+    cached isa Bool && return cached
 
-    return @match expr begin
+    result = false
+    @match expr begin
         BSImpl.Term(; f, args) => begin
             for arg in args
-                _query(predicate, arg, recurse, default, seen) && return true
+                result = _query(predicate, arg, recurse, default, seen)
+                result && break
             end
-            false
         end
         BSImpl.AddMul(; dict) => begin
             for arg in keys(dict)
-                _query(predicate, arg, recurse, default, seen) && return true
+                result = _query(predicate, arg, recurse, default, seen)
+                result && break
             end
-            false
         end
-        BSImpl.Div(; num, den) => _query(predicate, num, recurse, default, seen) || _query(predicate, den, recurse, default, seen)
+        BSImpl.Div(; num, den) => begin
+            result = _query(predicate, num, recurse, default, seen) || _query(predicate, den, recurse, default, seen)
+        end
         BSImpl.ArrayOp(; expr = inner_expr, term) => begin
-            _query(predicate, @something(term, inner_expr), recurse, default, seen)
+            result = _query(predicate, @something(term, inner_expr), recurse, default, seen)
         end
         BSImpl.ArrayMaker(; values) => begin
             for arg in values
-                _query(predicate, arg, recurse, default, seen) && return true
+                result = _query(predicate, arg, recurse, default, seen)
+                result && break
             end
-            false
         end
     end
+    return seen[expr] = result
 end
 _query(predicate::F, expr, recurse, default::Bool, _seen) where {F} = predicate(expr)
 
@@ -457,7 +468,7 @@ atomic if one of the following conditions is true:
   the case defined here: `x[i]` is atomic if `x` is.
 """
 function default_is_atomic(ex::BasicSymbolic{T}) where {T}
-    @match ex begin
+    return @match ex begin
         BSImpl.Sym(; name) => name !== IDXS_SYM
         BSImpl.Term(; f) && if f isa Operator end => true
         BSImpl.Term(; f) && if f isa BasicSymbolic{T} end => !is_function_symbolic(f)
@@ -540,10 +551,11 @@ function search_variables!(buffer, expr::Union{AbstractArray, AbstractSet}; kw..
     for el in expr
         search_variables!(buffer, unwrap(el); kw...)
     end
+    return
 end
 function search_variables!(buffer, expr::SparseMatrixCSC; kw...)
     _, _, V = findnz(expr)
-    search_variables!(buffer, V; kw...)
+    return search_variables!(buffer, V; kw...)
 end
 
 _default_buffer(::BasicSymbolic{T}) where {T} = OrderedSet{BasicSymbolic{T}}()
@@ -570,7 +582,7 @@ struct ArrayOpReduceCache{T}
 end
 
 function ArrayOpReduceCache{T}() where {T}
-    ArrayOpReduceCache{T}(RangesT{T}(), OrderedDict{BasicSymbolic{T}, Int}(), OrderedSet{BasicSymbolic{T}}(), StepRange{Int, Int}[])
+    return ArrayOpReduceCache{T}(RangesT{T}(), OrderedDict{BasicSymbolic{T}, Int}(), OrderedSet{BasicSymbolic{T}}(), StepRange{Int, Int}[])
 end
 
 function Base.empty!(x::ArrayOpReduceCache)
@@ -591,8 +603,8 @@ arrayop_reduce_caches(::Type{SafeReal}) = ARRAYOP_REDUCE_SAFEREAL[]
 # `Operator` terms, which the default filter skips) but not inside nested `ArrayOp`s,
 # whose indices are scoped separately.
 function arrayop_scope_filter(y)
-    @match y begin
-        BSImpl.ArrayOp(; output_idx=_) => false
+    return @match y begin
+        BSImpl.ArrayOp(; output_idx = _) => false
         _ => true
     end
 end
@@ -613,12 +625,15 @@ function _reduce_eliminated_idxs(expr::BasicSymbolic{T}, output_idx::OutIdxT{T},
         for i in collapsed
             push!(collapsed_ranges, new_ranges[i])
         end
-        return mapreduce(reduce, Iterators.product(collapsed_ranges...)) do iidxs
+        function term_at(iidxs)
             for (idx, ii) in zip(iidxs, collapsed)
                 subrules[ii] = idx
             end
             return substitute(new_expr, subrules; filterer = arrayop_scope_filter)::BasicSymbolic{T}
-        end::BasicSymbolic{T}
+        end
+        # The number of ranges is unknown, so inferring this `mapreduce` would depend on
+        # generic iteration and conversion methods, which packages extend.
+        return invokelatest(mapreduce, term_at, reduce, Iterators.product(collapsed_ranges...))::BasicSymbolic{T}
     finally
         push!(pool, empty!(cache))
     end
@@ -666,7 +681,7 @@ function reduce_eliminated_idxs(expr::BasicSymbolic{T}, output_idx::OutIdxT{T}, 
     elseif T === SafeReal
         return reduce_eliminated_idxs_2(expr, output_idx, wrapped, reduce)::BasicSymbolic{T}
     end
-    _unreachable()
+    return _unreachable()
 end
 
 """
@@ -694,7 +709,9 @@ scalarization_function(::typeof(+)) = _scalarize_add
 function _scalarize_add(f, x::BasicSymbolic{T}, ::Val{toplevel}) where {T, toplevel}
     @nospecialize f
     args = arguments(x)
-    reduce(+, map(unwrap_const ∘ Base.Fix2(scalarize, Val{toplevel}()), args))
+    scal_args = map(Base.Fix2(scalarize, Val{toplevel}()), args)
+    is_array_shape(shape(x)) || return add_worker(T, scal_args)
+    return mapreduce(unwrap_const, +, scal_args)
 end
 
 scalarization_function(::typeof(*)) = _scalarize_mul
@@ -704,10 +721,25 @@ function _scalarize_mul(f, x::BasicSymbolic{T}, ::Val{toplevel}) where {T, tople
     args = arguments(x)
     scal_args = map(Base.Fix2(scalarize, Val{toplevel}()), args)
     is_array_shape(shape(x)) || return mul_worker(T, scal_args)
-    is_array_shape(shape(args[1])) && return mapreduce(unwrap_const, *, scal_args)
+    matmul = (a, b) -> _scalarized_matmul(T, a, b)
+    is_array_shape(shape(args[1])) && return mapreduce(unwrap_const, matmul, scal_args)
     coeff = scal_args[1]
-    res = mapreduce(unwrap_const, *, @view(scal_args[2:end]))
+    res = mapreduce(unwrap_const, matmul, @view(scal_args[2:end]))
     return map(Base.Fix2(*, coeff), res)
+end
+
+# `*` adds the terms of each entry one at a time, which is quadratic in the inner dimension.
+function _scalarized_matmul(::Type{T}, a, b) where {T}
+    a isa Matrix && b isa VecOrMat && !isempty(a) && !isempty(b) && size(a, 2) == size(b, 1) || return a * b
+    res = Matrix{BasicSymbolic{T}}(undef, size(a, 1), size(b, 2))
+    terms = Vector{BasicSymbolic{T}}(undef, size(a, 2))
+    for j in axes(b, 2), i in axes(a, 1)
+        for k in axes(a, 2)
+            terms[k] = a[i, k] * b[k, j]
+        end
+        res[i, j] = add_worker(T, terms)
+    end
+    return b isa Vector ? vec(res) : res
 end
 
 scalarization_function(::typeof(broadcast)) = _scalarize_broadcast
@@ -738,7 +770,7 @@ function _scalarize_adjoint_transpose(f, x::BasicSymbolic{T}, ::Val{toplevel}) w
     elseif f === transpose
         return transpose(val)
     end
-    _unreachable()
+    return _unreachable()
 end
 
 scalarization_function(::typeof(/)) = _scalarize_rdiv
@@ -746,6 +778,10 @@ scalarization_function(::typeof(/)) = _scalarize_rdiv
 function _scalarize_rdiv(f, x::BasicSymbolic{T}, ::Val{toplevel}) where {T, toplevel}
     @nospecialize f
     args = arguments(x)
+    shden = shape(args[2])
+    if shden isa ShapeVecT && length(shden) == 2
+        return BasicSymbolic{T}[x[i] for i in eachindex(x)]
+    end
     num = scalarize(args[1], Val{toplevel}())
     den = scalarize(args[2], Val{toplevel}())
     shnum = shape(num)
@@ -782,7 +818,7 @@ scalarization_function(::Union{typeof(-), typeof(^)}) = _default_scalarize_array
 function _default_scalarize_array(f, x::BasicSymbolic{T}, ::Val{toplevel}) where {T, toplevel}
     @nospecialize f
     args = arguments(x)
-    if toplevel
+    return if toplevel
         f(map(unwrap_const, args)...)
     else
         f(map(unwrap_const ∘ Base.Fix2(scalarize, Val{toplevel}()), args)...)
@@ -793,10 +829,10 @@ function _default_scalarize(f, x::BasicSymbolic{T}, ::Val{toplevel}) where {T, t
     @nospecialize f
 
     sh = shape(x)
-    is_array_shape(sh) && return [x[idx] for idx in eachindex(x)]
+    is_array_shape(sh) && return indexed_elements(x)
 
     args = arguments(x)
-    if toplevel
+    return if toplevel
         f(map(unwrap_const, args)...)
     else
         f(map(unwrap_const ∘ scalarize, args)...)
@@ -822,7 +858,7 @@ end
 scalarization_function(::Type{ArrayOp{T}}) where {T} = _scalarize_arrayop
 
 function _scalarize_arrayop(_, x::BasicSymbolic{T}, ::Val{toplevel}) where {T, toplevel}
-    @match x begin
+    return @match x begin
         BSImpl.ArrayOp(; output_idx, expr, term, ranges, reduce, shape = sh) => begin
             subrules = OrderedDict()
             new_expr = reduce_eliminated_idxs(expr, output_idx, ranges, reduce)
@@ -873,25 +909,25 @@ scalarization_function(::Mapper) = _scalarize_arrayop
 scalarization_function(::Mapreducer) = _scalarize_arrayop
 
 function _scalarize_norm(_, x::BasicSymbolic{T}, ::Val{toplevel}) where {T, toplevel}
-    @match x begin
+    return @match x begin
         BSImpl.Term(; args) => begin
             if length(args) == 1
                 return sqrt(scalarize(sum(abs2, args[1]), Val{toplevel}())::BasicSymbolic{T})
             end
             @match args[2] begin
-                BSImpl.Const(;val) => begin
+                BSImpl.Const(; val) => begin
                     if val === Inf
                         return scalarize(mapreduce(abs, max, args[1]), Val{toplevel}())::BasicSymbolic{T}
                     elseif val === -Inf
                         return scalarize(mapreduce(abs, min, args[1]), Val{toplevel}())::BasicSymbolic{T}
                     elseif safe_isinteger(val::Number) && iseven(Int(val::Number))
                         exp = Int(val::Number)
-                        return (sum(scalarize(args[1], Val{toplevel}()) .^ args[2])) ^ (1 / args[2])
+                        return (sum(scalarize(args[1], Val{toplevel}()) .^ args[2]))^(1 / args[2])
                     else
-                        return (sum(abs.(scalarize(args[1], Val{toplevel}())) .^ args[2])) ^ (1 / args[2])
+                        return (sum(abs.(scalarize(args[1], Val{toplevel}())) .^ args[2]))^(1 / args[2])
                     end
                 end
-                _ => return (sum(scalarize(args[1], Val{toplevel}()) .^ args[2])) ^ (1 / args[2])
+                _ => return (sum(scalarize(args[1], Val{toplevel}()) .^ args[2]))^(1 / args[2])
             end
         end
     end
@@ -900,7 +936,9 @@ end
 scalarization_function(::typeof(LinearAlgebra.norm)) = _scalarize_norm
 
 function scalarize_uncache(v)
-    v isa SparseMatrixCSC && return copy(v)
+    # The element type is unknown, so packages with their own arrays or numbers can add
+    # methods that inferring this `copy` would depend on.
+    v isa SparseMatrixCSC && return invokelatest(copy, v)
     v isa AbstractArray && return collect(v)
     return v
 end
@@ -934,32 +972,45 @@ end
     scalarize_impl(x, v)
 end
 
+"""
+    $TYPEDSIGNATURES
+
+All elements of a symbolic array, as an array of symbolics. The type of `eachindex(x)` is
+unknown, so `invokelatest` keeps the caller independent of the array types packages add.
+"""
+indexed_elements(x::BasicSymbolic) = invokelatest(_indexed_elements, x)
+_indexed_elements(x) = [x[idx] for idx in eachindex(x)]
+
+function scalarize_sparse(::Type{T}, val::SparseMatrixCSC) where {T}
+    I, J, V = findnz(val)
+    return sparse(I, J, Const{T}.(V), size(val)...)
+end
+
 function scalarize_impl(x::BasicSymbolic{T}, ::Val{toplevel}) where {T, toplevel}
     sh = shape(x)
     sh isa Unknown && return x
-    @match x begin
+    return @match x begin
         BSImpl.Const(; val) => begin
             is_array_shape(sh) || return x
             if val isa SparseMatrixCSC
-                I, J, V = findnz(val)
-                V = Const{T}.(V)
-                return sparse(I, J, V, size(val)::NTuple{2, Int}...)
+                # `val` has an unknown element type, see `scalarize_uncache`.
+                return invokelatest(scalarize_sparse, T, val)
             else
                 return Const{T}.(val)
             end
         end
-        BSImpl.Sym(;) => is_array_shape(sh) ? [x[idx] for idx in eachindex(x)] : x
+        BSImpl.Sym() => is_array_shape(sh) ? indexed_elements(x) : x
         _ => begin
             f = operation(x)
             if f isa BasicSymbolic{T} || f isa Operator
-                return length(sh) == 0 ? x : [x[idx] for idx in eachindex(x)]
+                return length(sh) == 0 ? x : indexed_elements(x)
             end
             return scalarization_function(f)(f, x, Val{toplevel}())
         end
     end
 end
 function scalarize(arr::AbstractArray, v::Val{toplevel} = Val{false}()) where {toplevel}
-    map(Base.Fix2(scalarize, v), arr)
+    return map(Base.Fix2(scalarize, v), arr)
 end
 scalarize(x, _...) = x
 
@@ -967,7 +1018,25 @@ scalarization_function(::typeof(inv)) = _inv_scal
 
 function _inv_scal(::typeof(inv), x::BasicSymbolic{T}, ::Val{toplevel}) where {T, toplevel}
     sh = shape(x)
-    (sh isa ShapeVecT && !isempty(sh)) ? [x[idx] for idx in eachindex(x)] : x
+    return (sh isa ShapeVecT && !isempty(sh)) ? indexed_elements(x) : x
+end
+
+scalarization_function(::typeof(complex)) = _scalarize_complex
+
+function _scalarize_complex(::typeof(complex), x::BasicSymbolic{T}, ::Val{toplevel}) where {T, toplevel}
+    sh = shape(x)
+    is_array_shape(sh) && return indexed_elements(x)
+    args = arguments(x)
+    sargs = toplevel ? args : map(scalarize, args)
+    if all(a -> !(a isa BasicSymbolic) || isconst(a), sargs)
+        return Const{T}(complex(map(unwrap_const, sargs)...))
+    end
+    buf = ArgsT{T}()
+    sizehint!(buf, length(sargs))
+    for a in sargs
+        push!(buf, Const{T}(a))
+    end
+    return BSImpl.Term{T}(complex, buf; type = symtype(x), shape = sh)
 end
 
 scalarization_function(::typeof(LinearAlgebra.det)) = _det_scal
@@ -979,7 +1048,7 @@ function _det_scal(::typeof(LinearAlgebra.det), x::BasicSymbolic{T}, ::Val{tople
     sh = sh::ShapeVecT
     isempty(sh) && return x
     sarg = toplevel ? collect(arg) : scalarize(arg)
-    _det_scal(LinearAlgebra.det, T, sarg)
+    return _det_scal(LinearAlgebra.det, T, sarg)
 end
 
 function _det_scal(::typeof(LinearAlgebra.det), ::Type{T}, x::AbstractMatrix) where {T}
@@ -997,7 +1066,7 @@ scalarization_function(::typeof(getindex)) = _getindex_scal
 function _getindex_scal(::typeof(getindex), x::BasicSymbolic{T}, ::Val{toplevel}) where {T, toplevel}
     sh = shape(x)
     if length(sh) > 0
-        return [x[idx] for idx in eachindex(x)]
+        return indexed_elements(x)
     end
     args = MData.variant_getfield(x, BSImpl.Term, :args)
     idx = try
@@ -1006,7 +1075,21 @@ function _getindex_scal(::typeof(getindex), x::BasicSymbolic{T}, ::Val{toplevel}
         nothing
     end
     if idx !== nothing
-        return getindex(scalarize(args[1]), idx)
+        arr = args[1]
+        is_atomic_arr = @match arr begin
+            BSImpl.Sym() => true
+            BSImpl.Term(; f, args = op_args) =>
+                f isa BasicSymbolic{T} || (f isa Operator && length(op_args) != 1)
+            _ => false
+        end
+        is_atomic_arr && return x
+        scal = scalarize(arr)
+        sharr = shape(args[1])
+        if scal isa AbstractArray && sharr isa ShapeVecT
+            # `scal` is one-based even when `args[1]` has offset axes
+            return scal[as_linear_idx(sharr, idx)]
+        end
+        return getindex(scal, idx)
     end
 
     idxs = Iterators.map((-), Iterators.map(unwrap_const, Iterators.drop(args, 1)), Iterators.map(Base.Fix2((-), 1) ∘ first, shape(args[1])))
@@ -1020,11 +1103,15 @@ function _copy_broadcast!(::BroadcastBuffer{T}, bc::Broadcast.Broadcasted{SymBro
 end
 
 @noinline function _throw_unknown_shape_substitute_broadcast(arg)
-    throw(ArgumentError(LazyString(
-        "Broadcasting `substitute` over a symbolic array requires a known shape; got ",
-        arg, " with unknown shape. Scalarize or materialize the array first, or call ",
-        "`substitute` on a concrete `AbstractArray` of symbolic elements."
-    )))
+    throw(
+        ArgumentError(
+            LazyString(
+                "Broadcasting `substitute` over a symbolic array requires a known shape; got ",
+                arg, " with unknown shape. Scalarize or materialize the array first, or call ",
+                "`substitute` on a concrete `AbstractArray` of symbolic elements."
+            )
+        )
+    )
 end
 
 function _materialize_substitute_broadcast_arg(::Type{T}, arg::Broadcast.Broadcasted{SymBroadcast{T}}) where {T}
@@ -1061,15 +1148,19 @@ end
     return broadcast(substitute, _materialize_substitute_broadcast_arg(T, args[1]))
 end
 @inline function _eager_substitute_broadcast_args(::Type{T}, args::Tuple{A1, A2}) where {T, A1, A2}
-    return broadcast(substitute,
+    return broadcast(
+        substitute,
         _materialize_substitute_broadcast_arg(T, args[1]),
-        _materialize_substitute_broadcast_arg(T, args[2]))
+        _materialize_substitute_broadcast_arg(T, args[2])
+    )
 end
 @inline function _eager_substitute_broadcast_args(::Type{T}, args::Tuple{A1, A2, A3}) where {T, A1, A2, A3}
-    return broadcast(substitute,
+    return broadcast(
+        substitute,
         _materialize_substitute_broadcast_arg(T, args[1]),
         _materialize_substitute_broadcast_arg(T, args[2]),
-        _materialize_substitute_broadcast_arg(T, args[3]))
+        _materialize_substitute_broadcast_arg(T, args[3])
+    )
 end
 function _eager_substitute_broadcast_args(::Type{T}, args::Tuple) where {T}
     return broadcast(substitute, map(Base.Fix1(_materialize_substitute_broadcast_arg, T), args)...)

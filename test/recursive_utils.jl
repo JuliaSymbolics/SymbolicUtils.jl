@@ -30,7 +30,7 @@ end
     @syms x y
     expr = x / y
     # When both are constants, should fold
-    result = substitute(expr, Dict(x => 10, y => 2); fold=Val(true))
+    result = substitute(expr, Dict(x => 10, y => 2); fold = Val(true))
     # Just test that substitute works with fold parameter
     @test result isa BasicSymbolic{SymReal}
     @test isequal(unwrap_const(result), 5)
@@ -39,7 +39,7 @@ end
 @testset "Substitute with 3 args can_fold" begin
     @syms x y z
     expr = clamp(x, y, z)
-    result = substitute(expr, Dict(x => 5, y => 1, z => 10); fold=Val(true))
+    result = substitute(expr, Dict(x => 5, y => 1, z => 10); fold = Val(true))
     # Just test that substitute works with fold parameter
     @test result isa BasicSymbolic{SymReal}
     @test isequal(unwrap_const(result), 5)
@@ -52,7 +52,7 @@ end
     # Register the function with SymbolicUtils
     expr = Term{SymbolicUtils.SymReal}(f, [w, x, y, z]; type = Real, shape = SymbolicUtils.ShapeVecT())
     # Substitute all variables with constants
-    result = substitute(expr, Dict(w => 1, x => 2, y => 3, z => 4); fold=Val(true))
+    result = substitute(expr, Dict(w => 1, x => 2, y => 3, z => 4); fold = Val(true))
     # Just test that substitute works with fold parameter
     @test result isa BasicSymbolic{SymReal}
     @test isequal(unwrap_const(result), 10)
@@ -139,8 +139,8 @@ end
 
         det_scal = SymbolicUtils.scalarize(det_expr)
 
-        vals = reshape(1:(N*N), N, N)
-        @test det(vals) ≈ unwrap_const(substitute(det_scal, Dict(M => vals); fold = Val(true))) atol = 1e-16
+        vals = reshape(1:(N * N), N, N)
+        @test det(vals) ≈ unwrap_const(substitute(det_scal, Dict(M => vals); fold = Val(true))) atol = 1.0e-16
     end
 end
 
@@ -192,7 +192,7 @@ end
     expr = x + y * z
     # Use a custom filterer that blocks certain operations
     custom_filter = !isequal(y * z)
-    result = substitute(expr, Dict(z => 1); filterer=custom_filter, fold=Val(true))
+    result = substitute(expr, Dict(z => 1); filterer = custom_filter, fold = Val(true))
     @test isequal(result, expr)
 end
 
@@ -207,10 +207,26 @@ end
     @test result == false
 end
 
+@testset "query with reusable cache" begin
+    @syms x y z
+    expr = x + y + z
+    cache = SymbolicUtils.QueryCacheT{SymReal}()
+
+    # A failed query caches every node it explored.
+    @test !query(isequal(z^2), expr; cache)
+    @test haskey(cache, expr)
+
+    # Nodes already in the cache are treated as visited, so their subtrees
+    # are skipped on subsequent queries.
+    @test !query(isequal(x), expr; cache)
+    empty!(cache)
+    @test query(isequal(x), expr; cache)
+end
+
 @testset "query with ArrayOp and term field" begin
     @syms x[1:3]
     expr = 2 .* x
-    result = query(ex -> iscall(ex) && operation(ex) === broadcast, expr; default=false)
+    result = query(ex -> iscall(ex) && operation(ex) === broadcast, expr; default = false)
     @test result == true
 end
 
@@ -229,6 +245,17 @@ end
     @test isequal(truth, scal)
 end
 
+@testset "Scalarization of matmul matches `*` on the scalarized arrays" begin
+    @syms A[1:3, 1:3] B[1:3, 1:2] v[1:3]
+    K = [1.0 0.0 2.0; 0.0 0.0 0.0; 3.0 0.0 4.0]
+    w = [1.0, 0.0, 2.0]
+    @test isequal(scalarize(A * v), collect(A) * collect(v))
+    @test isequal(scalarize(A * B), collect(A) * collect(B))
+    @test isequal(scalarize(Const{SymReal}(K) * v), K * collect(v))
+    @test isequal(scalarize(A * Const{SymReal}(w)), collect(A) * w)
+    @test isequal(scalarize(Const{SymReal}(sparse(K)) * v), sparse(K) * collect(v))
+end
+
 @testset "Scalarization of array addition" begin
     @syms x[1:3] y[1:3] z[1:3]
     expr = x + y + z
@@ -239,8 +266,18 @@ end
     @test isequal(truth, scal)
 end
 
+@testset "Scalarization of a long sum" begin
+    @syms x[1:1000]
+    scalarize(sum(collect(x) .^ 3)) # warm up
+    expr = sum(collect(x) .^ 2)
+    res = @timed scalarize(expr)
+    @test res.value === expr
+    @test res.bytes < 10^7
+end
+
 @testset "Scalarization of array division" begin
-    @syms x y[1:2, 1:2] z[1:2]
+    @syms x s y[1:2, 1:2] z[1:2]
+    @test isequal(scalarize(s / x), s / x)
     expr = (y * z) / x
     scal = SymbolicUtils.scalarize(expr)
     @test scal isa Vector
@@ -253,6 +290,35 @@ end
     @test scal isa Vector
     @test length(scal) == 2
     @test isequal(scal, truth)
+end
+
+@testset "Scalarization of matrix right division" begin
+    @syms A[1:2, 1:2] B[1:2, 1:2] C[1:2, 1:2]
+    quotient = B / A
+    expected = [quotient[i, j] for i in 1:2, j in 1:2]
+    @test isequal(scalarize(quotient), expected)
+    @test isequal(scalarize(quotient[1, 2]), expected[1, 2])
+    product = scalarize(quotient * C)
+    @test isequal(product, [sum(expected[i, k] * C[k, j] for k in 1:2) for i in 1:2, j in 1:2])
+
+    @syms D[2:3, 1:2]
+    offset_quotient = D / A
+    @test isequal(scalarize(offset_quotient)[1, 1], offset_quotient[2, 1])
+    for i in 2:3, j in 1:2
+        @test isequal(scalarize(offset_quotient[i, j]), offset_quotient[i, j])
+        @test isequal(scalarize(D[i, j]), D[i, j])
+    end
+
+    @syms k v[1:2] a b c
+    row = a / [b, c]
+    entries = Dict(k => a, v[1] => b, v[2] => c)
+    @test isequal(substitute(scalarize(k / v), entries), [row[1, 1] row[1, 2]])
+    # `Number / Vector` has no method in Julia 1.10
+    if VERSION >= v"1.11"
+        vals = Dict(k => 2.0, v[1] => 3.0, v[2] => 2.0)
+        scal = substitute(scalarize(k / v), vals; fold = Val(true))
+        @test SymbolicUtils.unwrap_const.(scal) ≈ 2.0 / [3.0, 2.0]
+    end
 end
 
 @testset "Scalarization of ldiv" begin
@@ -325,4 +391,49 @@ end
     # symbolic array with unknown shape does reach the substitute broadcast rule,
     # it throws ArgumentError instead of building broadcast(substitute, ...).
     @test_throws Union{MethodError, ArgumentError} substitute.(Xarr, w => -w)
+end
+
+@testset "scalarize on scalar element of large atomic array" begin
+    @syms p[1:120, 1:325, 1:325]::Real
+    elem = p[1, 2, 3]
+    scalarize(elem) # warm up
+    res = @timed scalarize(elem)
+    @test res.value === elem
+    @test res.bytes < 10^6
+
+    @syms t::Real q(t)[1:120, 1:325, 1:325]::Real
+    qelem = q[1, 2, 3]
+    scalarize(qelem) # warm up
+    res_q = @timed scalarize(qelem)
+    @test res_q.value === qelem
+    @test res_q.bytes < 10^6
+end
+
+
+struct ScalarizeTestOp <: SymbolicUtils.Operator end
+function (::ScalarizeTestOp)(x::SymbolicUtils.BasicSymbolic{T}) where {T}
+    return SymbolicUtils.BSImpl.Term{T}(
+        ScalarizeTestOp(), SymbolicUtils.ArgsT{T}((x,));
+        type = symtype(x), shape = shape(x)
+    )
+end
+
+@testset "scalarize preserves canonical indexing for one-argument Operator arrays" begin
+    @syms x[1:3]::Real
+    op = ScalarizeTestOp()
+    opx = op(x)
+    raw = SymbolicUtils.term(getindex, opx, 1)
+    @test isequal(scalarize(raw), opx[1])
+end
+
+@testset "a scalarized array can be changed without changing the next result" begin
+    for original in ([1.0 0.0; 0.0 2.0], sparse([1.0 0.0; 0.0 2.0]))
+        constant = Const{SymReal}(copy(original))
+        first_result = scalarize(constant)
+        first_result[1, 1] = first_result[2, 2]
+        second_result = scalarize(constant)
+        @test typeof(second_result) == typeof(first_result)
+        @test all(i -> isequal(SymbolicUtils.unwrap_const(second_result[i]), original[i]), eachindex(original))
+        @test SymbolicUtils.unwrap_const(constant) == original
+    end
 end

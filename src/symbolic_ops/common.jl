@@ -2,44 +2,23 @@ const NonTreeSym = Union{BasicSymbolic{SymReal}, BasicSymbolic{SafeReal}}
 
 import Base: (+), (-), (*), (//), (/), (\), (^)
 
+const _NumericOrArrNumeric = Union{Number, AbstractArray{<:Number}}
+const _RatOrArrRat = Union{Rat, AbstractArray{<:Rat}}
+
 macro __generate_numeric_or_arrrnumeric_type()
     expr = Expr(:if)
     cur_expr = expr
-    push!(cur_expr.args, :(S === Number))
-    push!(cur_expr.args, true)
-    new_expr = Expr(:elseif)
-    push!(cur_expr.args, new_expr)
-    cur_expr = new_expr
-
-    push!(cur_expr.args, :(S === Real))
-    push!(cur_expr.args, true)
-    new_expr = Expr(:elseif)
-    push!(cur_expr.args, new_expr)
-    cur_expr = new_expr
-
-    push!(cur_expr.args, :(S === Vector{Number}))
-    push!(cur_expr.args, true)
-    new_expr = Expr(:elseif)
-    push!(cur_expr.args, new_expr)
-    cur_expr = new_expr
-
-    push!(cur_expr.args, :(S === Vector{Real}))
-    push!(cur_expr.args, true)
-    new_expr = Expr(:elseif)
-    push!(cur_expr.args, new_expr)
-    cur_expr = new_expr
-
-    push!(cur_expr.args, :(S === Matrix{Number}))
-    push!(cur_expr.args, true)
-    new_expr = Expr(:elseif)
-    push!(cur_expr.args, new_expr)
-    cur_expr = new_expr
-
-    push!(cur_expr.args, :(S === Matrix{Real}))
-    push!(cur_expr.args, true)
-    new_expr = Expr(:elseif)
-    push!(cur_expr.args, new_expr)
-    cur_expr = new_expr
+    for T in (
+            Number, Real, Complex{Real},
+            Vector{Number}, Vector{Real}, Vector{Complex{Real}},
+            Matrix{Number}, Matrix{Real}, Matrix{Complex{Real}},
+        )
+        push!(cur_expr.args, :(S === $T))
+        push!(cur_expr.args, true)
+        new_expr = Expr(:elseif)
+        push!(cur_expr.args, new_expr)
+        cur_expr = new_expr
+    end
 
     i = 0
 
@@ -55,17 +34,17 @@ macro __generate_numeric_or_arrrnumeric_type()
             cur_expr = new_expr
         end
     end
-    push!(cur_expr.args, :(S <: Union{Number, AbstractArray{<:Number}}))
+    push!(cur_expr.args, :(S <: _NumericOrArrNumeric))
 
     return esc(expr)
 end
 
 function _numeric_or_arrnumeric_type(@nospecialize(S::TypeT))
-    @__generate_numeric_or_arrrnumeric_type
+    return @__generate_numeric_or_arrrnumeric_type
 end
 
 function _numeric_or_arrnumeric_symtype(x)
-    if x isa Array{<:BasicSymbolic}
+    return if x isa Array{<:BasicSymbolic}
         all(_numeric_or_arrnumeric_symtype, x)
     else
         _numeric_or_arrnumeric_type(symtype(x))
@@ -88,16 +67,16 @@ macro __generate_rational_or_arrrational_type()
             cur_expr = new_expr
         end
     end
-    push!(cur_expr.args, :(S <: Union{Rat, AbstractArray{<:Rat}}))
+    push!(cur_expr.args, :(S <: _RatOrArrRat))
     return esc(expr)
 end
 
 function _rational_or_arrrational_type(@nospecialize(S::TypeT))
-    @__generate_rational_or_arrrational_type
+    return @__generate_rational_or_arrrational_type
 end
 
 function _rational_or_arrrational_symtype(x)
-    if x isa Array{<:BasicSymbolic}
+    return if x isa Array{<:BasicSymbolic}
         all(_rational_or_arrrational_symtype, x)
     else
         _rational_or_arrrational_type(symtype(x))

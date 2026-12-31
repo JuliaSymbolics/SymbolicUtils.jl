@@ -248,7 +248,7 @@ end
 @testset "real on symbolic" begin
     @syms z::Complex{Float64}
     r = real(z)
-    @test symtype(r) == Real
+    @test symtype(r) == Float64
 
     @syms x::Real
     @test real(x) === x
@@ -783,7 +783,7 @@ end
     @test SymbolicUtils.promote_symtype(tuple, Real) == Tuple{Real}
     @test SymbolicUtils.promote_symtype(tuple, Real, Int) == Tuple{Real, Int}
     @test SymbolicUtils.promote_symtype(tuple, Float64, Float64, Int) == Tuple{Float64, Float64, Int}
-    @test SymbolicUtils.promote_shape(tuple, Unknown(1), ShapeVecT((1:3, 1:3,)), ShapeVecT()) == [1:3]
+    @test SymbolicUtils.promote_shape(tuple, Unknown(1), ShapeVecT((1:3, 1:3)), ShapeVecT()) == [1:3]
 end
 
 
@@ -820,7 +820,7 @@ end
     # the value is the square root it claims to be
     fold(v) = let v = SymbolicUtils.unwrap_const(v)
         v isa Number ? float(v) :
-        SymbolicUtils.operation(v)(map(fold, SymbolicUtils.arguments(v))...)
+            SymbolicUtils.operation(v)(map(fold, SymbolicUtils.arguments(v))...)
     end
     for x in (2, 3, 5, 8, 12, 1024, 12 // 49, 1 // 3, 7 // 2, 9 // 4)
         @test fold(simplify(term(sqrt, x))) ≈ sqrt(float(x))
@@ -836,4 +836,24 @@ end
     # Negative arguments are not simplified by the rule, they stay un-evaluated
     @test isequal(simplify(term(sqrt, -1)), term(sqrt, -1))
     @test isequal(simplify(term(sqrt, -1 // 2)), term(sqrt, -1 // 2))
+end
+
+@testset "`hankelh1` and `hankelh2` promote to Complex" begin
+    @syms x::Real xf::Float64 xf32::Float32 z::Complex{Real} n
+    for f in (SymbolicUtils.SpecialFunctions.hankelh1, SymbolicUtils.SpecialFunctions.hankelh2)
+        @test promote_symtype(f, Int, Real) === Complex{Real}
+        @test promote_symtype(f, Real, Real) === Complex{Real}
+        @test promote_symtype(f, Int, Float64) === Complex{Float64}
+        @test promote_symtype(f, Int, Float32) === Complex{Float32}
+        @test promote_symtype(f, Real, Complex{Real}) === Complex{Real}
+        @test promote_symtype(f, Int, Complex{Float64}) === Complex{Float64}
+        @test promote_symtype(f, Int, Complex{Int}) === Complex{Real}
+        @test promote_symtype(f, Int, Number) === Complex{Real}
+        @test symtype(f(0, x)) === Complex{Real}
+        @test symtype(f(0, xf)) === Complex{Float64}
+        @test symtype(f(0, xf32)) === Complex{Float32}
+        @test symtype(f(0, z)) === Complex{Real}
+        @test symtype(f(0, n)) === Complex{Real}
+        @test !SymbolicUtils._iszero(imag(f(0, x)))
+    end
 end

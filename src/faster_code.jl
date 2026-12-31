@@ -66,7 +66,7 @@ mutable struct CodegenState{T}
     function CodegenState{T}(expr, block, ir, cache, rewrites, misc_idx) where {T}
         # Verify that `block` is an `Expr(:block)`.
         @assert Meta.isexpr(block, :block)
-        new{T}(expr, block, ir, cache, rewrites, misc_idx)
+        return new{T}(expr, block, ir, cache, rewrites, misc_idx)
     end
 end
 
@@ -78,7 +78,7 @@ written to `block` and `ir` is the underlying `IRStructure`. Rewrite rules can o
 be supplied as the last argument.
 """
 function CodegenState(expr::Expr, block::Expr, ir::IRStructure{T}, rewrites = Dict()) where {T}
-    CodegenState{T}(expr, block, ir, StackDict{Int32, Symbol}(), rewrites, 0)
+    return CodegenState{T}(expr, block, ir, StackDict{Int32, Symbol}(), rewrites, 0)
 end
 
 """
@@ -345,7 +345,7 @@ function fast_toexpr(sym::CodegenPrimitive, ir::IRStructure{T}, rewrites::Dict{A
             return line.args[2]
         end
     end
-    _unreachable()
+    return _unreachable()
 end
 
 """
@@ -510,6 +510,7 @@ function write_constant_array!(cs::CodegenState{T}, vw::Symbol, val::AbstractArr
         write_target = Expr(:ref, vw, i)
         declare!(cs, write_target, v)
     end
+    return
 end
 
 @generated function fill_arr!(buffer::AbstractArray, ::Val{sz}, args...) where {sz}
@@ -550,7 +551,7 @@ function __allocator_call_and_fill_expr(allocator_sym::Symbol, sz_expr::Expr)
 end
 
 function __is_fill_zero(ex::BasicSymbolic{T}) where {T}
-    @match ex begin
+    return @match ex begin
         BSImpl.ArrayOp(; term) && if term !== nothing end => @match term begin
             BSImpl.Term(; f, args) => f isa SymbolicUtils.Fill && SymbolicUtils._iszero(args[1])
             _ => false
@@ -569,18 +570,41 @@ function __allocator_is_returns_expr(::Type{T}, @nospecialize(ex)) where {T}
     return false
 end
 
-@noinline function batched_setindex!(buffer::AbstractArray{T, D}, values::NTuple{N, T}, idxs::NTuple{N, CartesianIndex{D}}) where {T, D, N}
-    @inbounds for i in 1:N
+"""
+    batched_setindex!(buffer, idxs, values...)
+
+Write `values[i]` to index `idxs[i]` of `buffer`, in order.
+
+The values are separate arguments instead of a tuple. A tuple of them is built in memory
+by the caller and read back here, while some of the arguments are passed in registers.
+"""
+@noinline function batched_setindex!(buffer::AbstractArray{T, D}, idxs::NTuple{N, CartesianIndex{D}}, values::Vararg{T, N}) where {T, D, N}
+    return @inbounds for i in 1:N
         buffer[idxs[i]] = values[i]
     end
 end
-@noinline function batched_setindex!(buffer::AbstractArray{T, D}, value::T, idxs::AbstractArray{CartesianIndex{D}}) where {T, D}
-    @inbounds for idx in idxs
+
+"""
+    fill_value_at!(buffer, value, idxs)
+
+Write `value` to the indices `idxs` of `buffer`.
+
+This is not a method of `batched_setindex!`: for a buffer of `Any`, a call with one index
+and a value that is an array of indices would be ambiguous.
+"""
+@noinline function fill_value_at!(buffer::AbstractArray{T, D}, value::T, idxs::AbstractArray{CartesianIndex{D}}) where {T, D}
+    return @inbounds for idx in idxs
         buffer[idx] = value
     end
 end
 
-BATCHED_SETINDEX_BATCH_SIZE::Int = 64
+"""
+Number of values written by one call of `batched_setindex!`.
+
+Compile time is flat between 16 and 64, and the larger the batch, the slower the generated
+code runs.
+"""
+BATCHED_SETINDEX_BATCH_SIZE::Int = 16
 
 """
 Key in `CodegenState.rewrites` that enables fused broadcast codegen when set to `true`
@@ -719,7 +743,7 @@ function fusable_parts(cs::CodegenState{T}, idx::Integer) where {T}
             nothing
         end
         BSImpl.Term(; f) && if is_elementwise_call(f)::Bool end => elementwise_call_parts(cs, idx)
-        BSImpl.AddMul(;) => elementwise_addmul_parts(cs, sym, idx)
+        BSImpl.AddMul() => elementwise_addmul_parts(cs, sym, idx)
         BSImpl.Term(; f) && if f === (+) || f === (*) end => elementwise_addmul_parts(cs, sym, idx)
         _ => nothing
     end
@@ -986,12 +1010,6 @@ function codegen_function!(::Type{ArrayMaker{T}}, cs::CodegenState{T}, expr::Bas
     # of the output, like other regions, instead of scalarizing them.
     scalarize_single_element_regions = get(cs.rewrites, :scalarize_single_element_regions, true)::Bool
     D = length(sh)::Int
-    # Utility buffers
-    one_regions = ShapeVecT[]
-    negone_regions = ShapeVecT[]
-    other_regions = ShapeVecT[]
-    other_values = Any[]
-
     eltype_expr = declare!(cs, get_misc_identifier(cs), Expr(:call, eltype, output_buffer))
     old_fusion_eltype = get(cs.rewrites, FUSION_ELTYPE_KEY, nothing)::Union{Nothing, Symbol}
     cs.rewrites[FUSION_ELTYPE_KEY] = get(cs.rewrites, FUSE_OUTPUT_ELTYPE_KEY, false)::Bool ?
@@ -999,47 +1017,64 @@ function codegen_function!(::Type{ArrayMaker{T}}, cs::CodegenState{T}, expr::Bas
     one_expr = Expr(:call, one, eltype_expr)
     negone_expr = Expr(:call, :(-), one_expr)
 
-    function materialize_scalar_writes()
-        empty!(one_regions)
-        empty!(negone_regions)
-        empty!(other_regions)
-        empty!(other_values)
-        # Batch all writes of +-1 together
-        for region in keys(scalar_idxs)
+    # With `EAGER_SCALAR_WRITES_KEY`: the regions whose value is in a variable and not
+    # written yet, and whether a call of `batched_setindex!` was inlined already.
+    eager = eager_scalar_writes(cs)
+    pending_regions = ShapeVecT[]
+    inlined_call = false
+
+    function materialize_scalar_writes(scalar_regions = collect(keys(scalar_idxs)))
+        idxs = CartesianIndex{D}[CartesianIndex{D}(Tuple(map(first, region))) for region in scalar_regions]
+        # The regions are distinct, so the order of the writes is free: write in the
+        # order of the memory of an `Array`.
+        order = sortperm(idxs)
+        idxs = idxs[order]
+        tables = scalar_write_tables(cs)
+        values = Any[]
+        isconst = Bool[]
+        for region in view(scalar_regions, order)
             _val = scalar_idxs[region]
-            if _val === 1
-                push!(one_regions, region)
-            elseif _val === -1
-                push!(negone_regions, region)
+            if _val === 1 || _val === -1
+                # Evaluated once for all the indices it is written to.
+                push!(values, _val === 1 ? one_expr : negone_expr)
+                push!(isconst, true)
+            elseif _val isa ScalarConstant
+                push!(values, _val.value)
+                push!(isconst, true)
             else
-                push!(other_regions, region)
-                push!(other_values, _val)
+                # Anything that is not a number is the name of a variable holding the value.
+                push!(values, _val)
+                push!(isconst, tables && _val isa Number)
             end
         end
-        if !isempty(one_regions)
-            idxs_buffer = Vector{CartesianIndex{D}}(map(CartesianIndex{D} ∘ Tuple ∘ Base.Fix1(map, first), one_regions))
-            # Directly interpolating an array into an expression avoids the allocation.
-            declare!(cs, :_, Expr(:call, batched_setindex!, output_buffer, one_expr, idxs_buffer))
+        inlined_call |= emit_scalar_writes!(
+            cs, output_buffer, idxs, values, isconst, eltype_expr; inline_last = !inlined_call
+        )
+        return nothing
+    end
+
+    # Write the regions whose value is in a variable, so that those variables are not
+    # needed any longer. A region that was given another value since is skipped: the
+    # later one is what `scalar_idxs` holds.
+    function materialize_pending_writes()
+        ready = unique!(filter!(region -> get(scalar_idxs, region, nothing) isa Symbol, pending_regions))
+        isempty(ready) || materialize_scalar_writes(copy(ready))
+        foreach(region -> delete!(scalar_idxs, region), ready)
+        empty!(pending_regions)
+        return nothing
+    end
+
+    # The value of the element of a single-element region at `idx` in the IR: the number
+    # itself if it is a numeric constant that may be written from a table, and the name
+    # of the variable holding it otherwise.
+    function scalar_region_value(idx)
+        node = cs.ir[idx]
+        const_val = @match node begin
+            BSImpl.Const(; val) => val
+            _ => nothing
         end
-        if !isempty(negone_regions)
-            idxs_buffer = Vector{CartesianIndex{D}}(map(CartesianIndex{D} ∘ Tuple ∘ Base.Fix1(map, first), negone_regions))
-            declare!(cs, :_, Expr(:call, batched_setindex!, output_buffer, negone_expr, idxs_buffer))
-        end
-        # Use `Iterators.partition` to avoid creating overly large tuples
-        for (regs, vals) in zip(
-                Iterators.partition(other_regions, BATCHED_SETINDEX_BATCH_SIZE),
-                Iterators.partition(other_values, BATCHED_SETINDEX_BATCH_SIZE)
-            )
-            vals_expr = Expr(:tuple)
-            for val in vals
-                push!(vals_expr.args, Expr(:call, convert, eltype_expr, val))
-            end
-            idxs_expr = Expr(:tuple)
-            for reg in regs
-                push!(idxs_expr.args, CartesianIndex{D}(Tuple(map(first, reg))))
-            end
-            declare!(cs, :_, Expr(:call, batched_setindex!, output_buffer, vals_expr, idxs_expr))
-        end
+        (const_val isa Number && scalar_write_tables(cs)) || return cs(node)
+        return ScalarConstant(const_val)
     end
 
     for cur_region in Iterators.drop(eachindex(regions), ndrop)
@@ -1065,12 +1100,12 @@ function codegen_function!(::Type{ArrayMaker{T}}, cs::CodegenState{T}, expr::Bas
                 end
                 BSImpl.Term(; f) && if f === SymbolicUtils.array_literal end => begin
                     first_val_idx = Graphs.outneighbors(cs.ir.dependency_graph, val_idx)[2]
-                    scalar_idxs[region] = cs(cs.ir[first_val_idx])
+                    scalar_idxs[region] = scalar_region_value(first_val_idx)
                     true
                 end
                 BSImpl.Term(; f) && if f isa Union{DataType, UnionAll} && f <: StaticArraysCore.StaticArray end => begin
                     first_val_idx = Graphs.outneighbors(cs.ir.dependency_graph, val_idx)[1]
-                    scalar_idxs[region] = cs(cs.ir[first_val_idx])
+                    scalar_idxs[region] = scalar_region_value(first_val_idx)
                     true
                 end
                 # Any other value is an array expression. Scalarizing it indexes its inputs
@@ -1086,7 +1121,13 @@ function codegen_function!(::Type{ArrayMaker{T}}, cs::CodegenState{T}, expr::Bas
                     false
                 end
             end
-            deferred && continue
+            if deferred
+                if eager && scalar_idxs[region] isa Symbol
+                    push!(pending_regions, region)
+                    length(pending_regions) >= BATCHED_SETINDEX_BATCH_SIZE && materialize_pending_writes()
+                end
+                continue
+            end
         end
 
         # We are writing to a block. First, materialize all scalar writes that happened until now.
@@ -1096,6 +1137,7 @@ function codegen_function!(::Type{ArrayMaker{T}}, cs::CodegenState{T}, expr::Bas
             materialize_scalar_writes()
         end
         empty!(scalar_idxs)
+        empty!(pending_regions)
         # Materialize the view into the output buffer that we will write to.
         view_expr = Expr(:call, view, output_buffer)
         @union_split_smallvec region append!(view_expr.args, region)
@@ -1193,15 +1235,10 @@ function codegen_function!(
 
     eltype_expr = declare!(cs, get_misc_identifier(cs), Expr(:call, eltype, output_buffer))
     cart_idxs = CartesianIndices(Tuple(sh::ShapeVecT))
-    for iter in Iterators.partition(enumerate(Iterators.drop(args_idxs, 1)), BATCHED_SETINDEX_BATCH_SIZE)
-        vals_expr = Expr(:tuple)
-        idxs_expr = Expr(:tuple)
-        for (idx, arg_idx) in iter
-            push!(vals_expr.args, Expr(:call, convert, eltype_expr, cs(cs.ir[arg_idx])))
-            push!(idxs_expr.args, cart_idxs[idx])
-        end
-        declare!(cs, :_, Expr(:call, batched_setindex!, output_buffer, vals_expr, idxs_expr))
-    end
+    # In the order of the elements, as the constants among them are written with the rest.
+    idxs = vec(collect(cart_idxs))
+    values = Any[cs(cs.ir[arg_idx]) for arg_idx in Iterators.drop(args_idxs, 1)]
+    emit_scalar_writes!(cs, output_buffer, idxs, values, falses(length(values)), eltype_expr)
 
     return output_buffer
 end
@@ -1273,9 +1310,11 @@ end
 
 function codegen_function!(op::typeof(^), cs::CodegenState{T}, expr::BasicSymbolic{T}, expr_idx::Integer) where {T}
     base_idx, exp_idx = Graphs.outneighbors(cs.ir.dependency_graph, expr_idx)
-    base_sym = cs(cs.ir[base_idx])
+    base_node = cs.ir[base_idx]
+    base_sym = cs(base_node)
     exp = cs.ir[exp_idx]
-    @match exp begin
+    use_nanmath = __use_nanmath(cs.rewrites, expr, base_node, exp)
+    return @match exp begin
         BSImpl.Const(; val) => begin
             if val isa Real
                 if _isone(val)
@@ -1290,16 +1329,15 @@ function codegen_function!(op::typeof(^), cs::CodegenState{T}, expr::BasicSymbol
                         return codegen!(cs, expr_idx, Expr(:call, Base.literal_pow, ^, base_sym, p))
                     end
                 end
-                if !(val isa Integer) && get(cs.rewrites, :nanmath, false)::Bool
+                if !(val isa Integer) && use_nanmath
                     op = NaNMath.pow
                 end
             end
             return codegen!(cs, expr_idx, Expr(:call, op, base_sym, val))
         end
         _ => begin
-            sT = symtype(exp)
             exp_sym = cs(exp)
-            if get(cs.rewrites, :nanmath, false)::Bool
+            if use_nanmath
                 return codegen!(cs, expr_idx, Expr(:call, NaNMath.pow, base_sym, exp_sym))
             else
                 return codegen!(cs, expr_idx, Expr(:call, ^, base_sym, exp_sym))
@@ -1326,7 +1364,7 @@ function widened_branches(cs::CodegenState{T}, true_idx, false_idx) where {T}
     return (lit_b ? a : Expr(:call, lit_a ? widen_literal : widen_float, a, b)),
         (lit_a ? b : Expr(:call, lit_b ? widen_literal : widen_float, b, a))
 end
-                                
+
 function codegen_function!(op::typeof(broadcast), cs::CodegenState{T}, expr::BasicSymbolic{T}, expr_idx::Integer) where {T}
     fusable_parts(cs, expr_idx) === nothing || return codegen_fused_root!(cs, expr_idx)
     args_idxs = Graphs.outneighbors(cs.ir.dependency_graph, expr_idx)
@@ -1372,6 +1410,9 @@ function codegen_function!(::typeof(ifelse_branching), cs::CodegenState{T}, expr
     false_block = exit_scope!(false_cs, false_bm)
     push!(false_block.args, false_val)
 
+    # Arm locals can be captured by closures and CSE names are reused after rollback.
+    true_block = Expr(:let, Expr(:block), true_block)
+    false_block = Expr(:let, Expr(:block), false_block)
     return codegen!(cs, expr_idx, Expr(:if, cond, true_block, false_block))
 end
 
@@ -1389,13 +1430,21 @@ function codegen_function_no_nanmath!(@nospecialize(op), cs::CodegenState{T}, ex
     return codegen!(cs, expr_idx, result)
 end
 
+@inline function _ir_has_complex_symtype(cs::CodegenState{T}, expr::BasicSymbolic{T}, expr_idx::Integer) where {T}
+    SymbolicUtils.safe_eltype(symtype(expr)) <: Complex && return true
+    for nbor in Graphs.outneighbors(cs.ir.dependency_graph, expr_idx)
+        SymbolicUtils.safe_eltype(symtype(cs.ir[nbor])) <: Complex && return true
+    end
+    return false
+end
+
 function codegen_function!(@nospecialize(op), cs::CodegenState{T}, expr::BasicSymbolic{T}, expr_idx::Integer) where {T}
     # A wrapper of `broadcast` (see `is_elementwise_call`) fuses like `broadcast` itself.
     if get(cs.rewrites, FUSE_BROADCASTS_KEY, false)::Bool && is_elementwise_call(op)::Bool &&
             fusable_parts(cs, expr_idx) !== nothing
         return codegen_fused_root!(cs, expr_idx)
     end
-    # Avoid using `op in NaNMathFuns` since that is dynamic dispatch.
+    # Compare against each function since `op in (...)` is dynamic dispatch.
     # Also avoid using `nameof(op)` for the same reason.
     if !get(cs.rewrites, :nanmath, false)::Bool
         return codegen_function_no_nanmath!(op, cs, expr, expr_idx)
@@ -1428,6 +1477,8 @@ function codegen_function!(@nospecialize(op), cs::CodegenState{T}, expr::BasicSy
     else
         return codegen_function_no_nanmath!(op, cs, expr, expr_idx)
     end
+    _ir_has_complex_symtype(cs, expr, expr_idx) &&
+        return codegen_function_no_nanmath!(op, cs, expr, expr_idx)
     op = GlobalRef(NaNMath, name)
     return codegen_function_no_nanmath!(op, cs, expr, expr_idx)
 end
@@ -1537,7 +1588,7 @@ function codegen_ir!(cs::CodegenState{T}, idx::Integer) where {T}
         end
     end
 
-    @match sym begin
+    return @match sym begin
         BSImpl.Const(; val) => if val isa CodegenPrimitive
             return cs(val)
         else
@@ -1555,7 +1606,7 @@ function codegen_ir!(cs::CodegenState{T}, idx::Integer) where {T}
         else
             return codegen_function!(ArrayOp{T}, cs, sym, idx)
         end
-        BSImpl.ArrayMaker(;) => return codegen_function!(ArrayMaker{T}, cs, sym, idx)
+        BSImpl.ArrayMaker() => return codegen_function!(ArrayMaker{T}, cs, sym, idx)
         BSImpl.Term(; f) => begin
             if f === (^)
                 return codegen_function!(^, cs, sym, idx)
@@ -1574,7 +1625,7 @@ function codegen_ir!(cs::CodegenState{T}, idx::Integer) where {T}
                 return codegen_function!(f, cs, sym, idx)::Symbol
             end
         end
-        BSImpl.Div(;) => begin
+        BSImpl.Div() => begin
             num_idx, den_idx = Graphs.outneighbors(ir.dependency_graph, idx)
             return codegen!(cs, idx, Expr(:call, /, cs(ir[num_idx]), cs(ir[den_idx])))
         end
@@ -1608,7 +1659,7 @@ end
 
 function (cs::CodegenState)(expr::BasicSymbolic{T})::Symbol where {T}
     idx = populate_ir!(cs.ir, expr)
-    codegen_ir!(cs, idx)
+    return codegen_ir!(cs, idx)
 end
 
 function (cs::CodegenState)(expr::Assignment)
@@ -1619,14 +1670,14 @@ function (cs::CodegenState)(expr::Assignment)
     scs, bm = enter_scope(cs)
     scs(expr.rhs)
     rhs = exit_scope!(scs, bm)
-    
+
     return declare!(cs, lhs, rhs)
 end
 
 const ARGNAME_PREFIX = Vector{UInt8}("__argₛᵧₘ")
 
 function add_arg_to_rewrites!(rewrites::Dict{Any, Any}, lhs::BasicSymbolic{T}) where {T}
-    rewrites[lhs] = if get(rewrites, :readable_variables, false)::Bool
+    return rewrites[lhs] = if get(rewrites, :readable_variables, false)::Bool
         Symbol(string(lhs)::String)
     else
         get_numbered_symbol_with_prefix(ARGNAME_PREFIX, hash(lhs))
@@ -1634,7 +1685,7 @@ function add_arg_to_rewrites!(rewrites::Dict{Any, Any}, lhs::BasicSymbolic{T}) w
 end
 
 function (cs::CodegenState{T})(l::Let) where {T}
-    if all(x->x isa Assignment && !(x.lhs isa DestructuredArgs), l.pairs)
+    if all(x -> x isa Assignment && !(x.lhs isa DestructuredArgs), l.pairs)
         dargs = Vector{Assignment}(l.pairs)
     else
         dargs = Assignment[]
@@ -1739,23 +1790,332 @@ function (cs::CodegenState{T})(fn::Func) where {T}
     return declare!(cs, get_misc_identifier(cs), Expr(:function, fn_args, fn_body))
 end
 
-function (cs::CodegenState)(ex::SetArray)
-    arr = cs(ex.arr)::Symbol
-    lhss = []
-    rhss = Symbol[]
-    for (i, elem) in enumerate(ex.elems)
-        if elem isa AtIndex
-            push!(lhss, cs(elem.i))
-            push!(rhss, cs(elem.elem))
+"""
+Key in `CodegenState.rewrites` that controls whether numeric constants among the
+single-element regions of an `ArrayMaker` are written from tables instead of like the
+other values (default `true`). See `emit_scalar_writes!`.
+
+The constants are written before the other values. Distinct indices of the output must
+refer to distinct storage locations: if indices share storage, as in a view with a repeated
+index, which value is left there is unspecified.
+"""
+const SCALAR_WRITE_TABLES_KEY = :scalar_write_tables
+
+# A numeric constant that is the value of a single-element region of an `ArrayMaker`. The
+# integers `1` and `-1` stand for `one` of the element type and its negation there.
+struct ScalarConstant
+    value::Number
+end
+
+# Whether constants may be taken out of the sight of a hook on the left-hand sides.
+function scalar_write_tables(cs::CodegenState)
+    return get(cs.rewrites, SCALAR_WRITE_TABLES_KEY, true)::Bool &&
+        get(cs.rewrites, LHS_HOOK_KEY, nothing) === nothing
+end
+
+"""
+Key in `CodegenState.rewrites` that makes the single-element regions of an `ArrayMaker` be
+written as soon as there are enough of them for a call of `batched_setindex!`, instead of
+after all of them were evaluated (default `false`).
+
+Evaluating everything first keeps every value alive until the end of the function. With
+thousands of values, each of them needs a place on the stack, which takes the compiler time
+that grows faster than their number, and makes the generated code store and reload them.
+Writing them as they come avoids both. It changes what the generated function does in
+these ways, which is why it has to be asked for:
+
+- **The output must not alias anything the values are computed from.** An element
+  evaluated after a write would read what was written.
+- A value that a later region replaces may have been written already. It is then
+  converted to the element type and written, where it would otherwise have been dropped.
+- As without this option, distinct indices of the output must refer to distinct storage
+  locations. If indices share storage, as in a view with a repeated index, which value is
+  left there is unspecified, and differs from what it is without this option.
+"""
+const EAGER_SCALAR_WRITES_KEY = :eager_scalar_writes
+
+eager_scalar_writes(cs::CodegenState) = get(cs.rewrites, EAGER_SCALAR_WRITES_KEY, false)::Bool
+
+"""
+Fewest numeric constants among the scalar writes of `emit_scalar_writes!` for them to be
+written from tables.
+"""
+const SCALAR_WRITE_TABLES_MIN = 16
+
+"""
+A numeric constant has to repeat at least this often among the scalar writes of
+`emit_scalar_writes!` to be written to a list of indices instead of from a table of
+values.
+"""
+const SCALAR_WRITE_REPEAT_MIN = 8
+
+"""
+    set_constants!(buffer, values, idxs)
+
+Write `values[i]`, converted to the element type of `buffer`, to index `idxs[i]` of it.
+"""
+@noinline function set_constants!(buffer::AbstractArray{T, D}, values::Vector, idxs::Vector{CartesianIndex{D}}) where {T, D}
+    @inbounds for i in eachindex(values, idxs)
+        buffer[idxs[i]] = convert(T, values[i])
+    end
+    return nothing
+end
+
+"""
+    fill_constant_at!(buffer, value, idxs)
+
+Write `value`, converted to the element type of `buffer`, to the indices `idxs` of it. It
+is converted for every index, so that the elements of an array of mutable numbers stay
+distinct objects.
+"""
+@noinline function fill_constant_at!(buffer::AbstractArray{T, D}, value, idxs::Vector{CartesianIndex{D}}) where {T, D}
+    @inbounds for idx in idxs
+        buffer[idx] = convert(T, value)
+    end
+    return nothing
+end
+
+"""
+    emit_scalar_writes!(cs, dest, idxs, values, isconst, eltype_expr; inline_last = true)
+
+Generate the code that writes `values[k]`, converted to the element type of the array
+`dest`, to index `idxs[k]` of it, for every `k`. `eltype_expr` is the name of a variable
+holding that element type. This is the one place that decides how the scalar writes of
+the single-element regions of an `ArrayMaker` and of `array_literal` are generated.
+
+A value for which `isconst` holds is a constant, which the caller allows to be written
+before the other values and together with the constants identical to it. It is either
+
+- an expression, which is evaluated once and written to all the indices it is given for,
+  or
+- a number. If there are at least `SCALAR_WRITE_TABLES_MIN` of them, they and their
+  indices are arrays interpolated into the generated code, so that they cost no statement
+  each: a number repeating at least `SCALAR_WRITE_REPEAT_MIN` times with the list of its
+  indices, the others in one table of values per type. Otherwise they are written like
+  the other values.
+
+Only identical (`===`) constants count as a repeat, so every index is written with the
+very value given for it: equal numbers of different types, `NaN`s with different payloads
+and distinct mutable numbers such as `BigFloat`s stay apart.
+
+Any other value is the code of an expression that was already generated. Those are
+written in the order given, `BATCHED_SETINDEX_BATCH_SIZE` at a time.
+
+`inline_last` is whether the last call of `batched_setindex!` is inlined. One such call
+per function is needed, see the comment where it is done. A caller that writes the scalars
+of one function in several steps asks for it once. Returns whether a call was inlined.
+"""
+function emit_scalar_writes!(
+        cs::CodegenState, dest::Symbol, idxs::Vector{CartesianIndex{D}}, values::Vector{Any},
+        isconst::AbstractVector{Bool}, eltype_expr::Symbol; inline_last::Bool = true
+    ) where {D}
+    inlined = false
+    numbers = count(k -> isconst[k] && !(values[k] isa Expr), eachindex(values)) >= SCALAR_WRITE_TABLES_MIN
+    tabled = Bool[isconst[k] && (numbers || values[k] isa Expr) for k in eachindex(values)]
+    any(tabled) && emit_constant_writes!(cs, dest, idxs[tabled], values[tabled], eltype_expr)
+    batches = collect(Iterators.partition(findall(!, tabled), BATCHED_SETINDEX_BATCH_SIZE))
+    for (b, ks) in enumerate(batches)
+        idxs_expr = Expr(:tuple)
+        call = Expr(:call, batched_setindex!, dest, idxs_expr)
+        for k in ks
+            push!(idxs_expr.args, idxs[k])
+            push!(call.args, Expr(:call, convert, eltype_expr, values[k]))
+        end
+        if inline_last && b == length(batches)
+            inlined = true
+            # The last call is inlined on purpose. If every statement of a function is
+            # free of effects other than calls that write to an argument, as it is for
+            # one that only computes the values, Julia runs its escape analysis on the
+            # function, which takes time quadratic in the number of values read from one
+            # array (JuliaLang/julia#65304). An inlined store is an effect.
+            call = Expr(:macrocall, GlobalRef(Base, Symbol("@inline")), LineNumberNode(0), call)
+        end
+        declare!(cs, :_, call)
+    end
+    return inlined
+end
+
+# The writes of the constants `values` to `idxs`, see `emit_scalar_writes!`.
+function emit_constant_writes!(
+        cs::CodegenState, dest::Symbol, idxs::Vector{CartesianIndex{D}}, values::Vector{Any},
+        eltype_expr::Symbol
+    ) where {D}
+    by_value = IdDict{Any, Vector{CartesianIndex{D}}}()
+    order = Any[]
+    for (idx, val) in zip(idxs, values)
+        vidxs = get!(by_value, val) do
+            push!(order, val)
+            CartesianIndex{D}[]
+        end
+        push!(vidxs, idx)
+    end
+    tables = Dict{DataType, Tuple{Vector{Any}, Vector{CartesianIndex{D}}}}()
+    table_types = DataType[]
+    for val in order
+        vidxs = by_value[val]
+        if val isa Expr
+            # Directly interpolating an array into an expression avoids the allocation.
+            declare!(cs, :_, Expr(:call, fill_value_at!, dest, val, vidxs))
+        elseif length(vidxs) >= SCALAR_WRITE_REPEAT_MIN
+            declare!(cs, :_, Expr(:call, fill_constant_at!, dest, val, vidxs))
         else
-            push!(lhss, i)
-            push!(rhss, cs(elem))
+            VT = typeof(val)
+            vals, tidxs = get!(tables, VT) do
+                push!(table_types, VT)
+                (Any[], CartesianIndex{D}[])
+            end
+            append!(vals, Iterators.repeated(val, length(vidxs)))
+            append!(tidxs, vidxs)
+        end
+    end
+    for VT in table_types
+        vals, tidxs = tables[VT]
+        declare!(cs, :_, Expr(:call, set_constants!, dest, Vector{VT}(vals), tidxs))
+    end
+    return nothing
+end
+
+# Amortize a non-inlined call and two literal tables over at least eight stores.
+const SETARRAY_MIN_RUN = 8
+
+# The numbers that `SetArray` writes from tables: `unwrap` is known to leave them alone, and
+# storing one of them from a table is the same as storing it from a literal.
+const SetArrayMachineInt = Union{
+    Int8, Int16, Int32, Int64, Int128, UInt8, UInt16, UInt32, UInt64, UInt128,
+}
+const SetArrayMachineFloat = Union{Float16, Float32, Float64}
+const SetArrayLiteral = Union{
+    Bool, SetArrayMachineInt, SetArrayMachineFloat, BigInt, BigFloat,
+    Rational{<:Union{SetArrayMachineInt, BigInt}},
+    Complex{<:Union{SetArrayMachineInt, SetArrayMachineFloat}},
+}
+const SetArrayIndex = Union{SetArrayMachineInt, CartesianIndex}
+
+"""
+    setarray_constant_run!(arr, indices, values, Val(inbounds))
+
+Do `arr[indices[k]] = values[k]` for every `k`, in order. The stores of a run of constants
+in a `SetArray` are one call of this instead of one statement each.
+"""
+@noinline function setarray_constant_run!(arr, indices, values::AbstractVector, ::Val{inbounds}) where {inbounds}
+    for (idx, value) in zip(indices, values)
+        if inbounds
+            @inbounds arr[idx] = value
+        else
+            arr[idx] = value
+        end
+    end
+    return nothing
+end
+
+"""
+    setarray_constant_fill!(arr, indices, value, Val(inbounds))
+
+Do `arr[idx] = value` for every `idx` of `indices`, in order.
+"""
+@noinline function setarray_constant_fill!(arr, indices, value, ::Val{inbounds}) where {inbounds}
+    for idx in indices
+        if inbounds
+            @inbounds arr[idx] = value
+        else
+            arr[idx] = value
+        end
+    end
+    return nothing
+end
+
+# The literal that `x`, an index or a value of a `SetArray`, stands for, or `nothing`.
+setarray_literal(::Type{T}, x) where {T} = x isa Union{SetArrayLiteral, SetArrayIndex} ? x : nothing
+function setarray_literal(::Type{T}, x::BasicSymbolic{T}) where {T}
+    value = unwrap_const(x)
+    return value isa SetArrayLiteral ? value : nothing
+end
+
+function (cs::CodegenState{T})(ex::SetArray) where {T}
+    arr = cs(ex.arr)::Symbol
+    # Not `collect`: the elements only have to be iterable.
+    entries = Any[]
+    for entry in enumerate(ex.elems)
+        push!(entries, entry)
+    end
+    n = length(entries)
+    # The literal index and value of every store that has both.
+    indices = Vector{Any}(nothing, n)
+    values = Vector{Any}(nothing, n)
+    # A hook on the left-hand sides has to be given every store.
+    if get(cs.rewrites, LHS_HOOK_KEY, nothing) === nothing
+        for (k, (i, elem)) in enumerate(entries)
+            index = elem isa AtIndex ? setarray_literal(T, elem.i) : i
+            value = setarray_literal(T, elem isa AtIndex ? elem.elem : elem)
+            if index isa SetArrayIndex && value isa SetArrayLiteral
+                indices[k], values[k] = index, value
+            end
+        end
+    end
+    # A run: consecutive stores of literals, with values of one type and indices of one type,
+    # so that the tables are concrete. `run_stop[k]` is the last store of the run that
+    # starts at `k`, and `in_run` marks all of its stores.
+    run_stop = zeros(Int, n)
+    in_run = falses(n)
+    k = 1
+    while k <= n
+        stop = k
+        if values[k] !== nothing
+            while stop < n && values[stop + 1] !== nothing &&
+                    typeof(values[stop + 1]) === typeof(values[k]) &&
+                    typeof(indices[stop + 1]) === typeof(indices[k])
+                stop += 1
+            end
+        end
+        if stop - k + 1 >= SETARRAY_MIN_RUN
+            run_stop[k] = stop
+            in_run[k:stop] .= true
+        end
+        k = stop + 1
+    end
+
+    # Every index and value is lowered in order, before the first store. What a store of a
+    # run would lower to is not used, but the names of everything else have to be what they
+    # would be without the runs, and a symbolic constant has to end up in the `IRStructure`:
+    # a literal that would only be bound to a name of its own takes the name, and a
+    # symbolic constant is lowered.
+    skip(x) = x isa BasicSymbolic{T} ? cs(x) : get_misc_identifier(cs)
+    lhss = Vector{Any}(undef, n)
+    rhss = Vector{Symbol}(undef, n)
+    for (k, (i, elem)) in enumerate(entries)
+        if in_run[k]
+            elem isa AtIndex && skip(elem.i)
+            skip(elem isa AtIndex ? elem.elem : elem)
+        elseif elem isa AtIndex
+            lhss[k] = cs(elem.i)
+            rhss[k] = cs(elem.elem)
+        else
+            lhss[k] = i
+            rhss[k] = cs(elem)
         end
     end
 
     scs, bm = enter_scope(cs)
-    for (lhs, rhs) in zip(lhss, rhss)
-        declare!(scs, Expr(:ref, arr, lhs), rhs)
+    k = 1
+    while k <= n
+        if in_run[k]
+            stop = run_stop[k]
+            idxs = typeof(indices[k])[indices[j] for j in k:stop]
+            if idxs isa Vector{Int} && idxs[1] < idxs[end] && all(j -> idxs[j] == idxs[1] + j - 1, eachindex(idxs))
+                idxs = idxs[1]:idxs[end]
+            end
+            if all(j -> values[j] === values[k], k:stop)
+                call = Expr(:call, setarray_constant_fill!, arr, idxs, values[k], Val(ex.inbounds))
+            else
+                vals = typeof(values[k])[values[j] for j in k:stop]
+                call = Expr(:call, setarray_constant_run!, arr, idxs, vals, Val(ex.inbounds))
+            end
+            declare!(scs, :_, call)
+            k = stop + 1
+        else
+            declare!(scs, Expr(:ref, arr, lhss[k]), rhss[k])
+            k += 1
+        end
     end
     declare!(scs, get_misc_identifier(cs), ex.return_arr ? arr : nothing)
     body = exit_scope!(scs, bm)
@@ -1807,7 +2167,7 @@ function (cs::CodegenState)(a::MakeTuple)
 end
 
 function (cs::CodegenState)(ex::LiteralExpr)
-    declare!(cs, get_misc_identifier(cs), recurse_expr(ex.ex, NameState(cs.rewrites)))
+    return declare!(cs, get_misc_identifier(cs), recurse_expr(ex.ex, NameState(cs.rewrites)))
 end
 
 function (cs::CodegenState)(f::ForLoop)
@@ -1830,7 +2190,7 @@ function codegen_function!(::Type{Let}, cs::CodegenState{T}, expr::BasicSymbolic
     body_idx = nbors[n]
 
     # Codegen each symAssignment as a side effect in order
-    for i in 1:n-1
+    for i in 1:(n - 1)
         cs(cs.ir[nbors[i]])
     end
 
@@ -1882,7 +2242,7 @@ function codegen_function!(::Type{Func}, cs::CodegenState{T}, expr::BasicSymboli
     for i in 1:n_args
         arg = cs.ir[args_nbors[i]]
         @match arg begin
-            BSImpl.Sym(;) => begin
+            BSImpl.Sym() => begin
                 add_arg_to_rewrites!(new_rewrites, arg)
             end
             BSImpl.Term(; f) && if f === DestructuredArgs end => begin
@@ -1916,7 +2276,7 @@ function codegen_function!(::Type{Func}, cs::CodegenState{T}, expr::BasicSymboli
     for i in 1:n_args
         arg = cs.ir[args_nbors[i]]
         @match arg begin
-            BSImpl.Sym(;) => push!(fn_args.args, new_rewrites[arg]::Symbol)
+            BSImpl.Sym() => push!(fn_args.args, new_rewrites[arg]::Symbol)
             BSImpl.Term(; f) && if f === DestructuredArgs end => begin
                 da_nbors = Graphs.outneighbors(cs.ir.dependency_graph, args_nbors[i])
                 name = cs.ir[da_nbors[1]]

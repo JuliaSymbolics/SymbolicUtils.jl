@@ -567,19 +567,19 @@ end
     q = 4_000_000_003 // 3
     for fold in (false, true)
         ir = IRStructure{SymReal}()
-        rules = Dict(x => Const{SymReal}(q), y => Const{SymReal}(q))
+        rules = Dict(x => SU.Const{SymReal}(q), y => SU.Const{SymReal}(q))
         sub = IRSubstituter{fold}(ir, rules)
         @test unwrap_const(sub(root + 1)) ≈ Float64(q) + 1 rtol = 4eps(Float64)
         @test unwrap_const(sub(root)) ≈ Float64(q) rtol = 4eps(Float64)
         @test_throws OverflowError sub(product)
         @test unwrap_const(sub(root)) ≈ Float64(q) rtol = 4eps(Float64)
 
-        rules = Dict(x => Const{SymReal}(4), y => Const{SymReal}(9), Const{SymReal}(2) => Const{SymReal}(3))
+        rules = Dict(x => SU.Const{SymReal}(4), y => SU.Const{SymReal}(9), SU.Const{SymReal}(2) => SU.Const{SymReal}(3))
         sub = IRSubstituter{fold}(ir, rules)
-        @test unwrap_const(evaluate(sub(sqrt(x^2 * y)))) == 24
+        @test unwrap_const(SU.evaluate(sub(sqrt(x^2 * y)))) == 24
 
         v = Float16(256)
-        rules = Dict(x => Const{SymReal}(v), y => Const{SymReal}(v))
+        rules = Dict(x => SU.Const{SymReal}(v), y => SU.Const{SymReal}(v))
         sub = IRSubstituter{fold}(ir, rules)
         @test unwrap_const(sub(product)) === Inf16
         @test unwrap_const(sub(root)) === v

@@ -1,7 +1,7 @@
 using Random: shuffle, seed!
 using TermInterface: maketerm
 using SymbolicUtils
-using SymbolicUtils: Const, getdepth, Rewriters, Sym, Term, term, unwrap_const
+using SymbolicUtils: Const, getdepth, Rewriters, Sym, Term, term, unwrap_const, evaluate, _iszero
 
 include("utils.jl")
 

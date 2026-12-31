@@ -43,7 +43,7 @@ const CANONICALIZE_TIMES = (
 const MUL_DISTRIBUTE = Chain(
     (
         @ordered_acrule((~x)^(~n) * (~x)^(~m) => (~x)^(~n + ~m)),
-        @acrule((~y)^(~n) * ~y => (~y)^(~n + 1)),
+        @acrule((~y)^(~n) * ~y => _keep_exact_power(unwrap_const(~y), unwrap_const(~n)) ? nothing : (~y)^(~n + 1)),
     )
 )
 
@@ -162,8 +162,14 @@ function _conj_mul(x::BasicSymbolic{T}) where {T <: Union{SymReal, SafeReal}}
     return mul_worker(T, factors)
 end
 
+function _simplify_literal_square_root(x, ex)
+    variant = vartype(ex)
+    exponent = variant === SymReal && ispow(ex) ? unwrap_const(arguments(ex)[2]) : nothing
+    return _extract_perfect_square(x, variant, _is_fractional_rational(exponent) ? exponent : nothing)
+end
+
 const ASSORTED_RULES = (
-    @rule(sqrt(~x::is_literal_number) => _extract_perfect_square(~x, vartype(~MATCH))),
+    @rule(sqrt(~x::is_literal_number) => _simplify_literal_square_root(~x, ~MATCH)),
     @rule(identity(~x) => ~x),
     @rule(-(~x) => -1 * ~x),
     @rule(-(~x, ~y) => ~x + -1(~y)),

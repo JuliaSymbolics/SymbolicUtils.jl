@@ -600,6 +600,8 @@ end
     end
     @test at((x * y)^0.5f0, Dict(x => 4, y => 9)) === 6.0f0
     setprecision(BigFloat, 256) do
+        @test at(sqrt(x * y), Dict(x => BigFloat(2), y => BigFloat(3))) == sqrt(BigFloat(6))
+        @test at(sqrt(x * y), Dict(x => BigFloat(2), y => BigFloat(3))) isa BigFloat
         for v in (big(2), big(2)^80 + 1)
             expected = sqrt(BigFloat(3v))
             @test at(sqrt(x * y), Dict(x => v, y => 3)) ≈ expected rtol = 4eps(BigFloat)

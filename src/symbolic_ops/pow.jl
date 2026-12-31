@@ -132,7 +132,8 @@ function _root_product(f, factors)
     return product
 end
 
-_root_range_loss(x::Real) = !isfinite(x) || issubnormal(x)
+_root_range_loss(x::Union{Float16, Float32, Float64}) = !isfinite(x) || issubnormal(x)
+_root_range_loss(x::BigFloat) = !isfinite(x)
 _root_range_loss(x::Complex) = _root_range_loss(real(x)) || _root_range_loss(imag(x))
 
 function _float_root_product(::Type{P}, factors) where {P}

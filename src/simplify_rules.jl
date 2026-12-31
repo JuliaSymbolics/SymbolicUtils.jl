@@ -61,7 +61,7 @@ _isreal_with_abs(x) = _isreal(x) && !(x isa BasicSymbolic{SafeReal})
 function _rewrite_half_power(x, exponent, variant)
     base = unwrap_const(x)
     if _keep_exact_power(base, unwrap_const(exponent))
-        return _extract_perfect_square(x, variant)
+        return _extract_perfect_square(x, variant, variant === SymReal ? exponent : nothing)
     end
     variant === SafeReal && base isa BasicSymbolic && return nothing
     return sqrt(x)

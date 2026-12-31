@@ -900,6 +900,7 @@ struct CountingSubstitutionDict{K, V} <: AbstractDict{K, V}
 end
 Base.length(d::CountingSubstitutionDict) = length(d.dict)
 Base.iterate(d::CountingSubstitutionDict, state...) = iterate(d.dict, state...)
+Base.haskey(::CountingSubstitutionDict, key) = error("Use get to look up a substitution rule")
 function Base.get(d::CountingSubstitutionDict, key, default)
     d.lookups[] += 1
     return get(d.dict, key, default)
@@ -941,6 +942,8 @@ end
     @test at(sqrt(2x * y), Const{SymReal}(2) => 3) == sqrt(108)
     @test at(sqrt(x^2 * y), x^2 => 25) == 15
     @test at(root, x * y => 25) == 5
+    @test unwrap_const(substitute(root, Dict{Any, Any}(x => missing, y => 1); fold = Val(true))) === missing
+    @test isequal(substitute(root, Dict(x => 4, y => 9)), term(sqrt, 36))
     rules = CountingSubstitutionDict(Dict{Any, Any}(x => 4, y => 9), Ref(0))
     @test unwrap_const(substitute((x * y)^(1 // 2), rules)) == 6
 end

@@ -151,6 +151,19 @@ function _float_root_product(::Type{P}, factors) where {P}
     return product
 end
 
+function _root_product_if_fits(factors)
+    isempty(factors) && return 1
+    unit = _root_product(_root_factor_unit, factors)
+    if all(p -> isfinite(first(p)), factors)
+        if unit isa ExactPowerBase
+            product = _root_product(_exact_root_factor, factors)
+            return _fits_in(typeof(unit), product) ? convert(typeof(unit), product) : nothing
+        end
+        return _float_root_product(typeof(unit), factors)
+    end
+    return _root_product(_root_factor_value, factors)
+end
+
 _wide_root(root, product) = root(product)
 function _wide_root(root::Base.Fix2, product)
     exponent = root.x

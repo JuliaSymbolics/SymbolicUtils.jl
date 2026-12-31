@@ -302,26 +302,42 @@ function _substitute_product_root(s::DefaultSubstituter{Fold}, ex::BasicSymbolic
 
     args = arguments(product)
     factors = map(Base.Fix1(_substitute_root_factor, s), args)
-    if (Fold || exponent !== nothing) && all(p -> unwrap_const(first(p)) isa Number, factors)
-        root = exponent === nothing ? sqrt : Base.Fix2(^, e)
+    if all(p -> unwrap_const(first(p)) isa RootProductNumber, factors)
         numbers = map(p -> unwrap_const(first(p)) => last(p), factors)
-        return Const{T}(_evaluate_product_root(root, numbers))
+        if Fold || exponent !== nothing
+            root = exponent === nothing ? sqrt : Base.Fix2(^, e)
+            return Const{T}(_evaluate_product_root(root, numbers))
+        end
+        native = _root_product_if_fits(numbers)
+        if native !== nothing
+            return _rebuild_root_call(Val(Fold), ex, op, Const{T}(native), exponent)
+        end
     end
 
     if all(i -> first(factors[i]) === args[i] && isone(last(factors[i])), eachindex(args))
         return _rebuild_root_call(Val(Fold), ex, op, product, exponent)
     end
+    scalar_factors = all(p -> symtype(first(p)) <: Number && !is_array_shape(shape(first(p))), factors)
     newargs = ArgsT{T}()
     numeric_factors = 0
     for (base, n) in factors
-        numeric_factors += isone(n) ? (unwrap_const(base) isa Number) : 2
-        push!(newargs, isone(n) ? base : Term{T}(^, ArgsT{T}((base, n))))
+        if isone(n)
+            numeric_factors += unwrap_const(base) isa RootProductNumber
+            push!(newargs, base)
+        elseif scalar_factors
+            numeric_factors += 2
+            push!(newargs, Term{T}(^, ArgsT{T}((base, n))))
+        else
+            push!(newargs, base^n)
+        end
     end
-    if numeric_factors > 1 && all(x -> symtype(x) <: Number && !is_array_shape(shape(x)), newargs)
+    newproduct = if scalar_factors && numeric_factors > 1
         # Keep partial numeric factors separate until the consuming root can evaluate them.
-        newproduct = Term{T}(*, newargs; type = symtype(product), shape = shape(product), metadata = metadata(product))
+        Term{T}(*, newargs; type = symtype(product), shape = shape(product), metadata = metadata(product))
+    elseif Fold
+        combine_fold(T, *, newargs, metadata(product), all(isconst, newargs))
     else
-        newproduct = maketerm(BasicSymbolic{T}, *, newargs, metadata(product))
+        maketerm(BasicSymbolic{T}, *, newargs, metadata(product))
     end
     return _rebuild_root_call(Val(Fold), ex, op, newproduct, exponent)
 end

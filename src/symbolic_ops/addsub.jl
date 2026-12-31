@@ -122,7 +122,7 @@ function add_worker(::Type{TreeReal}, terms)
 end
 
 function _added_shape(terms::Tuple)
-    return promote_shape(+, ntuple(shape ∘ Base.Fix1(getindex, terms), Val(length(terms)))...)
+    return promote_shape(+, map(shape, terms)...)
 end
 
 function _added_shape(terms)

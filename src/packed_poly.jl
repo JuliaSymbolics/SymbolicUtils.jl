@@ -461,7 +461,7 @@ function _to_ppoly!(tab::PackedPolyTable{T}, expr::BasicSymbolic{T}, recurse::Bo
                 AddMulVariant.MUL => begin
                     poly = pconst(T, _maybe_widen(coeff, widen))
                     for (k, v) in dict
-                        if v isa Real && safe_isinteger(v) && v >= 0
+                        if v isa Real && safe_isinteger(v) && 0 <= v
                             tpoly = _to_ppoly!(tab, k, recurse, widen)
                             _isone(v) || (tpoly = ppow(T, tpoly, Int(v), widen))
                         else
@@ -474,7 +474,7 @@ function _to_ppoly!(tab::PackedPolyTable{T}, expr::BasicSymbolic{T}, recurse::Bo
             end
         end
         BSImpl.Term(; f, args, type, shape) => begin
-            if f === (^) && isconst(args[2]) && (exp = unwrap_const(args[2]); exp isa Real) && safe_isinteger(exp) && exp >= 0
+            if f === (^) && isconst(args[2]) && (exp = unwrap_const(args[2]); exp isa Real) && safe_isinteger(exp) && 0 <= exp
                 base = args[1]
                 poly = _to_ppoly!(tab, base, true, widen)
                 return ppow(T, poly, Int(exp), widen)
@@ -515,7 +515,7 @@ function _to_ppoly!(tab::PackedPolyTable{T}, expr::BasicSymbolic{T}, recurse::Bo
             if isconst(den)
                 npoly = _to_ppoly!(tab, num, recurse, widen)
                 d = _maybe_widen(unwrap_const(den), widen)
-                c = d isa Union{Integer, Rational} ? (1 // d) : (1 / d)
+                c = d isa Integer ? safe_div(1, d) : (1 / d)
                 return pscale(T, npoly, c)
             end
             if recurse

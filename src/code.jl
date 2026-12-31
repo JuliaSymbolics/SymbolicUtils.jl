@@ -2415,10 +2415,6 @@ run_transformer(rule::OptimizationRule, args...) = rule.transformer(args..., rul
 
 abstract type AbstractMatched end
 
-function apply_substitution_map(expr::Code.Let, substitution_map::Dict)
-    return substitute_in_ir(expr, substitution_map)
-end
-
 function substitute_in_ir(s::Symbol, substitution_map::Dict)
     return get(substitution_map, s, s)
 end

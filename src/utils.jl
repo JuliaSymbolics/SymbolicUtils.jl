@@ -75,8 +75,6 @@ end
 
 ### Predicates
 
-sym_isa(::Type{T}) where {T} = @nospecialize(x) -> x isa T || symtype(x) <: T
-
 isliteral(::Type{T}) where {T} = x -> x isa T
 is_literal_number(x) = isliteral(Number)(unwrap_const(x))
 

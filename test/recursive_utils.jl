@@ -266,6 +266,15 @@ end
     @test isequal(truth, scal)
 end
 
+@testset "Scalarization of a long sum" begin
+    @syms x[1:1000]
+    scalarize(sum(collect(x) .^ 3)) # warm up
+    expr = sum(collect(x) .^ 2)
+    res = @timed scalarize(expr)
+    @test res.value === expr
+    @test res.bytes < 10^7
+end
+
 @testset "Scalarization of array division" begin
     @syms x s y[1:2, 1:2] z[1:2]
     @test isequal(scalarize(s / x), s / x)
@@ -415,4 +424,16 @@ end
     opx = op(x)
     raw = SymbolicUtils.term(getindex, opx, 1)
     @test isequal(scalarize(raw), opx[1])
+end
+
+@testset "a scalarized array can be changed without changing the next result" begin
+    for original in ([1.0 0.0; 0.0 2.0], sparse([1.0 0.0; 0.0 2.0]))
+        constant = Const{SymReal}(copy(original))
+        first_result = scalarize(constant)
+        first_result[1, 1] = first_result[2, 2]
+        second_result = scalarize(constant)
+        @test typeof(second_result) == typeof(first_result)
+        @test all(i -> isequal(SymbolicUtils.unwrap_const(second_result[i]), original[i]), eachindex(original))
+        @test SymbolicUtils.unwrap_const(constant) == original
+    end
 end

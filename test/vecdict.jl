@@ -2,7 +2,30 @@ using SymbolicUtils, Test
 using SymbolicUtils: VecDict, ACDict, SymReal, merge_vecdicts, VecDict_combine,
     _vecdict_pairs_isequal, _mul_cancel_scan, add_worker, mul_worker, Sym, BSImpl
 
+abstract type Stored end
+struct Owned <: Stored end
+struct Borrowed <: Stored end
+Base.convert(::Type{Stored}, ::Borrowed) = Owned()
+Base.convert(::Type{Stored}, ::Int) = Owned()
+
 @testset "VecDict unit tests" begin
+    @testset "values are converted exactly when `Dict` converts them" begin
+        function stored_types(D, v)
+            inserted = D{Int, Stored}()
+            inserted[1] = v
+            overwritten = D{Int, Stored}([1 => Owned()])
+            overwritten[1] = v
+            dicts = (D{Int, Stored}([1 => v, 2 => v]), D{Int, Stored}(1 => v), inserted, overwritten)
+            return map(d -> typeof(d[1]), dicts)
+        end
+        # On Julia 1.10 `push!` on a `Vector` converts every value, whatever `VecDict` does.
+        if VERSION >= v"1.11"
+            @test stored_types(VecDict, Borrowed()) == stored_types(Dict, Borrowed())
+        end
+        @test stored_types(VecDict, 1) == stored_types(Dict, 1)
+        @test all(==(Owned), stored_types(VecDict, 1))
+    end
+
     @testset "basic AbstractDict behavior" begin
         d = VecDict{Symbol, Int}()
         d[:b] = 2
@@ -19,6 +42,8 @@ using SymbolicUtils: VecDict, ACDict, SymReal, merge_vecdicts, VecDict_combine,
         @test length(d) == 1
         delete!(d, :nonexistent)  # no-op
         @test length(d) == 1
+        # pairs have the declared type, also when the value type is abstract
+        @test first(VecDict{Symbol, Number}(:a => 1)) isa Pair{Symbol, Number}
         # iteration is sorted by hash, deterministic
         @test collect(keys(d)) == [:b]
         # copy is independent

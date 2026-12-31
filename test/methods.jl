@@ -837,3 +837,23 @@ end
     @test isequal(simplify(term(sqrt, -1)), term(sqrt, -1))
     @test isequal(simplify(term(sqrt, -1 // 2)), term(sqrt, -1 // 2))
 end
+
+@testset "`hankelh1` and `hankelh2` promote to Complex" begin
+    @syms x::Real xf::Float64 xf32::Float32 z::Complex{Real} n
+    for f in (SymbolicUtils.SpecialFunctions.hankelh1, SymbolicUtils.SpecialFunctions.hankelh2)
+        @test promote_symtype(f, Int, Real) === Complex{Real}
+        @test promote_symtype(f, Real, Real) === Complex{Real}
+        @test promote_symtype(f, Int, Float64) === Complex{Float64}
+        @test promote_symtype(f, Int, Float32) === Complex{Float32}
+        @test promote_symtype(f, Real, Complex{Real}) === Complex{Real}
+        @test promote_symtype(f, Int, Complex{Float64}) === Complex{Float64}
+        @test promote_symtype(f, Int, Complex{Int}) === Complex{Real}
+        @test promote_symtype(f, Int, Number) === Complex{Real}
+        @test symtype(f(0, x)) === Complex{Real}
+        @test symtype(f(0, xf)) === Complex{Float64}
+        @test symtype(f(0, xf32)) === Complex{Float32}
+        @test symtype(f(0, z)) === Complex{Real}
+        @test symtype(f(0, n)) === Complex{Real}
+        @test !SymbolicUtils._iszero(imag(f(0, x)))
+    end
+end

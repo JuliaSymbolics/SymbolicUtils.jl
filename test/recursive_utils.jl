@@ -266,6 +266,15 @@ end
     @test isequal(truth, scal)
 end
 
+@testset "Scalarization of a long sum" begin
+    @syms x[1:1000]
+    scalarize(sum(collect(x) .^ 3)) # warm up
+    expr = sum(collect(x) .^ 2)
+    res = @timed scalarize(expr)
+    @test res.value === expr
+    @test res.bytes < 10^7
+end
+
 @testset "Scalarization of array division" begin
     @syms x s y[1:2, 1:2] z[1:2]
     @test isequal(scalarize(s / x), s / x)

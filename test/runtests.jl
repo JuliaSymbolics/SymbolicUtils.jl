@@ -144,4 +144,7 @@ if GROUP == "QA"
     @safetestset "ArrayOp cache JET" begin
         include("qa/arrayop_cache_jet.jl")
     end
+    @safetestset "Safe constructors JET" begin
+        include("qa/safe_ctors_jet.jl")
+    end
 end

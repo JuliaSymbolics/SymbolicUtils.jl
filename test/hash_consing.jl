@@ -143,6 +143,14 @@ end
     @test !isequal2(a1, a2)
     @test metadata(metadata(a1)[Int]) === nothing
     @test metadata(metadata(a2)[Int])[Int] == 3
+
+    # the metadata of the elements of an array counts as well
+    for (bs, b1s) in (([a, b], [a, b1]), ([a b; b a], [a b1; b a]))
+        with_array = setmetadata(a, Int, bs)
+        @test with_array === setmetadata(a, Int, copy(bs))
+        @test with_array !== setmetadata(a, Int, b1s)
+        @test SymbolicUtils.value_typed_hash(bs, zero(UInt)) != SymbolicUtils.value_typed_hash(b1s, zero(UInt))
+    end
 end
 
 @testset "Compare metadata of expression tree" begin

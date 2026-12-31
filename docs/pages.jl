@@ -7,6 +7,7 @@ pages = Any[
         "manual/codegen.md",
         "manual/caching.md",
         "manual/recursive_utils.md",
+        "manual/invalidations.md",
     ],
     "api.md",
     "developer_api.md",

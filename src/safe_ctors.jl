@@ -15,20 +15,27 @@ Alias for [`BSImpl.Const{T}`](@ref).
 @inline Const{T}(@nospecialize(val); unsafe = false) where {T} = BSImpl.Const{T}(val; unsafe)
 
 """
-    Sym{T}(name; kw...) where {T}
+    Sym{T}(name; metadata = nothing, type, shape = default_shape(type), unsafe = false) where {T}
 
 Alias for [`BSImpl.Sym{T}`](@ref).
 """
-@inline Sym{T}(name; kw...) where {T} = BSImpl.Sym{T}(name; kw...)
+@inline function Sym{T}(
+        name; metadata = nothing, @nospecialize(type), shape = default_shape(type), unsafe = false
+    ) where {T}
+    return BSImpl.Sym{T}(name; metadata, type, shape, unsafe)
+end
 
 """
-    Term{T}(f, args; type = _promote_symtype(f, args), kw...) where {T}
+    Term{T}(f, args; metadata = nothing, type = _promote_symtype(f, args), shape = default_shape(type), unsafe = false) where {T}
 
 Alias for [`BSImpl.Term{T}`](@ref) except it also unwraps `args`.
 """
-@inline function Term{T}(@nospecialize(f), args; type = _promote_symtype(f, args), kw...) where {T}
+@inline function Term{T}(
+        @nospecialize(f), args; metadata = nothing, @nospecialize(type = _promote_symtype(f, args)),
+        shape = default_shape(type), unsafe = false
+    ) where {T}
     args = unwrap_args(args)
-    return BSImpl.Term{T}(f, args; type, kw...)
+    return BSImpl.Term{T}(f, args; metadata, type, shape, unsafe)
 end
 
 """
@@ -175,14 +182,17 @@ function safe_div(a::Number, b::Number)::Number
     if (!(b isa Integer) && safe_isinteger(b))
         b = Int(b)
     end
-    if a isa Integer && b isa Integer
+    if a isa Int && b isa Int
         return a // b
+    elseif a isa Integer && b isa Integer
+        # `//` on abstract integers converts them, and packages add integer types.
+        return invokelatest(//, a, b)
     end
     return a / b
 end
 
 """
-    Div{T}(n, d, simplified; type = promote_symtype(/, symtype(n), symtype(d)), kw...) where {T}
+    Div{T}(n, d, simplified; metadata = nothing, type = promote_symtype(/, symtype(n), symtype(d)), shape = default_shape(type), unsafe = false) where {T}
 
 High-level constructor for division expressions with simplification.
 
@@ -190,8 +200,10 @@ High-level constructor for division expressions with simplification.
 - `n`: The numerator
 - `d`: The denominator
 - `simplified::Bool`: Whether simplification has been attempted
+- `metadata`: Optional metadata dictionary (default: `nothing`)
 - `type`: The result type (default: inferred using `promote_symtype`)
-- `kw...`: Additional keyword arguments (e.g., `shape`, `metadata`, `unsafe`)
+- `shape`: The shape of the result (default: inferred from `type`)
+- `unsafe`: Skip hash consing when `true` (default: `false`)
 
 # Returns
 - `BasicSymbolic{T}`: An optimized representation of `n / d`
@@ -211,8 +223,9 @@ The `simplified` flag prevents infinite simplification loops.
 
 """
 function Div{T}(
-        n, d, simplified; metadata = nothing, type = promote_symtype(/, symtype(n), symtype(d)),
-        shape = default_shape(type), unsafe = false
+        n, d, simplified; metadata = nothing,
+        @nospecialize(type = promote_symtype(/, symtype(n), symtype(d))),
+        shape = nothing, unsafe = false
     ) where {T}
     n = Const{T}(unwrap(n))
     d = Const{T}(unwrap(d))
@@ -220,7 +233,8 @@ function Div{T}(
     if !(type <: Number)
         _iszero(n) && return Const{T}(n)
         _isone(d) && return Const{T}(n)
-        return BSImpl.Div{T}(n, d, simplified; metadata, type, shape, unsafe)
+        sh = shape === nothing ? default_shape(type) : shape
+        return BSImpl.Div{T}(n, d, simplified; metadata, type, shape = sh, unsafe)
     end
 
     if !(T === SafeReal)
@@ -281,7 +295,8 @@ function Div{T}(
     _isone(d) && return Const{T}(n)
     _isone(-d) && return Const{T}(-n)
 
-    return BSImpl.Div{T}(n, d, simplified; metadata, type, shape, unsafe)
+    sh = shape === nothing ? default_shape(type) : shape
+    return BSImpl.Div{T}(n, d, simplified; metadata, type, shape = sh, unsafe)
 end
 
 """
@@ -692,25 +707,30 @@ function split_index_regions(::Type{T}, regions, values) where {T}
             push!(new_values, Const{T}(value))
             continue
         end
-        region = map(ax -> ax isa AbstractVector{Bool} ? findall(ax) : ax, Tuple(region))
-        sh = shape(value)
-        if sh isa ShapeVecT && (length(sh) != length(region) || any(i -> length(sh[i]) != length(region[i]), eachindex(region)))
-            _throw_arraymaker_incompatible_shapes(region, value)
-        end
-        runs = Vector{NTuple{2, UnitRange{Int}}}[index_runs(ax) for ax in region]
-        for I in StableIndices(ShapeVecT(map(rs -> 1:length(rs), runs)))
-            new_region = ShapeVecT()
-            offsets = ShapeVecT()
-            for d in eachindex(runs)
-                dest, source = runs[d][I[d]]
-                push!(new_region, dest)
-                push!(offsets, source)
-            end
-            push!(new_regions, new_region)
-            push!(new_values, region_slice(T, value, Tuple(offsets)))
-        end
+        push_index_region!(new_regions, new_values, Tuple(region), value)
     end
     return new_regions, new_values
+end
+
+function push_index_region!(new_regions, new_values::ArgsT{T}, region::Tuple, value) where {T}
+    region = map(ax -> ax isa AbstractVector{Bool} ? findall(ax) : ax, region)
+    sh = shape(value)
+    if sh isa ShapeVecT && (length(sh) != length(region) || any(i -> length(sh[i]) != length(region[i]), eachindex(region)))
+        _throw_arraymaker_incompatible_shapes(region, value)
+    end
+    runs = Vector{NTuple{2, UnitRange{Int}}}[index_runs(ax) for ax in region]
+    for I in StableIndices(ShapeVecT(map(rs -> 1:length(rs), runs)))
+        new_region = ShapeVecT()
+        offsets = ShapeVecT()
+        for d in eachindex(runs)
+            dest, source = runs[d][I[d]]
+            push!(new_region, dest)
+            push!(offsets, source)
+        end
+        push!(new_regions, new_region)
+        push!(new_values, region_slice(T, value, Tuple(offsets)))
+    end
+    return
 end
 
 function check_logical_axes(regions, shape::ShapeVecT)

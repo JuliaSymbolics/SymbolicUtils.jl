@@ -984,7 +984,8 @@ function destructured_elem_exprs(@nospecialize(name), @nospecialize(inds))
     inds isa AbstractRange || return build_destructured_elem_exprs(name, inds)
     cache = DESTRUCTURING_REWRITES_CACHE[]
     key = (name, inds)
-    exprs = get(cache, key, nothing)
+    # The key is abstract, so its hash and equality are open to any package's methods.
+    exprs = invokelatest(get, cache, key, nothing)::Union{Nothing, Vector{Expr}}
     exprs === nothing || return exprs
     exprs = build_destructured_elem_exprs(name, inds)
     nexprs = DESTRUCTURING_REWRITES_CACHE_NEXPRS[]
@@ -992,7 +993,7 @@ function destructured_elem_exprs(@nospecialize(name), @nospecialize(inds))
         empty!(cache)
         nexprs[] = 0
     end
-    cache[key] = exprs
+    invokelatest(setindex!, cache, exprs, key)
     nexprs[] += length(exprs)
     return exprs
 end
@@ -1296,13 +1297,15 @@ function toexpr(a::AtIndex, st)
 end
 
 function toexpr(s::SetArray, st)
+    assignments = Expr[]
+    for (i, ex) in enumerate(s.elems)
+        # Lowering the target can add rewrites to `st` that the index and the value use.
+        arr = toexpr(s.arr, st)
+        idx = ex isa AtIndex ? toexpr(ex.i, st) : i
+        push!(assignments, :($arr[$idx] = $(toexpr(ex, st))))
+    end
     ex = quote
-        $(
-            [
-                :($(toexpr(s.arr, st))[$(ex isa AtIndex ? toexpr(ex.i, st) : i)] = $(toexpr(ex, st)))
-                    for (i, ex) in enumerate(s.elems)
-            ]...
-        )
+        $(assignments...)
         $(s.return_arr ? toexpr(s.arr, st) : nothing)
     end
     return s.inbounds ? :(@inbounds $ex) : ex
@@ -1369,13 +1372,17 @@ function toexpr(a::MakeArray, st)
     T = similarto isa Type ? similarto : :(typeof($similarto))
     ndim = ndims(a.elems)
     elT = a.output_eltype
+    elems = Any[]
+    for x in a.elems
+        push!(elems, toexpr(x, st))
+    end
     return quote
         $create_array(
             $T,
             $elT,
             Val{$ndim}(),
             Val{$(size(a.elems))}(),
-            $([toexpr(x, st) for x in a.elems]...),
+            $(elems...),
         )
     end
 end
@@ -2526,6 +2533,6 @@ end
 # Helpers that the `codegen_function!` implementer contract documents and requires.
 @public declare!, enter_scope, exit_scope!, rollback!
 @public FUSE_BROADCASTS_KEY, FUSE_UNALIAS_KEY, FUSE_OUTPUT_ELTYPE_KEY, USE_LITERAL_POW_KEY
-@public SCALAR_WRITE_TABLES_KEY
+@public SCALAR_WRITE_TABLES_KEY, EAGER_SCALAR_WRITES_KEY
 
 end

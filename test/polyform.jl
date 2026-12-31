@@ -71,6 +71,34 @@ end
     @test unwrap_const(expand((a + δ) / a + δ)) == 1
 end
 
+@testset "packed polynomial square reserve" begin
+    @syms a b c d e
+    packed(expr) = SymbolicUtils._to_ppoly!(SymbolicUtils.PackedPolyTable{SymReal}(), expr, true, false)
+
+    dense = packed((1 + a + b)^8)
+    na = SymbolicUtils.nterms(dense)
+    cap = na^2
+    @test na > 32
+    @test SymbolicUtils._pmul_square_reserve(dense, cap) == binomial(18, 2) < cap
+
+    wide = packed(1 + a + b + c + d + e)
+    cap = SymbolicUtils.nterms(wide)^2
+    @test SymbolicUtils._pmul_square_reserve(wide, cap) == cap
+
+    high_degree = packed(SymbolicUtils.add_worker(SymReal, SymbolicUtils.ArgsT{SymReal}([a^i for i in 96:128])))
+    cap = SymbolicUtils.nterms(high_degree)^2
+    @test SymbolicUtils._pmul_square_reserve(high_degree, cap) == cap
+end
+
+@testset "expand dense polynomial square" begin
+    @syms a b
+    terms = SymbolicUtils.ArgsT{SymReal}()
+    for i in 0:16, j in 0:(16 - i)
+        push!(terms, binomial(16, i) * binomial(16 - i, j) * a^i * b^j)
+    end
+    @test isequal(expand((1 + a + b)^16), SymbolicUtils.add_worker(SymReal, terms))
+end
+
 @testset "simplify_fractions with quick-cancel" begin
     @syms x y
     @test unwrap_const(simplify_fractions(x / 2x)) == 1 // 2
@@ -399,4 +427,46 @@ end
         @test unwrap_const(substitute(s, Dict(a => va, b => vb))) ==
             (va + vb // big(big_den)) * (va - vb)
     end
+end
+
+@testset "dividing a polynomial by a rational constant" begin
+    @syms x y
+    poly_to_bs = Dict{SymbolicUtils.PolyVarT, SymbolicUtils.BasicSymbolic{SymReal}}()
+    bs_to_poly = Dict{SymbolicUtils.BasicSymbolic{SymReal}, SymbolicUtils.PolyVarT}()
+    poly = SymbolicUtils.to_poly!(poly_to_bs, bs_to_poly, (x + y) / (2 // 3))
+    back = SymbolicUtils.from_poly(poly_to_bs, poly)
+    @test isequal(expand(back), expand((3 // 2) * x + (3 // 2) * y))
+end
+
+@testset "packed integer coefficient overflow" begin
+    @syms x y
+    a = Int64(1) << 32
+    limit = typemax(Int64)
+    # Individual product wraps to zero in the unpatched backend.
+    @test isequal(expand((a * x + 1) * (a * y + 1)), big(a)^2 * x * y + a * x + a * y + 1)
+    # Individual products fit, but the x*y inner product does not.
+    @test isequal(expand((limit * x + y) * (x + y)), limit * x^2 + (big(limit) + 1) * x * y + y^2)
+    # Separately converted addends overflow when equal monomials are merged.
+    @test isequal(expand(term(+, term(*, limit, x), x)), (big(limit) + 1) * x)
+    # A positive partial sum overflows before later terms reduce it to 1.
+    @test isequal(expand(term(+, term(*, limit, x), x, term(*, -limit, x))), x)
+    # A wrapped intermediate product would be dropped before its cancellation.
+    @test isequal(expand(term(+, (a * x + 1) * (a * y + 1), term(*, -(big(a)^2), x, y))), 1 + a * x + a * y)
+    # A numeric-only explicit power tests the constant path.
+    @test unwrap_const(expand(term(^, 2, 70))) == big(2)^70
+    # All initial coefficients are implicit units, including on the retry.
+    @test isequal(
+        expand((x + y)^70),
+        SymbolicUtils.add_worker(SymbolicUtils.SymReal, [binomial(big(70), i) * x^i * y^(70 - i) for i in 0:70])
+    )
+    # The widened zero power also introduces a unit coefficient.
+    @test unwrap_const(expand(term(^, x, 0))) === 1
+    @test unwrap_const(expand(term(^, term(+, term(^, x, 0), term(^, y, 0)), 70))) == big(2)^70
+    # Mixed signed and unsigned coefficients retain their exact values.
+    @test isequal(expand((UInt(3) * x - y) * (x + y)), big(3) * x^2 + 2 * x * y - y^2)
+    # Other standard coefficient types and ordinary cancellation.
+    @test isequal(expand((x + 2 * y)^2), x^2 + 4 * x * y + 4 * y^2)
+    @test isequal(expand((x + y) * (x - y)), x^2 - y^2)
+    @test isequal(expand((x + y / 2)^2), x^2 + x * y + (1 // 4) * y^2)
+    @test isequal(expand((x + y / 2.5)^2), x^2 + 0.8 * x * y + 0.16000000000000003 * y^2)
 end

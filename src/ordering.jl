@@ -80,7 +80,7 @@ function __default_degrees!(degrees::DegreesT, expr::BasicSymbolic{T}) where {T}
                     __default_degrees!(degrees, f)
                 end
             elseif applicable(nameof, f)
-                push!(degrees, SmallV{Symbol}((nameof(f),)) => 1.0)
+                push!(degrees, SmallV{Symbol}((nameof(f)::Symbol,)) => 1.0)
             else
                 push!(degrees, SmallV{Symbol}((:zzz_ZZZ_unknown,)) => 1.0)
             end

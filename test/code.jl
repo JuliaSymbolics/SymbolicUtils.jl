@@ -40,7 +40,7 @@ end
         f = eval(lower([x, y, e], (x * y)^e))
         @test Base.invokelatest(f, Float16(256), Float16(256), 1 // 2) === Float16(256)
         f = eval(lower([x, y], (x^2 * y^2)^(1 // 2)))
-        @test Base.invokelatest(f, 1.0e100, 1.0e50) ≈ 1.0e300 rtol = 4eps(Float64)
+        @test Base.invokelatest(f, 1.0e200, 1.0e100) ≈ 1.0e300 rtol = 4eps(Float64)
     end
     nan_expr = toexpr(p, nanmath_st)
     f = eval(:((x, y) -> $nan_expr))

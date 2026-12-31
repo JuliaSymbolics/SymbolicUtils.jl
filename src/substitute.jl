@@ -317,7 +317,12 @@ function _substitute_product_root(s::DefaultSubstituter{Fold}, ex::BasicSymbolic
     if all(i -> first(factors[i]) === args[i] && isone(last(factors[i])), eachindex(args))
         return _rebuild_root_call(Val(Fold), ex, op, product, exponent)
     end
-    scalar_factors = all(p -> symtype(first(p)) <: Number && !is_array_shape(shape(first(p))), factors)
+    scalar_factors = all(factors) do (base, _)
+        if isconst(base)
+            return unwrap_const(base) isa RootProductNumber
+        end
+        return symtype(base) <: Number && !is_array_shape(shape(base))
+    end
     newargs = ArgsT{T}()
     numeric_factors = 0
     for (base, n) in factors

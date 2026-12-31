@@ -28,6 +28,10 @@ jobs:
         group:
           - 'Core'
           - 'QA'
+        include:
+          # `juliac --trim` needs Julia 1.12.
+          - version: '1'
+            group: 'Trim'
       fail-fast: false
     steps:
       - uses: actions/checkout@v6

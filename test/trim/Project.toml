@@ -1,0 +1,13 @@
+[deps]
+JuliaC = "acedd4c2-ced6-4a15-accc-2607eb759ba2"
+SymbolicUtils = "d1185830-fcd6-423d-90d6-eec64667417b"
+Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
+
+[sources]
+SymbolicUtils = {path = "/julia/github-runners/factory-work/agent-jobs/SymbolicUtils.jl/jobs/1335-claude/repo"}
+
+[compat]
+JuliaC = "0.3"
+SymbolicUtils = "4"
+Test = "1"
+julia = "1.12"

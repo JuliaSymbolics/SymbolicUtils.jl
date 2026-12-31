@@ -148,3 +148,10 @@ if GROUP == "QA"
         include("qa/safe_ctors_jet.jl")
     end
 end
+
+if GROUP == "Trim"
+    Pkg.activate("trim")
+    Pkg.develop(PackageSpec(path = dirname(@__DIR__)))
+    Pkg.instantiate()
+    include("trim/trim.jl")
+end

@@ -20,6 +20,33 @@ nanmath_st.rewrites[:nanmath] = true
     @test @doc(SymbolicUtils.Code.create_array) !== nothing
 end
 
+@testset "Code generation keeps grouped roots in range" begin
+    @syms x y e
+    p = (x * y)^(1 // 2)
+    direct(args, ex) = toexpr(Func(args, [], ex))
+    with_cse(args, ex) = toexpr(Func(args, [], Code.cse(ex)))
+    ir_codegen(args, ex) = Code.fast_toexpr(Func(args, [], ex), SymbolicUtils.IRStructure{SymReal}(), Dict())
+    for ex in (p, sqrt(x * y)), lower in (direct, with_cse, ir_codegen)
+        f = eval(lower([x, y], ex))
+        for v in (Float16(256), Float16(2.0^-14), 1.0e200, 1.0e-200)
+            @test Base.invokelatest(f, v, v) === v
+        end
+        v = 4_000_000_003
+        @test Base.invokelatest(f, v, v) ≈ v rtol = 4eps(Float64)
+        @test Base.invokelatest(f, -v, -v) ≈ v rtol = 4eps(Float64)
+        @test_throws DomainError Base.invokelatest(f, -v, v)
+    end
+    for lower in (direct, with_cse, ir_codegen)
+        f = eval(lower([x, y, e], (x * y)^e))
+        @test Base.invokelatest(f, Float16(256), Float16(256), 1 // 2) === Float16(256)
+        f = eval(lower([x, y], (x^2 * y^2)^(1 // 2)))
+        @test Base.invokelatest(f, 1.0e100, 1.0e50) ≈ 1.0e300 rtol = 4eps(Float64)
+    end
+    nan_expr = toexpr(p, nanmath_st)
+    f = eval(:((x, y) -> $nan_expr))
+    @test isnan(Base.invokelatest(f, -1.0e200, 1.0e200))
+end
+
 @testset "Code" begin
     @syms a b c d e p q t x(t) y(t) z(t)
     @test toexpr(Assignment(a, b)) == :(a = b)

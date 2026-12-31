@@ -112,6 +112,100 @@ function _exact_coeff_mul(a::ExactPowerBase, b::ExactPowerBase)
 end
 _exact_coeff_mul(a, b) = a * b
 
+const RootFloat = Union{Float16, Float32, Float64, BigFloat}
+const RootProductNumber = Union{ExactPowerBase, RootFloat, Complex{<:RootFloat}}
+
+_root_factor_value(value, n) = isone(n) ? value : value^n
+_root_factor_unit(value, n) = _root_factor_value(one(value), n)
+_exact_root_factor(value, n) = _root_factor_value(_widen_coeff(value), Int(n))
+_wide_root_factor(value, n) = _root_factor_value(_big_root_value(value), Int(n))
+_big_root_value(value::Real) = BigFloat(value)
+_big_root_value(value::Complex) = Complex{BigFloat}(value)
+
+function _root_product(f, factors)
+    isempty(factors) && return 1
+    value, n = first(factors)
+    product = f(value, n)
+    for (value, n) in Iterators.drop(factors, 1)
+        product *= f(value, n)
+    end
+    return product
+end
+
+_root_range_loss(x::Real) = !isfinite(x) || issubnormal(x)
+_root_range_loss(x::Complex) = _root_range_loss(real(x)) || _root_range_loss(imag(x))
+
+function _float_root_product(::Type{P}, factors) where {P}
+    value, n = first(factors)
+    product = _root_factor_value(convert(P, value), Int(n))
+    (_root_range_loss(product) || iszero(product) && !iszero(value)) && return nothing
+    for (value, n) in Iterators.drop(factors, 1)
+        factor = _root_factor_value(convert(P, value), Int(n))
+        combined = product * factor
+        if _root_range_loss(factor) || iszero(factor) && !iszero(value) ||
+                _root_range_loss(combined) || iszero(combined) && !iszero(product) && !iszero(factor)
+            return nothing
+        end
+        product = combined
+    end
+    return product
+end
+
+_wide_root(root, product) = root(product)
+function _wide_root(root::Base.Fix2, product)
+    exponent = root.x
+    if exponent isa Rational
+        exponent == 1 // 2 && return sqrt(product)
+        return product^(BigFloat(numerator(exponent)) / BigFloat(denominator(exponent)))
+    end
+    return product^exponent
+end
+
+function _evaluate_product_root(root, factors)
+    isempty(factors) && return root(1)
+    if !all(p -> first(p) isa RootProductNumber, factors)
+        return root(_root_product(_root_factor_value, factors))
+    end
+    unit = _root_product(_root_factor_unit, factors)
+    exact = all(p -> first(p) isa ExactPowerBase && isfinite(first(p)), factors)
+    if exact
+        product = _root_product(_exact_root_factor, factors)
+    else
+        if unit isa Union{RootFloat, Complex{<:RootFloat}} && all(p -> isfinite(first(p)), factors)
+            ordinary = _float_root_product(typeof(unit), factors)
+            ordinary === nothing || return root(ordinary)
+            product = _root_product(_wide_root_factor, factors)
+        else
+            return root(_root_product(_root_factor_value, factors))
+        end
+    end
+
+    R = typeof(root(unit))
+    if !(R <: Union{RootFloat, Complex{<:RootFloat}})
+        # An exponent with its own number type can use its ordinary method while
+        # the exact radicand fits.
+        if exact && unit isa ExactPowerBase && _fits_in(typeof(unit), product)
+            return root(convert(typeof(unit), product))
+        elseif unit isa Union{RootFloat, Complex{<:RootFloat}}
+            base = convert(typeof(unit), product)
+            isfinite(base) && (!iszero(base) || iszero(product)) && return root(base)
+        end
+        return root(product)
+    end
+    if R <: AbstractFloat && product isa Real && product < 0
+        # Use the native operation for its real-domain behavior, including NaNMath.
+        base = convert(R, product)
+        return convert(R, root(iszero(base) ? -one(R) : base))
+    end
+    return convert(R, _wide_root(root, _big_root_value(product)))
+end
+
+function _evaluate_product_power(op, exponent, factors)
+    root = Base.Fix2(op, exponent)
+    return _fractional_root_exponent(exponent) ? _evaluate_product_root(root, factors) :
+        root(_root_product(_root_factor_value, factors))
+end
+
 function _scale_exponents(dict::ACDict, @nospecialize(b::Real))
     dict = copy(dict)
     for i in eachindex(dict.vals)

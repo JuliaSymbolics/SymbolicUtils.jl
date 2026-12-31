@@ -132,7 +132,7 @@ The rules with which the canonical form of `Symbolic{<:Number}` terms are constr
  -  sum of `Add`'s are fused
  -  product of `Mul`'s are fused
  -  `c * (c₁x₁ + ... + cₙxₙ)` will be converted into `c*c₁*x₁ + ... + c*cₙ*xₙ`
- -  `(x₁^c₁ * ... * xₙ^cₙ)^c` will be converted into `x₁^(c*c₁) * ... * xₙ^(c*cₙ)`
+ -  Integral powers of products can distribute over the factors. Fractional powers can retain a grouped radicand to preserve the principal branch.
  -  there are come other simplifications on construction that you can check [here](https://github.com/JuliaSymbolics/SymbolicUtils.jl/blob/master/src/methods.jl)
 
 

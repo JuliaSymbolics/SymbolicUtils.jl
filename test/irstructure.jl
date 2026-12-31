@@ -560,6 +560,32 @@ end
     @test isequal(irsub(expr), sub(expr))
 end
 
+@testset "`IRSubstituter` folds a grouped root before its radicand" begin
+    @syms x y
+    product = x * y
+    root = product^(1 // 2)
+    q = 4_000_000_003 // 3
+    for fold in (false, true)
+        ir = IRStructure{SymReal}()
+        rules = Dict(x => Const{SymReal}(q), y => Const{SymReal}(q))
+        sub = IRSubstituter{fold}(ir, rules)
+        @test unwrap_const(sub(root + 1)) ≈ Float64(q) + 1 rtol = 4eps(Float64)
+        @test unwrap_const(sub(root)) ≈ Float64(q) rtol = 4eps(Float64)
+        @test_throws OverflowError sub(product)
+        @test unwrap_const(sub(root)) ≈ Float64(q) rtol = 4eps(Float64)
+
+        rules = Dict(x => Const{SymReal}(4), y => Const{SymReal}(9), Const{SymReal}(2) => Const{SymReal}(3))
+        sub = IRSubstituter{fold}(ir, rules)
+        @test unwrap_const(evaluate(sub(sqrt(x^2 * y)))) == 24
+
+        v = Float16(256)
+        rules = Dict(x => Const{SymReal}(v), y => Const{SymReal}(v))
+        sub = IRSubstituter{fold}(ir, rules)
+        @test unwrap_const(sub(product)) === Inf16
+        @test unwrap_const(sub(root)) === v
+    end
+end
+
 @testset "`IRSubstituter` doesn't process filtered subtrees" begin
     # It used to still give the correct result, but processed (and thus cached)
     # subtrees which are filtered out.

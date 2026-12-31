@@ -768,6 +768,28 @@ get_substitution_dict(sub::IRSubstituter) = sub.rules
 clear_cache!(sub::IRSubstituter) = empty!(sub.cache)
 
 
+struct IRSubstitutionCache{T}
+    ir::IRStructure{T}
+    indices::Dict{Int32, Int32}
+end
+
+function Base.get(cache::IRSubstitutionCache, expr, default)
+    idx = get(cache.indices, cache.ir[expr], zero(Int32))
+    return iszero(idx) ? default : cache.ir[idx]
+end
+
+function Base.setindex!(cache::IRSubstitutionCache, value, expr)
+    return cache.indices[cache.ir[expr]] = populate_ir!(cache.ir, value)
+end
+
+function _substitute_ir_root(sub::IRSubstituter{Fold}, ex, product) where {Fold}
+    cache = IRSubstitutionCache(sub.ir, sub.cache)
+    s = DefaultSubstituter{Fold, typeof(sub.rules), typeof(sub.filterer), typeof(cache)}(
+        sub.rules, sub.filterer, cache
+    )
+    return _substitute_product_root(s, ex, operation(ex), product)
+end
+
 """
     $TYPEDSIGNATURES
 
@@ -800,6 +822,12 @@ function substitute_ir!(sub::IRSubstituter{Fold, T}, idx::Int32) where {Fold, T}
         return idx
     end
 
+    product = _grouped_root_radicand(idxsym)
+    if product !== nothing
+        newsym = _substitute_ir_root(sub, idxsym, product)
+        return sub.cache[idx] = populate_ir!(ir, newsym)
+    end
+
     # Now, it's _possible_ `idx` is changed by the substitution
 
     # `modified` keeps track of which reachable indices from `idx` are modified by the
@@ -815,7 +843,9 @@ function substitute_ir!(sub::IRSubstituter{Fold, T}, idx::Int32) where {Fold, T}
     nbors_fn = let filterer = filterer, ir = ir
         function __nbors_fn(graph, idx)
             nbors = Graphs.outneighbors(graph, idx)
-            return filterer(ir[idx]) ? nbors : empty(nbors)
+            sym = ir[idx]
+            # The root visits its factors before rebuilding its product argument.
+            return filterer(sym) && _grouped_root_radicand(sym) === nothing ? nbors : Int32[]
         end
     end
     resize!(dfs_visited, length(ir))
@@ -845,6 +875,14 @@ function substitute_ir!(sub::IRSubstituter{Fold, T}, idx::Int32) where {Fold, T}
             continue
         end
         if !iscall(sym)
+            continue
+        end
+
+        product = _grouped_root_radicand(sym)
+        if product !== nothing
+            newsym = _substitute_ir_root(sub, sym, product)
+            newidx = sub.cache[i] = populate_ir!(ir, newsym)
+            modified[i] = newidx != i
             continue
         end
 
@@ -881,7 +919,7 @@ function substitute_ir!(sub::IRSubstituter{Fold, T}, idx::Int32) where {Fold, T}
     push!(queue, idx)
 
     for i in queue
-        # Process the queue
+        haskey(sub.cache, i) && continue
         i_sym = ir[i]
         # Get the new `args` using `new_children`
         args = copy(parent(arguments(i_sym)))
@@ -907,20 +945,11 @@ function substitute_ir!(sub::IRSubstituter{Fold, T}, idx::Int32) where {Fold, T}
             end
         end
         # Get the new symbolic expression
-        substituted = let ir = ir, cache = sub.cache
-            function __substituted(x)
-                x_i = ir[x]
-                return ir[get(cache, x_i, x_i)]
-            end
-        end
-        newsym = _substitute_product_root(substituted, rules, filterer, Val{Fold}(), i_sym)
-        if newsym === nothing
-            newsym = if Fold
-                can_fold &= !(op isa BasicSymbolic{T})
-                combine_fold(T, op, args, metadata(i_sym), can_fold)::BasicSymbolic{T}
-            else
-                maketerm(BasicSymbolic{T}, op, args, metadata(i_sym))::BasicSymbolic{T}
-            end
+        newsym = if Fold
+            can_fold &= !(op isa BasicSymbolic{T})
+            combine_fold(T, op, args, metadata(i_sym), can_fold)::BasicSymbolic{T}
+        else
+            maketerm(BasicSymbolic{T}, op, args, metadata(i_sym))::BasicSymbolic{T}
         end
 
         sub.cache[i] = populate_ir!(ir, newsym)

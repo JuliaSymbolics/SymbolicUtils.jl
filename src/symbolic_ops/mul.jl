@@ -155,6 +155,7 @@ function _flatten_product_powers!(coeff::Ref{PolyCoeffT}, dict::ACDict{T}) where
 end
 
 function _flatten_product_powers!(coeff::Ref{PolyCoeffT}, dict::ACDict{T}, result::ACDict{T}) where {T}
+    zref = Ref(0)
     for (k, v) in dict
         if _is_whole_product_power(k, v)
             @match k begin
@@ -162,14 +163,15 @@ function _flatten_product_powers!(coeff::Ref{PolyCoeffT}, dict::ACDict{T}, resul
                     n = Int(v)
                     coeff[] = _exact_coeff_mul(coeff[], _exact_coeff_pow(inner, n))
                     for (factor, exponent) in factors
-                        _accumulate!(result, factor, exponent * n)
+                        _accumulate!(result, factor, exponent * n, zref)
                     end
                 end
             end
         else
-            _accumulate!(result, k, v)
+            _accumulate!(result, k, v, zref)
         end
     end
+    zref[] > 0 && _vecdict_filter!((k, v) -> !_iszero(v), result)
     return _flatten_product_powers!(coeff, result)
 end
 

@@ -930,6 +930,35 @@ end
     end
 end
 
+@testset "Grouped roots use the substitution rules" begin
+    @syms x y
+    root = sqrt(x * y)
+    at(ex, rules...) = unwrap_const(substitute(ex, Dict{Any, Any}(x => 4, y => 9, rules...); fold = Val(true)))
+    @test at(root, sqrt => identity) == 36
+    @test at(root, (*) => (+)) == sqrt(13)
+    @test at(sqrt(x^2 * y), Const{SymReal}(2) => 3) == 24
+    @test at(sqrt(x^2 * y), (^) => (+)) == sqrt(54)
+    @test at(sqrt(2x * y), Const{SymReal}(2) => 3) == sqrt(108)
+    @test at(sqrt(x^2 * y), x^2 => 25) == 15
+    @test at(root, x * y => 25) == 5
+    rules = CountingSubstitutionDict(Dict{Any, Any}(x => 4, y => 9), Ref(0))
+    @test unwrap_const(substitute((x * y)^(1 // 2), rules)) == 6
+end
+
+@testset "Uncached substitution visits nested exponents once" begin
+    @syms x y u
+    expr = y
+    depth = 16
+    for _ in 1:depth
+        expr = x^expr
+    end
+    rules = CountingSubstitutionDict(Dict{Any, Any}(u => 1), Ref(0))
+    @test isequal(only(substitute([expr], rules)), expr)
+    @test rules.lookups[] == 3depth + 1
+    @test isequal(only(substitute([expr], Dict(u => 1))), expr)
+    @test isequal(substitute(expr, rules), expr)
+end
+
 @testset "query" begin
     @syms a b c
     @test query(isequal(a), a + b)

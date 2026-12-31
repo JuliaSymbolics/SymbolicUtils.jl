@@ -588,6 +588,59 @@ end
     @test abs(value(s, Dict(x => -3), Val(true))) <= 4eps(Float64) * 6
 end
 
+@testset "Grouped root range and precision" begin
+    @syms x y z
+    root = (x * y)^(1 // 2)
+    at(expr, rules; fold = Val(true)) = unwrap_const(substitute(expr, rules; fold))
+    for fold in (Val(false), Val(true)), v in (Float16(256), Float16(2.0^-14), 1.0e200, 1.0e-200)
+        @test at(root, Dict(x => v, y => v); fold) === v
+    end
+    for v in (Float16(256), Float16(2.0^-14))
+        @test at(sqrt(x * y), Dict(x => v, y => v)) === v
+    end
+    @test at((x * y)^0.5f0, Dict(x => 4, y => 9)) === 6.0f0
+    setprecision(BigFloat, 256) do
+        for v in (big(2), big(2)^80 + 1)
+            expected = sqrt(BigFloat(3v))
+            @test at(sqrt(x * y), Dict(x => v, y => 3)) ≈ expected rtol = 4eps(BigFloat)
+            @test at(sqrt(x * y), Dict(x => v, y => 3)) isa BigFloat
+        end
+        for (a, b) in ((big(2), 3), (2, 3))
+            partial = substitute((x * y * z)^(1 // 2), Dict(x => a, y => b))
+            @test at(partial, Dict(z => 4)) isa (a isa BigInt ? BigFloat : Float64)
+        end
+    end
+    @test at(root, Dict(x => -1.0e200, y => -1.0e200)) === 1.0e200
+    @test_throws DomainError at(root, Dict(x => -1.0e200, y => 1.0e200))
+    value = complex(-1.0e200, 1.0e200)
+    @test at(root, Dict(x => value, y => value)) ≈ -value rtol = 4eps(Float64)
+end
+
+@testset "Exact coefficients of whole grouped powers" begin
+    @syms x y z
+    at(expr) = unwrap_const(substitute(expr, Dict(x => 2, y => 3, z => 2); fold = Val(true)))
+    n = Int64(1) << 32
+    root = (n * x * y)^(1 // 2)
+    @test at(n * root * root) == 6 * big(n)^2
+    @test at(((1 << 24) * z * ((1 << 16) * x * y)^(1 // 2))^2) == 24 * big(1 << 24)^2 * (1 << 16)
+    @test at((4_000_000_003x * y)^(2 // 1)) == 36 * big(4_000_000_003)^2
+
+    root = (x * y)^(1 // 2)
+    scaled = 3root
+    saved_args = collect(arguments(scaled))
+    rebuild() = begin
+        result = scaled * root
+        x * y * z
+        return result
+    end
+    local_result = rebuild()
+    @test isequal(local_result, 3x * y)
+    @test isequal(rebuild(), local_result)
+    tasks = [Threads.@spawn(rebuild()) for _ in 1:4]
+    @test all(task -> isequal(fetch(task), local_result), tasks)
+    @test isequal(arguments(scaled), saved_args)
+end
+
 @testset "Equivalent square roots of literals cancel" begin
     p(n) = SymbolicUtils.Const{SymReal}(n)^(1 // 2)
     @test _iszero(simplify(p(8) - 2p(2)))

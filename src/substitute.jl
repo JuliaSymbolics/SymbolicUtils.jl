@@ -171,19 +171,22 @@ function (s::DefaultSubstituter{Fold})(ex::BasicSymbolic{T}) where {T, Fold}
         result = get(s.cache, ex, nothing)
         result === nothing || return result
     end
-    result = _substitute_product_root(s, s.dict, s.filter, Val{Fold}(), ex)
-    if result !== nothing
-        if s.cache !== nothing
-            s.cache[ex] = result
-        end
-        return result
-    end
     op = operation(ex)
-    # We need to `unwrap_const` because `op` could be a symbolic function with
-    # a substitution in `s.dict`, in which case this method will be called recursively
-    # and return a symbolic result.
-    _op = unwrap_const(s(op))
+    # A substituted symbolic operation may be wrapped in a Const.
+    newop = unwrap_const(s(op))
+    product = op === newop ? _grouped_root_radicand(op, ex) : nothing
+    result = if product === nothing
+        _substitute_call(s, ex, op, newop)
+    else
+        _substitute_product_root(s, ex, op, product)
+    end
+    if s.cache !== nothing
+        s.cache[ex] = result
+    end
+    return result
+end
 
+function _substitute_call(s::DefaultSubstituter{Fold}, ex::BasicSymbolic{T}, @nospecialize(op), @nospecialize(_op)) where {Fold, T}
     args = arguments(ex)
     dirty = false
     can_fold = !(_op isa BasicSymbolic{T})
@@ -215,77 +218,112 @@ function (s::DefaultSubstituter{Fold})(ex::BasicSymbolic{T}) where {T, Fold}
     else
         ex
     end
-    if s.cache !== nothing
-        s.cache[ex] = result
-    end
     return result
 end
 
-const ExactNumber = Union{Integer, Rational, Complex{<:Union{Integer, Rational}}}
-const MachineInteger = Union{
-    Bool, Int8, Int16, Int32, Int64, Int128, UInt8, UInt16, UInt32, UInt64, UInt128,
-}
-const MachineExact = Union{MachineInteger, Rational{<:MachineInteger}}
-const MachineExactNumber = Union{MachineExact, Complex{<:MachineExact}}
-
-# `BigFloat` powers of negative numbers return `NaN`; `Float64` ones throw a `DomainError`
-# like the unwidened power does. `x^(n // d)` would round `n / d` to `Float64` first.
-function _root_power(x, e)
-    x isa Real && x < 0 && return Float64(x)^e
-    return e isa Rational ? x^(big(numerator(e)) / big(denominator(e))) : x^e
+function _grouped_root_radicand(@nospecialize(op), ex::BasicSymbolic{T}) where {T}
+    (T === SymReal || T === SafeReal) && (op === sqrt || op === (^)) &&
+        !is_array_shape(shape(ex)) || return nothing
+    args = arguments(ex)
+    length(args) == (op === sqrt ? 1 : 2) || return nothing
+    product = args[1]
+    return _is_grouped_root_product(product) ? product : nothing
 end
 
-# Substitute into `sqrt(radicand)` or `radicand^e` (non-integer `e`), where `radicand` is a
-# product. Rebuilding the radicand first would multiply machine integers, which wrap, so the
-# exact factors are multiplied in `BigInt` arithmetic instead. `subst` substitutes into a
-# subexpression. Returns `nothing` if the ordinary substitution applies.
-function _substitute_product_root(subst::S, rules, filterer::F, ::Val{Fold}, ex::BasicSymbolic{T}) where {S, F, Fold, T}
-    radicand, exponent = @match ex begin
-        BSImpl.Term(; f, args) && if f === sqrt && length(args) == 1 end => (args[1], nothing)
-        BSImpl.Term(; f, args) && if f === (^) && length(args) == 2 end => begin
-            e = unwrap_const(subst(args[2]))
-            e isa Number && !safe_isinteger(e) || return nothing
-            (args[1], e)
-        end
-        _ => return nothing
-    end
-    ismul(radicand) && !haskey(rules, radicand) && filterer(radicand) || return nothing
+function _is_grouped_root_product(product::BasicSymbolic{T}) where {T}
+    return (T === SymReal || T === SafeReal) && iscall(product) &&
+        operation(product) === (*) && symtype(product) <: Number && !is_array_shape(shape(product))
+end
 
-    exact = big(1)
-    symbolic = ArgsT{T}()
-    has_machine_value = false
-    for factor in arguments(radicand)
-        base, n = @match factor begin
-            BSImpl.Term(; f, args) && if f === (^) && isconst(args[2]) end => begin
-                p = unwrap_const(args[2])
-                p isa Real && p > 0 && safe_isinteger(p) ? (args[1], Int(p)) : (factor, 1)
-            end
-            _ => (factor, 1)
-        end
-        # A rule for the whole power, or a filtered one, takes the ordinary path.
-        base === factor || !haskey(rules, factor) && filterer(factor) || return nothing
-        value = unwrap_const(isconst(base) ? base : subst(base))
-        has_machine_value |= !isconst(base) && value isa MachineExactNumber
-        if value isa ExactNumber
-            exact *= _widen_coeff(value)^n
-        elseif value isa BasicSymbolic{T}
-            push!(symbolic, value^n)
-        else
-            return nothing
-        end
-    end
-    has_machine_value || return nothing
+_grouped_root_radicand(ex) = isterm(ex) ? _grouped_root_radicand(operation(ex), ex) : nothing
+_fractional_root_exponent(e) = e isa Number && !safe_isinteger(e)
 
-    # `sqrt` of constants stays unevaluated without `fold`, a power does not.
-    if isempty(symbolic) && (Fold || exponent !== nothing)
-        value = exponent === nothing ? sqrt(exact) : _root_power(exact, exponent)
-        return Const{T}(_narrow_coeff(value, exponent isa BigFloat))
+function _root_factor_power(factor)
+    isterm(factor) && operation(factor) === (^) || return nothing
+    args = arguments(factor)
+    length(args) == 2 || return nothing
+    n = unwrap_const(args[2])
+    return _positive_root_factor_exponent(n) ? args : nothing
+end
+
+_positive_root_factor_exponent(n) = n isa Union{Integer, Rational, RootFloat} && 0 < n && safe_isinteger(n)
+
+function _rebuild_root_call(
+        ::Val{Fold}, ex::BasicSymbolic{T}, @nospecialize(op), base, exponent
+    ) where {Fold, T}
+    args = arguments(ex)
+    can_fold = isconst(base) && (exponent === nothing || isconst(exponent))
+    if !can_fold && base === args[1] && (exponent === nothing || exponent === args[2])
+        return ex
     end
-    push!(symbolic, Const{T}(_narrow_coeff(exact, false)))
-    newradicand = mul_worker(T, symbolic)
-    newargs = exponent === nothing ? ArgsT{T}((newradicand,)) :
-        ArgsT{T}((newradicand, Const{T}(exponent)))
-    return maketerm(BasicSymbolic{T}, operation(ex), newargs, metadata(ex))::BasicSymbolic{T}
+    newargs = exponent === nothing ? ArgsT{T}((base,)) : ArgsT{T}((base, exponent))
+    return if Fold
+        combine_fold(T, op, newargs, metadata(ex), can_fold)
+    else
+        maketerm(BasicSymbolic{T}, op, newargs, metadata(ex))
+    end::BasicSymbolic{T}
+end
+
+function _substitute_root_factor(s::DefaultSubstituter{Fold}, factor::BasicSymbolic{T}) where {Fold, T}
+    args = _root_factor_power(factor)
+    args === nothing && return s(factor) => 1
+    replacement = unwrap(get(s.dict, factor, nothing))
+    replacement === nothing || return Const{T}(replacement) => 1
+    s.filter(factor) || return factor => 1
+    op = unwrap_const(s(^))
+    op === (^) || return _substitute_call(s, factor, ^, op) => 1
+
+    base, exponent = s(args[1]), s(args[2])
+    n = unwrap_const(exponent)
+    if unwrap_const(base) isa RootProductNumber && _positive_root_factor_exponent(n)
+        return base => n
+    end
+    return _rebuild_root_call(Val(Fold), factor, ^, base, exponent) => 1
+end
+
+function _substitute_product_root(s::DefaultSubstituter{Fold}, ex::BasicSymbolic{T}, op, product) where {Fold, T}
+    exponent = op === (^) ? s(arguments(ex)[2]) : nothing
+    e = exponent === nothing ? nothing : unwrap_const(exponent)
+    if exponent !== nothing && !_fractional_root_exponent(e)
+        return _rebuild_root_call(Val(Fold), ex, op, s(product), exponent)
+    end
+
+    replacement = unwrap(get(s.dict, product, nothing))
+    if replacement !== nothing
+        return _rebuild_root_call(Val(Fold), ex, op, Const{T}(replacement), exponent)
+    elseif !s.filter(product)
+        return _rebuild_root_call(Val(Fold), ex, op, product, exponent)
+    end
+    product_op = unwrap_const(s(*))
+    if product_op !== (*)
+        newproduct = _substitute_call(s, product, *, product_op)
+        return _rebuild_root_call(Val(Fold), ex, op, newproduct, exponent)
+    end
+
+    args = arguments(product)
+    factors = map(Base.Fix1(_substitute_root_factor, s), args)
+    if (Fold || exponent !== nothing) && all(p -> unwrap_const(first(p)) isa Number, factors)
+        root = exponent === nothing ? sqrt : Base.Fix2(^, e)
+        numbers = map(p -> unwrap_const(first(p)) => last(p), factors)
+        return Const{T}(_evaluate_product_root(root, numbers))
+    end
+
+    if all(i -> first(factors[i]) === args[i] && isone(last(factors[i])), eachindex(args))
+        return _rebuild_root_call(Val(Fold), ex, op, product, exponent)
+    end
+    newargs = ArgsT{T}()
+    numeric_factors = 0
+    for (base, n) in factors
+        numeric_factors += isone(n) ? (unwrap_const(base) isa Number) : 2
+        push!(newargs, isone(n) ? base : Term{T}(^, ArgsT{T}((base, n))))
+    end
+    if numeric_factors > 1 && all(x -> symtype(x) <: Number && !is_array_shape(shape(x)), newargs)
+        # Keep partial numeric factors separate until the consuming root can evaluate them.
+        newproduct = Term{T}(*, newargs; type = symtype(product), shape = shape(product), metadata = metadata(product))
+    else
+        newproduct = maketerm(BasicSymbolic{T}, *, newargs, metadata(product))
+    end
+    return _rebuild_root_call(Val(Fold), ex, op, newproduct, exponent)
 end
 
 function combine_fold(::Type{T}, op, args::Union{ROArgsT{T}, ArgsT{T}}, meta::MetadataT, can_fold::Bool) where {T}

@@ -86,6 +86,9 @@ if GROUP == "Core"
             @safetestset "Fused broadcast codegen" begin
                 include("fused_broadcast.jl")
             end
+            @safetestset "Element-only indexing codegen" begin
+                include("index_elements.jl")
+            end
             @safetestset "Symbolic codegen primitives" begin
                 include("symbolic_codegen_primitives.jl")
             end

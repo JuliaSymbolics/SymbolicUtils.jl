@@ -17,6 +17,53 @@ const COMM_BACKTRACK_LIMIT = Ref(5)
 const COMM_BACKTRACK_BUDGET = Ref(2000)
 const COMM_BT_USED = TaskLocalValue{Base.RefValue{Int}}(() -> Ref(0))
 
+struct _PositionPermutations
+    n::Int
+    len::Int
+end
+
+_position_permutations(data, len::Integer) = _PositionPermutations(length(data), Int(len))
+Base.eltype(::Type{_PositionPermutations}) = Vector{Int}
+Base.IteratorSize(::Type{_PositionPermutations}) = Base.SizeUnknown()
+
+@inline function Base.iterate(p::_PositionPermutations)
+    0 <= p.len <= p.n || return nothing
+    positions = collect(1:p.len)
+    return copy(positions), positions
+end
+
+@inline function Base.iterate(p::_PositionPermutations, state::Vector{Int})
+    positions = copy(state)
+    advanced = p.len == p.n ? _advance_full_positions!(positions) :
+        _advance_partial_positions!(positions, p.n)
+    return advanced ? (copy(positions), positions) : nothing
+end
+
+function _advance_full_positions!(positions)
+    i = findlast(i -> positions[i] < positions[i + 1], 1:(length(positions) - 1))
+    i === nothing && return false
+    j = findlast(>(positions[i]), positions)::Int
+    positions[i], positions[j] = positions[j], positions[i]
+    reverse!(positions, i + 1)
+    return true
+end
+
+function _advance_partial_positions!(positions, n)
+    # Grow the rightmost possible position, then fill the suffix in ascending order.
+    for i in length(positions):-1:1
+        candidate = findnext(!in(@view(positions[1:(i - 1)])), 1:n, positions[i] + 1)
+        candidate === nothing && continue
+        positions[i] = candidate
+        replacement = 1
+        for j in (i + 1):length(positions)
+            replacement = findnext(!in(@view(positions[1:(j - 1)])), 1:n, replacement)::Int
+            positions[j] = replacement
+        end
+        return true
+    end
+    return false
+end
+
 # Matcher patterns with Slot, DefSlot and Segment
 
 # matches one term
@@ -554,7 +601,7 @@ macro rule(expr)
         Rule(
             $(QuoteNode(expr)),
             lhs_pattern,
-            matcher(lhs_pattern, permutations),
+            matcher(lhs_pattern, _position_permutations),
             __MATCHES__ -> $(makeconsequent(rhs)),
             rule_depth($lhs_term)
         )
@@ -663,11 +710,11 @@ macro acrule(expr)
         rule = Rule(
             $(QuoteNode(expr)),
             lhs_pattern,
-            matcher(lhs_pattern, permutations),
+            matcher(lhs_pattern, _position_permutations),
             __MATCHES__ -> $(makeconsequent(rhs)),
             rule_depth($lhs_term)
         )
-        ACRule(permutations, rule, $arity)
+        ACRule(_position_permutations, rule, $arity)
     end
 end
 

@@ -114,6 +114,9 @@ if GROUP == "Core"
             @safetestset "Cache macro" begin
                 include("cache_macro.jl")
             end
+            @safetestset "Compat" begin
+                include("compat.jl")
+            end
             @safetestset "Recursive utilities" begin
                 include("recursive_utils.jl")
             end
@@ -140,6 +143,9 @@ if GROUP == "QA"
     end
     @safetestset "AdjView JET" begin
         include("qa/adjview_jet.jl")
+    end
+    @safetestset "Position permutations JET" begin
+        include("qa/position_permutations_jet.jl")
     end
     @safetestset "Substitute broadcast JET" begin
         include("qa/substitute_broadcast_jet.jl")

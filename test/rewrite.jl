@@ -1,5 +1,5 @@
 using SymbolicUtils
-using SymbolicUtils: unwrap_const, BasicSymbolic, vartype, Term, SymReal
+using SymbolicUtils: unwrap_const, BasicSymbolic, vartype, Term, SymReal, Sym, add_worker, isconst
 using Test
 include("utils.jl")
 
@@ -75,6 +75,71 @@ end
     @test res3 === (d, c, a, b) || res3 === (d, c, b, a)
     res4 = r6(c * (a + b) + d)
     @test res4 === (d, c, a, b) || res4 === (d, c, b, a)
+end
+
+
+@testset "Position permutations" begin
+    function permutation_oracle(data, len)
+        n = length(data)
+        len == 0 && return [eltype(data)[]]
+        (len < 0 || len > n) && return Vector{eltype(data)}[]
+        out = Vector{Vector{eltype(data)}}()
+        used = falses(n)
+        acc = Vector{eltype(data)}(undef, len)
+        function recurse(pos)
+            if pos > len
+                push!(out, copy(acc))
+                return
+            end
+            for i in 1:n
+                used[i] && continue
+                used[i] = true
+                acc[pos] = data[i]
+                recurse(pos + 1)
+                used[i] = false
+            end
+        end
+        recurse(1)
+        return out
+    end
+
+    for n in 0:5, len in -1:min(n + 1, 5)
+        data = collect(1:n)
+        itr = SymbolicUtils._position_permutations(data, len)
+        expected = permutation_oracle(data, len)
+        @test collect(itr) == expected
+    end
+
+    for n in (128, 65_536)
+        itr = SymbolicUtils._position_permutations(1:n, 2)
+        @test iterate(itr) !== nothing
+        iterate(itr)
+        @test (@allocated iterate(itr)) < 512
+    end
+end
+
+@testset "AC first match on wide sums scales linearly" begin
+    function wide_sum(n)
+        xs = [Sym{SymReal}(Symbol(:acscale, n, :_, i); type = Real) for i in 1:n]
+        return add_worker(SymReal, xs)
+    end
+
+    r = @acrule +(~a, ~b) => 1
+    small = wide_sum(4_000)
+    large = wide_sum(16_000)
+    res = r(large)
+    resargs = collect(arguments(res))
+    largeargs = collect(arguments(large))
+    @test length(resargs) == 15_999
+    @test isconst(resargs[1]) && unwrap_const(resargs[1]) == 1
+    @test all(resargs[2:end] .=== largeargs[3:end])
+    function measure(ex)
+        r(ex)
+        return minimum(@elapsed r(ex) for _ in 1:5)
+    end
+    small_time = measure(small)
+    large_time = measure(large)
+    @test large_time < 8 * small_time
 end
 
 # Nested AC matching must backtrack when a continuation fails (depth-2).

@@ -161,7 +161,7 @@ export Rewriters
 
 # A library for composing together expr -> expr functions
 
-using Combinatorics: permutations, combinations
+using Combinatorics: combinations
 export @rule, @acrule, RuleSet
 
 # Rule type and @rule macro

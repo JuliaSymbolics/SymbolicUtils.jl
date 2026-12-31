@@ -366,9 +366,19 @@ The `unsafe` flag skips hash consing for performance in internal operations.
     end
 end
 
+@noinline function _normalize_complex_type_slow(@nospecialize(T))
+    T === Complex && return Complex{Real}
+    if T isa UnionAll && T <: Complex
+        # Query the declared real component type directly (matching Base.real(::Type{<:Complex}))
+        # to avoid both dynamic dispatch under max_methods = 1 and invoke overhead.
+        return Complex{fieldtype(T, 1)}
+    end
+    return T
+end
+
 @inline function _normalize_complex_type(@nospecialize(T))
-    T isa DataType && return T
-    return (T isa UnionAll && T <: Complex) ? Complex{Base.real(T)} : T
+    T isa UnionAll || return T
+    return _normalize_complex_type_slow(T)
 end
 
 """

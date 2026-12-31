@@ -317,22 +317,6 @@ function toexpr(a::Assignment, st)
     return Expr(:(=), manual_dispatch_toexpr(a.lhs, st), manual_dispatch_toexpr(a.rhs, st))
 end
 
-const NaNMathFuns = (
-    sin,
-    cos,
-    tan,
-    asin,
-    acos,
-    acosh,
-    atanh,
-    log,
-    log2,
-    log10,
-    lgamma,
-    log1p,
-    sqrt,
-)
-
 function function_to_expr_no_nanmath(@nospecialize(op), O::BasicSymbolic{T}, st) where {T}
     expr = Expr(:call)
     if op isa BasicSymbolic{T}
@@ -366,7 +350,7 @@ end
     invariants expected by the surrounding generator.
 """
 function function_to_expr(@nospecialize(op), O, st)
-    # Avoid using `op in NaNMathFuns` since that is dynamic dispatch.
+    # Compare against each function since `op in (...)` is dynamic dispatch.
     # Also avoid using `nameof(op)` for the same reason.
     if !get(st.rewrites, :nanmath, false)::Bool
         return function_to_expr_no_nanmath(op, O, st)
@@ -757,14 +741,6 @@ end
 
 toexpr(O::Expr, st) = O
 
-function substitute_name(O, st)
-    return if (issym(O) || iscall(O)) && haskey(st.rewrites, O)
-        st.rewrites[O]
-    else
-        O
-    end
-end
-
 function toexpr(O, st)
     u = unwrap(O)
     if u !== O
@@ -889,9 +865,6 @@ function get_rewrites(args::Union{AbstractArray, Tuple})
 end
 get_rewrites(x) = []
 get_rewrites(x::BasicSymbolic) = iscall(x) ? Any[x] : []
-
-# Used in Symbolics
-Base.@deprecate_binding get_symbolify get_rewrites
 
 @inline function destructured_elem_expr(@nospecialize(name), @nospecialize(idx))
     if idx isa Symbol
@@ -1022,7 +995,8 @@ function destructured_elem_exprs(@nospecialize(name), @nospecialize(inds))
     inds isa AbstractRange || return build_destructured_elem_exprs(name, inds)
     cache = DESTRUCTURING_REWRITES_CACHE[]
     key = (name, inds)
-    exprs = get(cache, key, nothing)
+    # The key is abstract, so its hash and equality are open to any package's methods.
+    exprs = invokelatest(get, cache, key, nothing)::Union{Nothing, Vector{Expr}}
     exprs === nothing || return exprs
     exprs = build_destructured_elem_exprs(name, inds)
     nexprs = DESTRUCTURING_REWRITES_CACHE_NEXPRS[]
@@ -1030,7 +1004,7 @@ function destructured_elem_exprs(@nospecialize(name), @nospecialize(inds))
         empty!(cache)
         nexprs[] = 0
     end
-    cache[key] = exprs
+    invokelatest(setindex!, cache, exprs, key)
     nexprs[] += length(exprs)
     return exprs
 end
@@ -1218,8 +1192,6 @@ Func
 
 include("symbolic_codegen_primitives.jl")
 
-toexpr_kw(f, st) = Expr(:kw, toexpr(f, st).args...)
-
 function toexpr(f::Func, st)
     for arg in f.args
         union_rewrites!(st.rewrites, get_rewrites(arg))
@@ -1336,13 +1308,15 @@ function toexpr(a::AtIndex, st)
 end
 
 function toexpr(s::SetArray, st)
+    assignments = Expr[]
+    for (i, ex) in enumerate(s.elems)
+        # Lowering the target can add rewrites to `st` that the index and the value use.
+        arr = toexpr(s.arr, st)
+        idx = ex isa AtIndex ? toexpr(ex.i, st) : i
+        push!(assignments, :($arr[$idx] = $(toexpr(ex, st))))
+    end
     ex = quote
-        $(
-            [
-                :($(toexpr(s.arr, st))[$(ex isa AtIndex ? toexpr(ex.i, st) : i)] = $(toexpr(ex, st)))
-                    for (i, ex) in enumerate(s.elems)
-            ]...
-        )
+        $(assignments...)
         $(s.return_arr ? toexpr(s.arr, st) : nothing)
     end
     return s.inbounds ? :(@inbounds $ex) : ex
@@ -1409,13 +1383,17 @@ function toexpr(a::MakeArray, st)
     T = similarto isa Type ? similarto : :(typeof($similarto))
     ndim = ndims(a.elems)
     elT = a.output_eltype
+    elems = Any[]
+    for x in a.elems
+        push!(elems, toexpr(x, st))
+    end
     return quote
         $create_array(
             $T,
             $elT,
             Val{$ndim}(),
             Val{$(size(a.elems))}(),
-            $([toexpr(x, st) for x in a.elems]...),
+            $(elems...),
         )
     end
 end
@@ -2566,6 +2544,6 @@ end
 # Helpers that the `codegen_function!` implementer contract documents and requires.
 @public declare!, enter_scope, exit_scope!, rollback!
 @public FUSE_BROADCASTS_KEY, FUSE_UNALIAS_KEY, FUSE_OUTPUT_ELTYPE_KEY, USE_LITERAL_POW_KEY
-@public SCALAR_WRITE_TABLES_KEY
+@public SCALAR_WRITE_TABLES_KEY, EAGER_SCALAR_WRITES_KEY
 
 end

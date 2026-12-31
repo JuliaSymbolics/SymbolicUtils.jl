@@ -791,3 +791,21 @@ end
         end
     end
 end
+
+@testset "`SetArray` lowers its target before the index" begin
+    @syms ix
+    # The target rewrites `ix` to `indices[1]`, which its own index has to see.
+    target = Code.Let([DestructuredArgs([ix], :indices; create_bindings = false)], :dest, false)
+    ex = toexpr(SetArray(false, target, [AtIndex(ix, 7)]))
+    dest = @eval let indices = [2], ix = 1, dest = [0, 0]
+        $ex
+        dest
+    end
+    @test dest == [0, 7]
+end
+
+@testset "cached destructuring stays inferable" begin
+    @test SymbolicUtils.Code.destructured_elem_exprs(:dest, 2:4) == [:(dest[2]), :(dest[3]), :(dest[4])]
+    @test @inferred(SymbolicUtils.Code.destructured_elem_exprs(:dest, 2:4)) == [:(dest[2]), :(dest[3]), :(dest[4])]
+    @test SymbolicUtils.Code.destructured_elem_exprs(:dest, 5:5) == [:(dest[5])]
+end

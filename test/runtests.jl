@@ -23,6 +23,9 @@ if GROUP == "Core"
                 # fails differently in Pkg.test locally, and is fine when run as a script.
                 # @safetestset "Precompilation" begin include("precompilation.jl") end
             end
+            @safetestset "Invalidations" begin
+                include("invalidations.jl")
+            end
             @safetestset "Basics" begin
                 include("basics.jl")
             end
@@ -140,5 +143,8 @@ if GROUP == "QA"
     end
     @safetestset "Substitute broadcast JET" begin
         include("qa/substitute_broadcast_jet.jl")
+    end
+    @safetestset "Safe constructors JET" begin
+        include("qa/safe_ctors_jet.jl")
     end
 end

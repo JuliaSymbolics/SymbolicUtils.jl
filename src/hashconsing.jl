@@ -496,22 +496,33 @@ Specialized hash for a vector of symbolic arguments (e.g. `Term`/`ArrayMaker` ar
 """
 function hash_argsvec(v::ArgsT{T}, h::UInt, full::Bool) where {T}
     @union_split_smallvec v begin
-        n = length(v)
-        h = hash(n, h)
-        m = min(n, ARGSVEC_HASH_LIMIT)
-        for i in 1:m
-            h = hash_bsimpl(@inbounds(v[i]), h, full)
-        end
-        i = n
-        skip = 1
-        while i > m
-            h = hash(i, h)
-            h = hash_bsimpl(@inbounds(v[i]), h, full)
-            i -= skip
-            skip <<= 1
-        end
+        h = hash_symbolic_elements(v, h, full)
     end
     return h ⊻ ARGSVEC_SEED
+end
+
+"""
+    $TYPEDSIGNATURES
+
+Hash the first `ARGSVEC_HASH_LIMIT` elements of an array of symbolics and an
+exponentially-spread sample of the rest.
+"""
+function hash_symbolic_elements(v::AbstractArray, h::UInt, full::Bool)
+    n = length(v)::Int
+    h = hash(n, h)
+    m = min(n, ARGSVEC_HASH_LIMIT)
+    for i in 1:m
+        h = hash_bsimpl(@inbounds(v[i]), h, full)
+    end
+    i = n
+    skip = 1
+    while i > m
+        h = hash(i, h)
+        h = hash_bsimpl(@inbounds(v[i]), h, full)
+        i -= skip
+        skip <<= 1
+    end
+    return h
 end
 
 """
@@ -521,7 +532,7 @@ Specialized hash for `ArrayOp.output_idx`, whose elements are `Int` or symbolic.
 """
 function hash_outputidx(v::SmallV{<:Union{Int, BasicSymbolic}}, h::UInt, full::Bool)
     @union_split_smallvec v begin
-        n = length(v)
+        n = length(v)::Int
         h = hash(n, h)
         m = min(n, ARGSVEC_HASH_LIMIT)
         for i in 1:m
@@ -631,6 +642,22 @@ function hash_maybe_fntype(T::TypeT, h::UInt)
     end
 end
 
+"""
+    $TYPEDSIGNATURES
+
+Hash an array of symbolics found in metadata by its size, a prefix of its elements and a
+sample of the rest, with `hash_bsimpl`.
+
+`hash(m, h)` would work too, but it makes inference recurse: hashing an element hashes its
+metadata, which can hold an array again. Inference cuts that cycle by widening the argument,
+so `value_typed_hash`, and all that hashes a symbolic, ends up depending on
+`hash(::Array, ::UInt)` for any element type. A package that adds an integer type with a
+`promote_rule` then invalidates it.
+"""
+function hash_symbolic_array(m::Array{<:BasicSymbolic}, h::UInt, full::Bool)
+    return hash_symbolic_elements(m, hash(size(m), h), full)
+end
+
 function value_typed_hash(m, h::UInt)
     @nospecialize m
     h = hash(typeof(m), h)
@@ -641,17 +668,17 @@ function value_typed_hash(m, h::UInt)
     elseif m isa BasicSymbolic{TreeReal}
         return hash_bsimpl(m, h, true)
     elseif m isa Vector{BasicSymbolic{SymReal}}
-        return hash(m, h)
+        return hash_symbolic_array(m, h, true)
     elseif m isa Vector{BasicSymbolic{SafeReal}}
-        return hash(m, h)
+        return hash_symbolic_array(m, h, true)
     elseif m isa Vector{BasicSymbolic{TreeReal}}
-        return hash(m, h)
+        return hash_symbolic_array(m, h, true)
     elseif m isa Matrix{BasicSymbolic{SymReal}}
-        return hash(m, h)
+        return hash_symbolic_array(m, h, true)
     elseif m isa Matrix{BasicSymbolic{SafeReal}}
-        return hash(m, h)
+        return hash_symbolic_array(m, h, true)
     elseif m isa Matrix{BasicSymbolic{TreeReal}}
-        return hash(m, h)
+        return hash_symbolic_array(m, h, true)
     elseif m isa Float64
         return hash(m, h)
     elseif m isa Int

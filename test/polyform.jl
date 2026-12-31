@@ -445,7 +445,7 @@ end
 @testset "Packed polynomial accumulator cancellation" begin
     r = SymbolicUtils.pzero(SymReal)
     index = @inferred SymbolicUtils._poly_add_index(r)
-    term = SymbolicUtils.pvar(SymReal, 1)
+    term = SymbolicUtils.pvar(SymReal, 1, 1)
     negterm = SymbolicUtils.pscale(SymReal, term, -1)
 
     compactions = 0
@@ -468,8 +468,8 @@ end
 end
 
 @testset "Packed polynomial accumulator hash collision" begin
-    a = SymbolicUtils.pvar(SymReal, 1)
-    b = SymbolicUtils.pvar(SymReal, 2)
+    a = SymbolicUtils.pvar(SymReal, 1, 1)
+    b = SymbolicUtils.pvar(SymReal, 2, 1)
     key = UInt64(1)
     a.keys[1] = b.keys[1] = key
     h = 2.0^-54
@@ -509,7 +509,7 @@ end
     for atom in (x, y, z)
         SymbolicUtils.var_id!(tab, atom)
     end
-    c = SymbolicUtils.pvar(SymReal, 3)
+    c = SymbolicUtils.pvar(SymReal, 3, 1)
     r = SymbolicUtils.PackedPoly{SymReal}(
         [only(a.monos), only(b.monos), only(a.monos), only(c.monos)],
         Number[2, 1, -1, 1], fill(key, 4)

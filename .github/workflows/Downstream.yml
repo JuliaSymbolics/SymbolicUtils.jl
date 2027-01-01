@@ -13,6 +13,10 @@ permissions:
   actions: write
   contents: read
 
+permissions:
+  actions: write
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -104,6 +108,9 @@ jobs:
         with:
           version: ${{ matrix.julia-version }}
           arch: x64
+      - uses: julia-actions/cache@v2
+        with:
+          cache-name: julia-cache-downstream-${{ matrix.package.repo }}-${{ matrix.package.group }}-${{ matrix.julia-version }}
       - uses: julia-actions/julia-buildpkg@latest
       - name: Clone Downstream
         uses: actions/checkout@v6

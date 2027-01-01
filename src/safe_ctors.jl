@@ -39,14 +39,17 @@ Alias for [`BSImpl.Term{T}`](@ref) except it also unwraps `args`.
 end
 
 """
-    Add{T}(coeff, dict; kw...) where {T}
+    Add{T}(coeff, dict; metadata = nothing, type, shape = default_shape(type), unsafe = false) where {T}
 
 High-level constructor for addition expressions.
 
 # Arguments
 - `coeff`: The constant term (additive offset)
 - `dict`: Dictionary mapping terms to their coefficients
-- `kw...`: Additional keyword arguments (e.g., `type`, `shape`, `metadata`, `unsafe`)
+- `metadata`: Optional metadata dictionary (default: `nothing`)
+- `type`: The result type
+- `shape`: The shape of the result (default: inferred from `type`)
+- `unsafe`: Skip hash consing when `true` (default: `false`)
 
 # Returns
 - `BasicSymbolic{T}`: An optimized representation of `coeff + sum(k * v for (k, v) in dict)`
@@ -82,14 +85,17 @@ function _has_array_key(dict)
 end
 
 """
-    Mul{T}(coeff, dict; kw...) where {T}
+    Mul{T}(coeff, dict; metadata = nothing, type, shape = default_shape(type), unsafe = false) where {T}
 
 High-level constructor for multiplication expressions.
 
 # Arguments
 - `coeff`: The multiplicative coefficient
 - `dict`: Dictionary mapping base terms to their exponents
-- `kw...`: Additional keyword arguments (e.g., `type`, `shape`, `metadata`, `unsafe`)
+- `metadata`: Optional metadata dictionary (default: `nothing`)
+- `type`: The result type
+- `shape`: The shape of the result (default: inferred from `type`)
+- `unsafe`: Skip hash consing when `true` (default: `false`)
 
 # Returns
 - `BasicSymbolic{T}`: An optimized representation of `coeff * prod(k ^ v for (k, v) in dict)`

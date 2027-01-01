@@ -595,6 +595,58 @@ end
     @test_throws ArgumentError mapreduce(+, +, a, a, safe_a)
 end
 
+struct MapTestCSC{Tv, Ti} <: SparseArrays.AbstractSparseMatrixCSC{Tv, Ti}
+    data::SparseArrays.SparseMatrixCSC{Tv, Ti}
+end
+Base.size(x::MapTestCSC) = size(x.data)
+Base.getindex(x::MapTestCSC, i::Int, j::Int) = x.data[i, j]
+SparseArrays.nnz(x::MapTestCSC) = SparseArrays.nnz(x.data)
+SparseArrays.nonzeros(x::MapTestCSC) = SparseArrays.nonzeros(x.data)
+
+@testset "Map over sparse and structured arrays" begin
+    @syms f(..)
+    csc = sparse([1 0 0; 3 0 2])
+    complex_csc = sparse(Complex{Int}[1 + 2im 0 3; 0 2 - im 0])
+    sparse_vector = SparseArrays.sparsevec([1, 3], [1, 2], 4)
+    square_csc = csc[:, 1:2]
+    other_csc = MapTestCSC(square_csc)
+    fixed_csc = SparseArrays.fixed(square_csc)
+    diagonal = LinearAlgebra.Diagonal([1, 2])
+    symmetric = LinearAlgebra.Symmetric([1 3; 0 2])
+    hermitian = LinearAlgebra.Hermitian(Complex{Int}[1 2 - im; 0 3])
+    column_block = view(csc, :, 1:2)
+
+    for (label, xs) in (
+            "CSC transpose" => (transpose(csc),),
+            "CSC adjoint" => (adjoint(complex_csc),),
+            "CSC column view" => (view(csc, :, 1),),
+            "full sparse vector view" => (view(sparse_vector, :),),
+            "partial sparse vector view" => (view(sparse_vector, 2:4),),
+            "Symmetric" => (symmetric,),
+            "Hermitian" => (hermitian,),
+            "structured matrices" => (diagonal, symmetric),
+            "distinct CSC types" => (square_csc, other_csc),
+            "fixed and concrete CSC" => (fixed_csc, square_csc),
+            "abstract CSC and diagonal" => (other_csc, diagonal),
+            "Hermitian, CSC column block and diagonal" => (hermitian, column_block, diagonal),
+        )
+        @testset "$label" begin
+            expected = map(CartesianIndices(first(xs))) do i
+                f(map(x -> x[i], xs)...)
+            end
+            mapped = map(f, xs...)
+            @test mapped isa BasicSymbolic
+            @test operation(mapped) isa SymbolicUtils.Mapper
+            @test size(mapped) == size(expected)
+            @test isequal(collect(mapped), expected)
+        end
+    end
+
+    @test map(-, square_csc) isa SparseArrays.SparseMatrixCSC
+    @test collect(map(-, transpose(csc))) == -transpose(collect(csc))
+    @test collect(map(conj, adjoint(complex_csc))) == conj.(adjoint(collect(complex_csc)))
+end
+
 @testset "@mapreduce_methods" begin
     using .MapreduceMethodsFixture: MapreduceMethodsFixture, WrappedArray
 

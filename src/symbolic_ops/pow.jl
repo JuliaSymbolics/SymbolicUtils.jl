@@ -149,7 +149,8 @@ _root_range_loss(x::Real) = !isfinite(x)
 _root_range_loss(x::Complex) = _root_range_loss(real(x)) || _root_range_loss(imag(x))
 
 @inline function _native_root_factor(value, n)
-    factor = _root_factor_value(value, Int(n))
+    isone(n) && return value
+    factor = value^Int(n)
     return (_root_range_loss(factor) || iszero(factor) && !iszero(value)) ? nothing : factor
 end
 
@@ -167,7 +168,7 @@ end
 end
 
 @inline function _native_root_mul(a::MachineRootInteger, b::MachineRootInteger)
-    x, y = promote(a * one(b), one(a) * b)
+    x, y = promote(a, b)
     product, overflow = Base.Checked.mul_with_overflow(x, y)
     return overflow ? nothing : product
 end
@@ -336,6 +337,9 @@ function _evaluate_product_root(root, factors)
         return _recover_machine_root(root, factors)
     end
     all(p -> isfinite(first(p)), factors) || return root(_root_product(_root_factor_value, factors))
+    if all(p -> first(p) isa ExactPowerBase, factors)
+        return _wide_root(root, _big_root_value(_root_product(_exact_root_factor, factors)))
+    end
     return _wide_root(root, _root_product(_wide_root_factor, factors))
 end
 

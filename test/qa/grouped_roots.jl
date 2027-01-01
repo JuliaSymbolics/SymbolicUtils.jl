@@ -5,10 +5,19 @@ using Test
 
 struct GroupedRootCompilerParams <: AbstractCompilerParams end
 
+module GroupedRootRuntime
+    report_exception(_) = nothing
+    signal_exception() = nothing
+end
+
+function GPUCompiler.device_libraries(::CompilerJob{PTXCompilerTarget, GroupedRootCompilerParams})
+    return (GPUCompiler.runtime_library(GroupedRootRuntime),)
+end
+
 function compile_grouped_root(f)
     source = methodinstance(typeof(f), Tuple{Float32, Float32})
     target = PTXCompilerTarget(; cap = v"7.0")
-    config = CompilerConfig(target, GroupedRootCompilerParams(); kernel = false, libraries = false, validate = true)
+    config = CompilerConfig(target, GroupedRootCompilerParams(); kernel = false, validate = true)
     job = CompilerJob(source, config)
     return compile(:llvm, job) do ir, _
         occursin("nvptx64", string(ir))
@@ -30,8 +39,10 @@ end
 @testset "Generated grouped roots" begin
     @testset "Generated grouped root allocations" begin
         @syms x y
-        f = eval(toexpr(Func([x, y], [], sqrt(x * y))))
-        for T in (Float64, Int)
+        ex = Func([x, y], [], sqrt(x * y))
+        direct = eval(toexpr(ex))
+        ir = eval(Code.fast_toexpr(ex, SymbolicUtils.IRStructure{SymReal}(), Dict()))
+        for f in (direct, ir), T in (Float64, Int)
             @test Base.invokelatest(grouped_root_allocations, f, fill(T(2), 1024), fill(T(3), 1024)) == 0
         end
     end

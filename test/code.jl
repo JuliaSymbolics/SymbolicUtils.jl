@@ -6,7 +6,7 @@ using StaticArrays
 using LabelledArrays
 using SparseArrays
 using ReverseDiff
-using ForwardDiff
+import ForwardDiff
 using LinearAlgebra
 using SymbolicUtils: Const
 

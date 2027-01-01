@@ -1,5 +1,5 @@
 using Random: shuffle, seed!
-using ForwardDiff
+import ForwardDiff
 using TermInterface: maketerm
 using SymbolicUtils
 using SymbolicUtils: Const, getdepth, Rewriters, Sym, Term, term, unwrap_const, evaluate, _iszero

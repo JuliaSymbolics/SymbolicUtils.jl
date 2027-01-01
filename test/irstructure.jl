@@ -597,6 +597,13 @@ end
         @test result === sqrt(a * b)
         @test signbit(imag(result)) == !signbit(imzero)
     end
+    setprecision(BigFloat, 32) do
+        n = 4_000_000_003
+        for (a, b, expected) in ((2, 3, sqrt(6.0)), (n, n, Float64(n)))
+            sub = IRSubstituter{true}(ir, rules(a, b, 1 // 2))
+            @test unwrap_const(sub(sqrt(x * y))) ≈ expected atol = 4eps(expected) rtol = 0
+        end
+    end
     for (base, exponent) in (((x * y)^(1 // 2), 1 // 2), ((x * y)^e, 1 // 2), ((x * y)^0.5, 0.5))
         for (a, b, expected) in ((4, 9, 6.0), (big(2), big(3), sqrt(BigFloat(6))))
             sub = IRSubstituter{false}(ir, rules(a, b, exponent))

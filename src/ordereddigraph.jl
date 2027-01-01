@@ -30,13 +30,14 @@ mutable struct OrderedDiGraph{T <: Integer} <: Graphs.AbstractGraph{T}
     ne::Int
     fadjlist::Vector{Union{NTuple{2, T}, Vector{T}}}
     badjlist::Vector{Union{NTuple{2, T}, Set{T}}}
+    outedge_version::UInt
 
     function OrderedDiGraph{T}(
             ne::Int,
             fadjlist::Vector{Union{NTuple{2, T}, Vector{T}}},
             badjlist::Vector{Union{NTuple{2, T}, Set{T}}},
         ) where {T <: Integer}
-        return new{T}(ne, fadjlist, badjlist)
+        return new{T}(ne, fadjlist, badjlist, 0)
     end
 end
 
@@ -375,6 +376,7 @@ of every out-neighbor of `v` are updated accordingly. Returns `true` on success,
 """
 function rem_outedges!(g::OrderedDiGraph{T}, v::Integer) where {T}
     Graphs.has_vertex(g, v) || return false
+    g.outedge_version += 1
     @inbounds entry = g.fadjlist[v]
 
     if entry isa NTuple{2, T}

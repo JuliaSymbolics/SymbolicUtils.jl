@@ -817,3 +817,173 @@ end
         @test isempty(Graphs.outneighbors(ir.dependency_graph, read_idx))
     end
 end
+
+@testset "Removing inputs across unsearched IR nodes" begin
+    @syms a
+    root = sin(a)
+    for remove! in (s -> delete!(s, a), s -> setdiff!(s, [a]), s -> filter!(!isequal(a), s))
+        ir = IRStructure{SymReal}()
+        buffer = SymbolicUtils.IRStructureSearchBuffer(ir, Set{typeof(a)}())
+        SymbolicUtils.search_variables!(buffer, root)
+        @test Set(buffer) == Set([a])
+        # Insert a dependency that has never been searched between two cached nodes.
+        intermediate = populate_ir!(ir, cos(a))
+        SymbolicUtils.replace_edge!(ir, ir[root], ir[a], intermediate)
+        remove!(buffer)
+        @test isempty(buffer)
+        SymbolicUtils.search_variables!(buffer, root)
+        @test Set(buffer) == Set([a])
+    end
+end
+
+@testset "Removing a detached input after an IR rewire" begin
+    @syms a b c
+    root = sin(a)
+    for remove! in (s -> delete!(s, a), s -> setdiff!(s, [a]), s -> filter!(!isequal(a), s))
+        ir = IRStructure{SymReal}()
+        buffer = SU.IRStructureSearchBuffer(ir, Set{typeof(a)}())
+        SU.search_variables!(buffer, root)
+        SU.search_variables!(buffer, cos(c))
+        @test Set(buffer) == Set([a, c])
+
+        b_idx = populate_ir!(ir, b)
+        replace_edge!(ir, ir[root], ir[a], b_idx)
+        remove!(buffer)
+        @test Set(buffer) == Set([c])
+        SU.search_variables!(buffer, root)
+        @test Set(buffer) == Set([b, c])
+    end
+end
+
+@testset "Removing from a buffer during an enclosing search" begin
+    @syms rx ry rz
+    for remove! in (s -> delete!(s, rz), s -> setdiff!(s, [rz]), s -> filter!(!isequal(rz), s))
+        ir = IRStructure{SymReal}()
+        other = SymbolicUtils.IRStructureSearchBuffer(ir, Set{typeof(rz)}())
+        SymbolicUtils.search_variables!(other, sin(rz))
+        out = Set{typeof(rx)}()
+        is_atomic = ex -> begin
+            if (isequal(ex, rx) || isequal(ex, ry)) && rz in other
+                remove!(other)
+            end
+            return SymbolicUtils.default_is_atomic(ex)
+        end
+        SymbolicUtils.search_variables!(out, ir, atan(rx, ry); is_atomic)
+        @test isempty(other)
+        @test out == Set([rx, ry])
+    end
+end
+
+@testset "Search allocation and buffer retention on a shared DAG" begin
+    @syms a
+    ir = IRStructure{SymReal}()
+    layer = [sin(a + i) for i in 1:201]
+    for _ in 1:40
+        next = [atan(layer[i], layer[i + 1]) for i in 1:(length(layer) - 1)]
+        push!(next, sin(next[end]))
+        layer = next
+    end
+    root = foldl(atan, layer)
+    populate_ir!(ir, root)
+
+    out = Set{typeof(a)}()
+    buffer = SU.IRStructureSearchBuffer(ir, Set{typeof(a)}())
+    function search_once!()
+        empty!(out)
+        return SU.search_variables!(out, ir, root)
+    end
+    function search_again!()
+        empty!(buffer)
+        return SU.search_variables!(buffer, root)
+    end
+    search_once!()
+    search_again!()
+
+    @test (@allocated search_once!()) < 64 * 1024
+    @test out == Set([a])
+    @test (@allocated search_again!()) < 1024
+    @test Set(buffer) == Set([a])
+    empty!(buffer)
+    @test Base.summarysize(buffer) - Base.summarysize(ir) < 64 * 1024
+end
+
+@testset "Removing inputs preserves independent cached searches" begin
+    @syms a b
+    ir = IRStructure{SymReal}()
+    for i in 1:8_000
+        populate_ir!(ir, cos(cos(a) + i))
+    end
+    root = sin(a)
+    independent = sum(sin(b + i) for i in 1:128)
+    buffer = SU.IRStructureSearchBuffer(ir, Set{typeof(a)}())
+    predicate_calls = Ref(0)
+    is_atomic = ex -> begin
+        predicate_calls[] += 1
+        return SU.default_is_atomic(ex)
+    end
+    SU.search_variables!(buffer, root; is_atomic)
+    SU.search_variables!(buffer, independent; is_atomic)
+    @test Set(buffer) == Set([a, b])
+
+    for remove! in (s -> delete!(s, a), s -> setdiff!(s, [a]), s -> filter!(!isequal(a), s))
+        remove!(buffer)
+        @test Set(buffer) == Set([b])
+        SU.search_variables!(buffer, root; is_atomic)
+        @test Set(buffer) == Set([a, b])
+        predicate_calls[] = 0
+        SU.search_variables!(buffer, independent; is_atomic)
+        @test predicate_calls[] == 1
+    end
+end
+
+@testset "Removing inputs from a small cache in a large IR" begin
+    @syms sx sy
+    # Time delete-and-search cycles where only `sin(sx)` and an independent
+    # root are cached, behind `n` unsearched dependents of `sx`.
+    scaling_time = function (n; cycles = 200, samples = 5)
+        ir = IRStructure{SymReal}()
+        for i in 1:n
+            populate_ir!(ir, sin(cos(sx) + i))
+        end
+        buffer = SymbolicUtils.IRStructureSearchBuffer(ir, Set{typeof(sx)}())
+        SymbolicUtils.search_variables!(buffer, sin(sx))
+        SymbolicUtils.search_variables!(buffer, sin(sy))
+        @test Set(buffer) == Set([sx, sy])
+        run_cycles = function ()
+            for _ in 1:cycles
+                delete!(buffer, sx)
+                Set(buffer) == Set([sy]) || error("retained variable lost")
+                SymbolicUtils.search_variables!(buffer, sin(sx))
+                SymbolicUtils.search_variables!(buffer, sin(sy))
+                Set(buffer) == Set([sx, sy]) || error("removed variable not restored")
+            end
+            return nothing
+        end
+        run_cycles()
+        best = Inf
+        for _ in 1:samples
+            best = min(best, @elapsed run_cycles())
+        end
+        return best
+    end
+    t_small = scaling_time(1_000)
+    t_large = scaling_time(50_000)
+    # Removal work must not scale with the unsearched dependents.
+    @test t_large < 4 * t_small + 0.02
+
+    # A deep unsearched reverse chain must not overflow the stack.
+    ir = IRStructure{SymReal}()
+    buffer = SymbolicUtils.IRStructureSearchBuffer(ir, Set{typeof(sx)}())
+    SymbolicUtils.search_variables!(buffer, sin(sx))
+    SymbolicUtils.search_variables!(buffer, sin(sy))
+    prev = ir[sx]
+    for i in 1:20_000
+        term_idx = populate_ir!(ir, cos(sy + i))
+        SymbolicUtils.replace_edge!(ir, term_idx, ir[sy + i], prev)
+        prev = term_idx
+    end
+    delete!(buffer, sx)
+    @test Set(buffer) == Set([sy])
+    SymbolicUtils.search_variables!(buffer, sin(sx))
+    @test Set(buffer) == Set([sx, sy])
+end

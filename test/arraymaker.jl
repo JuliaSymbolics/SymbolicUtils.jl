@@ -107,6 +107,21 @@ end
     @test isequal(collect(w), truew)
 end
 
+@testset "Overlapping ArrayOp" begin
+    @syms y[1:20]::Real s[1:3]::Real
+    w = @makearray w[1:20] begin
+        w[1:20] => y
+        w[4:6] => @arrayop (i,) sin(s[i]) i in 1:3
+    end
+    fn = Func([y, s], [], w)
+    input = Float64.(1:20)
+    samples = [0.1, 0.2, 0.3]
+    expected = copy(input)
+    expected[4:6] = sin.(samples)
+    @test Base.invokelatest(eval(Code.toexpr(fn)), input, samples) ≈ expected
+    @test Base.invokelatest(eval(Code.fast_toexpr(fn, IRStructure{SymReal}(), Dict{Any, Any}())), input, samples) ≈ expected
+end
+
 @testset "`Code.toexpr` writes every region value" begin
     @syms p[1:2]::Real q[1:2]::Real
     w = @makearray w[1:2] begin

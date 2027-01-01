@@ -1153,6 +1153,20 @@ function codegen_function!(::Type{ArrayMaker{T}}, cs::CodegenState{T}, expr::Bas
         end
         @match val begin
             _ && if source !== nothing end => declare!(cs, get_misc_identifier(cs), Expr(:call, copyto!, vw, cs(source)))
+            _ && if (
+                    @match inner begin
+                        BSImpl.ArrayOp(; term) => term === nothing
+                        _ => false
+                    end
+                ) && overlaps_earlier_region(regions, region, ndrop + 1, cur_region) end => begin
+                # The ArrayOp reduces into its buffer. Give it a fresh zero seed for
+                # overlapping writes, then replace the region with the finished value.
+                buffer = declare!(cs, get_misc_identifier(cs), Expr(:call, fill!, Expr(:call, similar, vw), 0))
+                old_allocator = add_allocator!(cs, ExistingBufferAllocator(buffer))
+                cs(inner)
+                reset_allocator!(cs, old_allocator)
+                declare!(cs, get_misc_identifier(cs), Expr(:call, copyto!, vw, buffer))
+            end
             # Replace the allocator. We want it to write directly to the output
             # No point constructing a new expression, just do what `with_allocator`
             # would do in `codegen_ir!`.

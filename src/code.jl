@@ -542,6 +542,14 @@ function inplace_expr(x::BasicSymbolic{T}, outsym) where {T}
     return loops
 end
 
+function overlaps_earlier_region(regions, region::ShapeVecT, first_region::Int, current_region::Int)
+    for earlier in first_region:(current_region - 1)
+        prior = regions[earlier]
+        all(i -> !isdisjoint(prior[i], region[i]), eachindex(region)) && return true
+    end
+    return false
+end
+
 function function_to_expr(::Type{ArrayMaker{T}}, O::BasicSymbolic{T}, st) where {T}
     out = get(st.rewrites, O, nothing)
     out === nothing || return out
@@ -563,7 +571,7 @@ function function_to_expr(::Type{ArrayMaker{T}}, O::BasicSymbolic{T}, st) where 
         BSImpl.ArrayMaker(; regions, values) => (regions, values)
     end
     @union_split_smallvec regions @union_split_smallvec values begin
-        for (region, val) in zip(regions, values)
+        for (i, (region, val)) in enumerate(zip(regions, values))
             args = ArgsT{T}((ARRAY_OUTSYM,))
             # `append!`  doesn't convert on 1.10
             @union_split_smallvec region for reg in region
@@ -573,8 +581,14 @@ function function_to_expr(::Type{ArrayMaker{T}}, O::BasicSymbolic{T}, st) where 
             rewritten = haskey(st.rewrites, val)
             @match val begin
                 BSImpl.ArrayOp(; term) && if term === nothing && !rewritten end => begin
-                    st.rewrites[:arrayop_output] = vw
-                    push!(ir, Assignment(Symbol("__tmp_ₐ"), toexpr(val, st)))
+                    if overlaps_earlier_region(regions, region, 1, i)
+                        dest = :($view($ARRAY_OUTSYM, $(region...)))
+                        st.rewrites[:arrayop_output] = :($fill!($similar($dest), 0))
+                        push!(ir, Assignment(Symbol("__tmp_ₐ"), :($copyto!($dest, $(toexpr(val, st))))))
+                    else
+                        st.rewrites[:arrayop_output] = vw
+                        push!(ir, Assignment(Symbol("__tmp_ₐ"), toexpr(val, st)))
+                    end
                 end
                 BSImpl.ArrayMaker() && if !rewritten end => begin
                     st.rewrites[:arraymaker_output] = vw

@@ -30,7 +30,7 @@ jobs:
           - {version: '1.11', group: Inference}
       fail-fast: false
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: julia-actions/setup-julia@v3
         with:
           version: ${{ matrix.version }}
@@ -54,7 +54,7 @@ jobs:
   test-x86:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - name: Install 32-bit runtime libraries (i386)
         run: |
           sudo dpkg --add-architecture i386

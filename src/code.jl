@@ -520,6 +520,14 @@ function unidealize_indices(expr::BasicSymbolic{T}, ranges, new_ranges) where {T
     return maketerm(typeof(expr), getindex, args, nothing)
 end
 
+function add_output_range!(ranges::RangesT{T}, idx::BasicSymbolic{T}, sh, dim::Int) where {T}
+    # An output index can be unused in the body after excluding nested loop indices.
+    get!(ranges, idx) do
+        1:length((sh::ShapeVecT)[dim])
+    end
+    return nothing
+end
+
 function inplace_expr(x::BasicSymbolic{T}, outsym) where {T}
     # TODO:
     # if x.term !== nothing
@@ -543,6 +551,9 @@ function inplace_expr(x::BasicSymbolic{T}, outsym) where {T}
         inner_expr = Assignment(outsym, term(x.reduce, outsym, new_expr))
     end
     merge!(new_ranges, ranges)
+    for (dim, idx) in enumerate(x.output_idx)
+        idx isa BasicSymbolic{T} && add_output_range!(new_ranges, idx, sh, dim)
+    end
     loops = foldl(reverse(loopvar_order), init = inner_expr) do acc, k
         ForLoop(k, new_ranges[k], acc)
     end

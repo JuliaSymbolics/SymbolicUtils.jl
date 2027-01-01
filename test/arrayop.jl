@@ -595,6 +595,16 @@ end
     @test Base.invokelatest(eval(Code.fast_toexpr(fn, SymbolicUtils.IRStructure{SymReal}(), Dict{Any, Any}())), xs, ys) ≈ atan.(row_sums, sum(row_sums))
 end
 
+@testset "An ArrayOp can repeat the result of a nested reduction" begin
+    @syms x[1:3] y[1:3]
+    xs, ys = [1.0, 2.0, 4.0], [10.0, 20.0, 40.0]
+    repeated = @arrayop (i,) sum(@arrayop (j,) x[j] * y[j])
+    fn = Func([x, y], [], repeated)
+    expected = fill(sum(xs .* ys), 3)
+    @test Base.invokelatest(eval(toexpr(fn)), xs, ys) == expected
+    @test Base.invokelatest(eval(Code.fast_toexpr(fn, SymbolicUtils.IRStructure{SymReal}(), Dict{Any, Any}())), xs, ys) == expected
+end
+
 # A reducer whose first term is transformed as well: the sum of squared magnitudes.
 struct SquaredNorm end
 (::SquaredNorm)(a, b) = a + abs2(b)

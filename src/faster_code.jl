@@ -434,6 +434,7 @@ function codegen_function!(::Type{ArrayOp{T}}, cs::CodegenState{T}, expr::BasicS
 
     new_ranges = RangesT{T}()
     new_expr = unidealize_indices(innerexpr, ranges, new_ranges)
+    merge!(new_ranges, ranges)
     hoist_invariant_arrays!(cs, new_expr)
 
     scoped_cs, bm = enter_scope(cs)
@@ -456,9 +457,10 @@ function codegen_function!(::Type{ArrayOp{T}}, cs::CodegenState{T}, expr::BasicS
             # If this is a `Const`, then none of the elements in `output_idx` are symbolic,
             # so we never populate `loopvar_order`.
             output_idx = val::SymbolicUtils.OutIdxT{T}
-            @union_split_smallvec output_idx for i in output_idx
+            @union_split_smallvec output_idx for (dim, i) in enumerate(output_idx)
                 push!(index_expr.args, scoped_cs(i))
                 if i isa BasicSymbolic{T}
+                    add_output_range!(new_ranges, i, shape(expr), dim)
                     push!(loopvar_order, i)
                 end
             end
@@ -467,13 +469,14 @@ function codegen_function!(::Type{ArrayOp{T}}, cs::CodegenState{T}, expr::BasicS
             # Get the neighbors of the `array_literal`.
             out_idx_nbors = Graphs.outneighbors(cs.ir.dependency_graph, nbors[1])
             # The first neighbor is the size tuple, so ignore it.
-            for out_idx_i in Iterators.drop(out_idx_nbors, 1)
+            for (dim, out_idx_i) in enumerate(Iterators.drop(out_idx_nbors, 1))
                 out_idx = cs.ir[out_idx_i]
                 @match out_idx begin
                     # Constant index - singleton dimension
                     BSImpl.Const(; val) => push!(index_expr.args, val::Int)
                     # Symbolic index - parallel loop
                     _ => begin
+                        add_output_range!(new_ranges, out_idx, shape(expr), dim)
                         push!(index_expr.args, scoped_cs(out_idx))
                         push!(loopvar_order, out_idx)
                     end
@@ -487,7 +490,6 @@ function codegen_function!(::Type{ArrayOp{T}}, cs::CodegenState{T}, expr::BasicS
     declare!(scoped_cs, :__accum, Expr(:call, reducer, ref_expr, inner_result))
     declare!(scoped_cs, :_, Expr(:(=), ref_expr, :__accum))
 
-    merge!(new_ranges, ranges)
     append!(loopvar_order, keys(new_ranges))
     unique!(loopvar_order)
 

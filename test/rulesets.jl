@@ -637,6 +637,9 @@ end
             @test at(root, a, b) ≈ expected atol = 4eps(expected) rtol = 0
         end
     end
+    for n in (2 // 1, 2.0f0, 2.0), (a, b) in ((Float16(1.1), Float16(3)), (3, Float16(3)))
+        @test at(sqrt(x^n * y), a, b) === sqrt(a^n * b)
+    end
     for v in (Float16(4), Float16(256), 1.0f20), dy in (zero(v), one(v))
         a, b = ForwardDiff.Dual(v, one(v)), ForwardDiff.Dual(v, dy)
         result = at((x * y)^(1 // 2), a, b)

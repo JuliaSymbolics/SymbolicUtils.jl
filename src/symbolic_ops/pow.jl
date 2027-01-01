@@ -150,11 +150,11 @@ _root_range_loss(x::Complex) = _root_range_loss(real(x)) || _root_range_loss(ima
 
 @inline function _native_root_factor(value, n)
     isone(n) && return value
-    factor = value^Int(n)
+    factor = value^n
     return (_root_range_loss(factor) || iszero(factor) && !iszero(value)) ? nothing : factor
 end
 
-@inline function _native_root_factor(value::ExactPowerBase, n)
+@inline function _native_root_factor(value::ExactPowerBase, n::Integer)
     isone(n) && return isfinite(value) ? value : nothing
     wide = _exact_root_factor(value, n)
     R = typeof(_root_factor_value(one(value), Int(n)))
@@ -256,10 +256,12 @@ end
 
 _scaled_root(root, mantissa, k) = _scaled_half_power(root, mantissa, k)
 
+_half_power_op(op) = op === NaNMath.pow ? NaNMath.sqrt : sqrt
+
 function _scaled_root(root::ProductRootPower, mantissa, k)
     e = root.exponent
     if e == 1 // 2
-        return _scaled_half_power(root.op === NaNMath.pow ? NaNMath.sqrt : sqrt, mantissa, k)
+        return _scaled_half_power(_half_power_op(root.op), mantissa, k)
     end
     if iszero(mantissa) || abs(k) <= 1 || !isfinite(e)
         return root(_root_ldexp(mantissa, k))
@@ -321,7 +323,7 @@ end
 function _wide_root(root::ProductRootPower, product)
     e = root.exponent
     if e isa Rational
-        e == 1 // 2 && return sqrt(product)
+        e == 1 // 2 && return _half_power_op(root.op)(product)
         return root.op(product, BigFloat(numerator(e)) / BigFloat(denominator(e)))
     end
     return root(product)
@@ -337,10 +339,14 @@ function _evaluate_product_root(root, factors)
         return _recover_machine_root(root, factors)
     end
     all(p -> isfinite(first(p)), factors) || return root(_root_product(_root_factor_value, factors))
-    if all(p -> first(p) isa ExactPowerBase, factors)
-        return _wide_root(root, _big_root_value(_root_product(_exact_root_factor, factors)))
+    product = if all(p -> first(p) isa ExactPowerBase, factors)
+        _big_root_value(_root_product(_exact_root_factor, factors))
+    else
+        _root_product(_wide_root_factor, factors)
     end
-    return _wide_root(root, _root_product(_wide_root_factor, factors))
+    R = typeof(root(_root_product(_root_factor_unit, factors)))
+    result = _wide_root(root, product)
+    return R <: Union{RootFloat, Complex{<:RootFloat}} ? convert(R, result) : result
 end
 
 @inline function _evaluate_product_power(op, exponent, factors)

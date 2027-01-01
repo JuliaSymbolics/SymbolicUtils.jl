@@ -67,6 +67,12 @@ end
                 @test Base.invokelatest(f, a, b) ≈ expected atol = 4eps(expected) rtol = 0
             end
         end
+        for n in (2 // 1, 2.0f0, 2.0)
+            f = eval(lower(sqrt(x^n * y)))
+            for (a, b) in ((Float16(1.1), Float16(3)), (3, Float16(3)))
+                @test Base.invokelatest(f, a, b) === sqrt(a^n * b)
+            end
+        end
         f = eval(lower((x * y)^(1 // 2)))
         for v in (Float16(4), Float16(256), 1.0f20), dy in (zero(v), one(v))
             result = Base.invokelatest(f, ForwardDiff.Dual(v, one(v)), ForwardDiff.Dual(v, dy))

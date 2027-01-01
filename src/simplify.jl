@@ -1,23 +1,64 @@
 _normalize_integral_rationals(x::Rational) = denominator(x) == 1 ? numerator(x) : x
 _normalize_integral_rationals(x) = x
 
-function _normalize_integral_rationals(x::BasicSymbolic{T}) where {T}
-    if !iscall(x)
-        value = unwrap_const(x)
-        if value isa Rational && denominator(value) == 1
-            return Const{T}(numerator(value))
-        end
-        return x
+mutable struct RationalNormalizationMemo{T}
+    remaining::Int
+    cache::Union{Nothing, IdDict{BasicSymbolic{T}, BasicSymbolic{T}}}
+
+    RationalNormalizationMemo{T}() where {T} = new{T}(8, nothing)
+end
+
+function _normalize_integral_rational_leaf(x::BasicSymbolic{T}) where {T}
+    value = unwrap_const(x)
+    if value isa Rational && denominator(value) == 1
+        return Const{T}(numerator(value))
     end
+    return x
+end
+
+function _normalize_integral_rationals(x::BasicSymbolic{T}) where {T}
+    iscall(x) || return _normalize_integral_rational_leaf(x)
+    return _normalize_integral_rationals(x, RationalNormalizationMemo{T}())
+end
+
+function _normalize_integral_rationals(
+        x::BasicSymbolic{T}, memo::RationalNormalizationMemo{T}
+    ) where {T}
+    iscall(x) || return _normalize_integral_rational_leaf(x)
+
+    cache = memo.cache
+    if cache === nothing
+        memo.remaining -= 1
+        if iszero(memo.remaining)
+            cache = memo.cache = IdDict{BasicSymbolic{T}, BasicSymbolic{T}}()
+        end
+    else
+        cached = get(cache, x, nothing)
+        cached === nothing || return cached
+    end
+
     args = arguments(x)
-    normalized_args = map(_normalize_integral_rationals, args)
-    any(i -> normalized_args[i] !== args[i], eachindex(args)) || return x
-    rebuilt = if isterm(x)
-        ConstructionBase.setproperties(x, (; args = ArgsT{T}(normalized_args)))
+    normalized_args = nothing
+    for i in eachindex(args)
+        arg = args[i]
+        normalized = _normalize_integral_rationals(arg, memo)
+        if normalized !== arg
+            if normalized_args === nothing
+                normalized_args = copy(parent(args))
+            end
+            normalized_args[i] = normalized
+        end
+    end
+    result = if normalized_args === nothing
+        x
+    elseif isterm(x)
+        ConstructionBase.setproperties(x, (; args = normalized_args))
     else
         maketerm(typeof(x), operation(x), normalized_args, metadata(x); type = symtype(x))
     end
-    return rebuilt::BasicSymbolic{T}
+    cache = memo.cache
+    cache === nothing || (cache[x] = result)
+    return result::BasicSymbolic{T}
 end
 
 """

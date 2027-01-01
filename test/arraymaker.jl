@@ -148,10 +148,17 @@ end
             a[1:1] => [value]
             a[(18 - width):17] => block
         end
-        maker = @arrayop (i,) SU.term(sum, make_with_scalar(x[i]); type = Real, shape = SU.ShapeVecT()) i in 1:3
+        maker = @arrayop (i,) atan(SU.term(sum, make_with_scalar(x[i]); type = Real, shape = SU.ShapeVecT()), x[i]) i in 1:3
         fn = Func([x, w, observe], [], maker)
+        shared_read = x[SU.idxs_for_arrayop(SymReal)[1]]
+        bindings = Symbol[]
+        rewrites[Code.LHS_HOOK_KEY] = (cs, idx, lhs) -> begin
+            idx > 0 && isequal(cs.ir[idx], shared_read) && push!(bindings, lhs)
+            return lhs
+        end
         f = eval(Code.fast_toexpr(fn, IRStructure{SymReal}(), rewrites))
-        @test Base.invokelatest(f, xs, ws, one) == xs .+ sum(ws[1:width])
+        @test Base.invokelatest(f, xs, ws, identity) ≈ atan.(xs .+ sum(xs[1:width] .* ws[1:width]), xs)
+        @test length(bindings) == length(unique(bindings)) == 2
     end
 end
 

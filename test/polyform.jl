@@ -623,3 +623,216 @@ end
     @test isequal(expand((x + y / 2)^2), x^2 + x * y + (1 // 4) * y^2)
     @test isequal(expand((x + y / 2.5)^2), x^2 + 0.8 * x * y + 0.16000000000000003 * y^2)
 end
+
+@testset "expand and simplify_fractions with complex(re, im) terms (#921)" begin
+    @syms a::Real b::Real
+    c2 = Term{SymReal}(complex, SymbolicUtils.ArgsT{SymReal}((a, b)); type = Complex{Real})
+    @test isequal(expand(c2), c2)
+    @test unwrap_const(expand(c2 - (a + im * b))) == 0
+    @test unwrap_const(simplify(c2 - (a + im * b); expand = true)) == 0
+    @test isequal(simplify(c2), c2)
+    @test isequal(real(c2), a)
+    @test isequal(imag(c2), b)
+
+    # Nested algebraic arguments and recurse = false
+    c_nested = Term{SymReal}(complex, SymbolicUtils.ArgsT{SymReal}((a * (b + 1), b * (a - 1))); type = Complex{Real})
+    @test isequal(
+        expand(c_nested),
+        Term{SymReal}(complex, SymbolicUtils.ArgsT{SymReal}((a + a * b, a * b - b)); type = Complex{Real}),
+    )
+    @test unwrap_const(simplify(c_nested - (a * b + a + im * a * b - im * b); expand = true)) == 0
+    c_rec = Term{SymReal}(complex, SymbolicUtils.ArgsT{SymReal}((sin(a * (b + 1)), b)); type = Complex{Real})
+    @test isequal(expand(c_rec, false), c_rec)
+    @test isequal(
+        expand(c_rec, true),
+        Term{SymReal}(complex, SymbolicUtils.ArgsT{SymReal}((sin(a * b + a), b)); type = Complex{Real}),
+    )
+
+    # Unary complex remains opaque
+    c1 = Term{SymReal}(complex, SymbolicUtils.ArgsT{SymReal}((a,)); type = Complex{Real})
+    @test isequal(expand(c1), c1)
+
+    # Literal operands fold directly via complex without introducing NaN
+    c_inf = Term{SymReal}(
+        complex,
+        SymbolicUtils.ArgsT{SymReal}((SymbolicUtils.Const{SymReal}(0.0), SymbolicUtils.Const{SymReal}(Inf)));
+        type = Complex{Float64},
+    )
+    @test unwrap_const(expand(c_inf)) === ComplexF64(0.0, Inf)
+    c_inf2 = Term{SymReal}(
+        complex,
+        SymbolicUtils.ArgsT{SymReal}((SymbolicUtils.Const{SymReal}(2.0), SymbolicUtils.Const{SymReal}(Inf)));
+        type = Complex{Float64},
+    )
+    @test unwrap_const(expand(c_inf2)) === ComplexF64(2.0, Inf)
+
+    # Widening path on exact rational overflow
+    big_den = 1_000_000_000_000
+    c_rat = Term{SymReal}(complex, SymbolicUtils.ArgsT{SymReal}(((1 // 3) * a, (1 // big_den) * b)); type = Complex{Real})
+    @test isequal(
+        expand(c_rat^2),
+        Term{SymReal}(
+            complex,
+            SymbolicUtils.ArgsT{SymReal}(((1 // 9) * a^2 - (1 // big(big_den)^2) * b^2, (2 // (3 * big_den)) * a * b));
+            type = Complex{Real},
+        ),
+    )
+    @test unwrap_const(expand(c_rat^2 - ((1 // 9) * a^2 + (2im // (3 * big_den)) * a * b - (1 // big(big_den)^2) * b^2))) == 0
+
+    # Widening path on integer overflow, in products and sums of complex coefficients
+    big_int = Int64(1) << 32
+    c_int = Term{SymReal}(complex, SymbolicUtils.ArgsT{SymReal}((a, big_int * b)); type = Complex{Real})
+    c_int_sq = expand(c_int^2)
+    @test isequal(real(c_int_sq), a^2 - big(big_int)^2 * b^2)
+    @test isequal(imag(c_int_sq), 2 * big_int * a * b)
+    c_max = Term{SymReal}(complex, SymbolicUtils.ArgsT{SymReal}((a, typemax(Int64) * b)); type = Complex{Real})
+    @test isequal(imag(expand(term(+, c_max, im * b))), (big(typemax(Int64)) + 1) * b)
+
+    # SafeReal variant
+    xs = SymbolicUtils.Sym{SafeReal}(:x; type = Real)
+    ys = SymbolicUtils.Sym{SafeReal}(:y; type = Real)
+    cs = Term{SafeReal}(complex, SymbolicUtils.ArgsT{SafeReal}((xs, ys)); type = Complex{Real})
+    @test isequal(expand(cs), cs)
+    @test unwrap_const(simplify(cs - (xs + im * ys); expand = true)) == 0
+
+    # _to_poly! / simplify_fractions consistency
+    @test unwrap_const(simplify_fractions((c2 - (a + im * b)) / a)) == 0
+    @test isequal(simplify_fractions((c2 * (a + b)) / (a + im * b)), a + b)
+
+    # Zero imaginary part and signed-zero real part stay intact to preserve Complex domain and branch cuts
+    @syms af::Float64 bf::Float64
+    c_pos0 = Term{SymReal}(complex, SymbolicUtils.ArgsT{SymReal}((af, SymbolicUtils.Const{SymReal}(0.0))); type = ComplexF64)
+    c_neg0 = Term{SymReal}(complex, SymbolicUtils.ArgsT{SymReal}((af, SymbolicUtils.Const{SymReal}(-0.0))); type = ComplexF64)
+    c_re_neg0 = Term{SymReal}(complex, SymbolicUtils.ArgsT{SymReal}((SymbolicUtils.Const{SymReal}(-0.0), bf)); type = ComplexF64)
+    c_cancel_im = Term{SymReal}(complex, SymbolicUtils.ArgsT{SymReal}((af, bf * (af + 1) - bf * af - bf)); type = ComplexF64)
+    @test isequal(expand(c_pos0), c_pos0) && symtype(expand(c_pos0)) === ComplexF64
+    @test isequal(expand(c_neg0), c_neg0) && signbit(unwrap_const(arguments(expand(c_neg0))[2]))
+    @test isequal(expand(c_re_neg0), c_re_neg0) && signbit(unwrap_const(arguments(expand(c_re_neg0))[1]))
+    @test symtype(expand(c_cancel_im)) === ComplexF64
+    @test isequal(simplify_fractions((c_pos0 * (a + b)) / (a + b)), c_pos0)
+    @test symtype(simplify_fractions((c_cancel_im * (a + b)) / (a + b))) === ComplexF64
+
+    # Floating-point component semantics (Inf, NaN, signed zeros) supplied after
+    # expansion and distributed-numerator fraction cancellation
+    @syms xf::Float64 yf::Float64 zf::Float64
+    eval_folded(ex, d) = unwrap_const(substitute(ex, d; fold = Val(true)))
+    eval_generated(ex, syms, vals) = Base.invokelatest(eval(:($(Expr(:tuple, syms...)) -> $(SymbolicUtils.Code.toexpr(ex)))), vals...)
+    tf = term(complex, xf, yf)
+    tf_exp = expand(tf)
+    tf_sf = simplify_fractions((zf * tf + tf) / (zf + 1))
+    @test !SymbolicUtils.isdiv(tf_sf)
+    for (vx, vy, vz) in (
+            (2.0, 3.0, 2.0),
+            (2.0, Inf, 2.0),
+            (Inf, 2.0, 2.0),
+            (0.0, Inf, 2.0),
+            (NaN, 2.0, 2.0),
+            (2.0, NaN, 2.0),
+            (-0.0, 0.0, 2.0),
+            (0.0, -0.0, 2.0),
+            (-0.0, -0.0, 2.0),
+        )
+        ref = complex(vx, vy)
+        for ex in (tf_exp, tf_sf)
+            v_sub = eval_folded(ex, Dict(xf => vx, yf => vy, zf => vz))
+            v_gen = eval_generated(ex, (:xf, :yf, :zf), (vx, vy, vz))
+            @test isequal(v_sub, ref)
+            @test isequal(v_gen, ref)
+            if !isnan(vx) && !isnan(vy)
+                @test isequal(angle(v_sub), angle(ref))
+                @test isequal(angle(v_gen), angle(ref))
+            end
+        end
+    end
+    # Non-finite and negative-zero literal complex terms survive fraction cancellation
+    sf_inf_lit = simplify_fractions((zf * c_inf + c_inf) / (zf + 1))
+    @test isequal(eval_folded(sf_inf_lit, Dict(zf => 2.0)), ComplexF64(0.0, Inf))
+    c_nz_lit = term(complex, -0.0, 2.0)
+    sf_nz_lit = simplify_fractions((zf * c_nz_lit + c_nz_lit) / (zf + 1))
+    @test isequal(eval_folded(sf_nz_lit, Dict(zf => 2.0)), complex(-0.0, 2.0))
+
+    # Constructor promotion is preserved when a zero component would vanish
+    @syms k::Int64
+    t_prom = term(complex, 0.0, k)
+    t_prom_exp = expand(t_prom)
+    @test symtype(t_prom_exp) === ComplexF64
+    @test eval_folded(t_prom_exp, Dict(k => 2)) === complex(0.0, 2)
+    t_prom_sq = expand(t_prom^2)
+    @test eval_folded(t_prom_sq, Dict(k => 4_000_000_000)) === complex(0.0, 4_000_000_000)^2
+    @test eval_generated(t_prom_sq, (:k,), (4_000_000_000,)) === complex(0.0, 4_000_000_000)^2
+
+    # Exact integer complex coefficients stay exact under fraction cancellation
+    @syms ai::Int64 bi::Int64 zi::Int64
+    ti = term(complex, ai, bi)
+    ti_sf = simplify_fractions((zi * ti + ti) / (zi + 1))
+    @test !SymbolicUtils.isdiv(ti_sf)
+    for (va, vb, vz) in ((2, 3, 2), (2^53 + 1, 3, 2))
+        ref = complex(va, vb)
+        @test eval_folded(ti_sf, Dict(ai => va, bi => vb, zi => vz)) === ref
+        @test eval_generated(ti_sf, (:ai, :bi, :zi), (va, vb, vz)) === ref
+    end
+
+    # Zero-imaginary fallback reuses the converted imaginary polynomial (linear cost)
+    function zero_imag_chain(n)
+        t = term(complex, xf, yf)
+        for _ in 1:n
+            t = term(complex, xf, term(*, 0, term(imag, t)))
+        end
+        return t
+    end
+    expand(zero_imag_chain(1))
+    c6 = zero_imag_chain(6)
+    c14 = zero_imag_chain(14)
+    r6 = @timed expand(c6)
+    r14 = @timed expand(c14)
+    @test symtype(r6.value) === ComplexF64
+    @test symtype(r14.value) === ComplexF64
+    @test r14.bytes < 5 * r6.bytes
+    p2b = Dict{SymbolicUtils.PolyVarT, SymbolicUtils.BasicSymbolic{SymReal}}()
+    b2p = Dict{SymbolicUtils.BasicSymbolic{SymReal}, SymbolicUtils.PolyVarT}()
+    SymbolicUtils.to_poly!(p2b, b2p, zero_imag_chain(1), true)
+    tp6 = @timed SymbolicUtils.to_poly!(
+        Dict{SymbolicUtils.PolyVarT, SymbolicUtils.BasicSymbolic{SymReal}}(),
+        Dict{SymbolicUtils.BasicSymbolic{SymReal}, SymbolicUtils.PolyVarT}(),
+        c6,
+        true,
+    )
+    tp14 = @timed SymbolicUtils.to_poly!(
+        Dict{SymbolicUtils.PolyVarT, SymbolicUtils.BasicSymbolic{SymReal}}(),
+        Dict{SymbolicUtils.BasicSymbolic{SymReal}, SymbolicUtils.PolyVarT}(),
+        c14,
+        true,
+    )
+    @test tp14.bytes < 5 * tp6.bytes
+end
+
+@testset "complex terms keep their domain, components and cancellation" begin
+    cterm(re, im; type) = Term{SymReal}(complex, SymbolicUtils.ArgsT{SymReal}((re, im)); type)
+    evaluate(ex, vars, vals) = eval(SymbolicUtils.Code.toexpr(SymbolicUtils.Code.Func(vars, [], ex)))
+    call(ex, vars, vals) = Base.invokelatest(evaluate(ex, vars, vals), vals...)
+
+    # The imaginary parts cancel, but the result stays in the domain of `sqrt`
+    @syms x::Float64 y::Float64
+    q = term(+, cterm(x, y; type = ComplexF64), cterm(x, -y; type = ComplexF64); type = ComplexF64)
+    @test symtype(expand(q)) <: Complex
+    @test call(expand(q), [x, y], (-2.0, 3.0)) == -4.0
+    @test call(expand(term(sqrt, q; type = ComplexF64)), [x, y], (-2.0, 3.0)) ≈ 2.0im
+    @test unwrap_const(expand(q - 2 * cterm(x, 0.0 * x + y; type = ComplexF64) + 2im * y)) == 0
+
+    # `Number` operands may be bound to complex values or infinities, so they stay opaque
+    @syms r::Number s::Number d::Real
+    c = cterm(r, s; type = Complex{Real})
+    for ex in (expand(c), simplify_fractions((c * d + c) / (d + 1)))
+        @test isequal(ex, c)
+        for vals in ((2.0, Inf), (2.0, 3.0), (-0.0, 0.0))
+            @test isequal(call(ex, [r, s], vals), complex(vals...))
+        end
+    end
+
+    # A common factor that contains a complex term still cancels
+    @syms a::Int64 b::Int64
+    t = cterm(a, b; type = Complex{Int64})
+    @test isequal(simplify_fractions((t^2 + t) / (t + 1)), t)
+    @test isequal(simplify_fractions((a * t + t) / (a + 1)), t)
+    @test unwrap_const(simplify_fractions((t + 1) / (a + im * b + 1))) == 1
+end

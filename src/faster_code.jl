@@ -1,5 +1,3 @@
-using SymbolicUtils: IRStructure, populate_ir!
-
 include("stackdict.jl")
 
 # NOTE:

@@ -1002,8 +1002,6 @@ function getmetadata(s::BasicSymbolic, @nospecialize(ctx), default)
     return get(md, ctx, default)
 end
 
-using Base: ImmutableDict
-
 @inline _set_immutable_dict_value(d::ImmutableDict{K, V}, value) where {K, V} =
     ImmutableDict{K, V}(d.parent, d.key, value)
 @inline _set_immutable_dict_parent(d::ImmutableDict{K, V}, parent) where {K, V} =

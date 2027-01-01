@@ -116,7 +116,7 @@ function codegen!(cs::CodegenState, idx::Integer, @nospecialize(sym))
     else
         push!(cs.block.args, Expr(:local, Expr(:(=), lhs, sym)))
     end
-    insert!(cs.cache, idx, lhs)
+    insert!(cs.cache, idx, lhs, cs.loop_start >= 0)
     return lhs
 end
 
@@ -202,7 +202,7 @@ function rollback!(cs::CodegenState, bm::CodegenBookmarkT)
         empty!(cs.cache)
     else
         while length(cs.cache) > bm
-            pop!(cs.cache)
+            pop_binding!(cs.cache)
         end
     end
     return cs
@@ -431,14 +431,17 @@ function loop_index_dependent!(deps::LoopIndexDependencies, predicate::F, ir::IR
 end
 
 function cached_binding(cs::CodegenState, idx::Integer)
-    pos = get(cs.cache.positions, idx, 0)
-    iszero(pos) && return nothing
+    lhs = get(cs.cache, idx, nothing)
+    lhs === nothing && return nothing
     deps = cs.loop_dependencies
-    if deps !== nothing && deps.outermost_start < pos <= cs.loop_start
+    if deps !== nothing && deps.outermost_start < cs.loop_start
+        pos = get(cs.cache.scoped_positions, idx, 0)
         # The inner loop rebinds canonical indices used by the enclosing loop.
-        loop_index_dependent!(deps, _is_index_variable, cs.ir, Int32(idx)) && return nothing
+        if 0 < pos <= cs.loop_start && loop_index_dependent!(deps, _is_index_variable, cs.ir, Int32(idx))
+            return nothing
+        end
     end
-    return cs.cache.entries[pos][2]
+    return lhs
 end
 
 function codegen_function!(::Type{ArrayOp{T}}, cs::CodegenState{T}, expr::BasicSymbolic{T}, expr_idx::Integer) where {T}

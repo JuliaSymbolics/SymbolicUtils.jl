@@ -21,17 +21,14 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        version:
-          - '1.10'
-          - '1.11' # to test inference
-          - '1'
-        group:
-          - 'Core'
-          - 'QA'
         include:
-          # `juliac --trim` needs Julia 1.12.
-          - version: '1'
-            group: 'Trim'
+          - {version: '1', group: Core1}
+          - {version: '1', group: Core2}
+          - {version: '1', group: Core3}
+          - {version: '1', group: QA}
+          - {version: '1.10', group: Compat}
+          - {version: '1.11', group: Inference}
+          - {version: '1', group: Trim}
       fail-fast: false
     steps:
       - uses: actions/checkout@v6
@@ -41,10 +38,14 @@ jobs:
       - uses: julia-actions/cache@v2
       - uses: julia-actions/julia-buildpkg@v1
       - uses: julia-actions/julia-runtest@v1
+        with:
+          coverage: ${{ matrix.version == '1' }}
         env:
           GROUP: ${{ matrix.group }}
       - uses: julia-actions/julia-processcoverage@v1
+        if: matrix.version == '1'
       - uses: codecov/codecov-action@v5
+        if: matrix.version == '1'
         with:
           files: lcov.info
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -53,13 +54,8 @@ jobs:
   # 32-bit (i686) Julia on ubuntu — needs i386 libs before setup-julia.
   test-x86:
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        group:
-          - 'Core'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Install 32-bit runtime libraries (i386)
         run: |
           sudo dpkg --add-architecture i386
@@ -73,5 +69,7 @@ jobs:
       - uses: julia-actions/cache@v2
       - uses: julia-actions/julia-buildpkg@v1
       - uses: julia-actions/julia-runtest@v1
+        with:
+          coverage: false
         env:
-          GROUP: ${{ matrix.group }}
+          GROUP: X86

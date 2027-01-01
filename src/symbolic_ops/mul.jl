@@ -33,8 +33,8 @@ function _multiplied_shape(shapes)
     ndims_end <= 2 || throw_expected_matvec(shend)
     if ndims_end == 1
         # NOTE: This lies because the shape of a matvec mul isn't solely determined by the
-        # shapes of inputs. If the first array is an adjoint or transpose, the result
-        # is a scalar.
+        # shapes of inputs. An adjoint or transpose of a vector times a vector
+        # yields a scalar.
         result = sh1 isa Unknown ? Unknown(1) : ShapeVecT((sh1[1],))
     elseif sh1 isa Unknown || shend isa Unknown
         result = Unknown(ndims_end)
@@ -78,10 +78,17 @@ function _check_adjoint_or_transpose(terms, result::ShapeT, first_arr::Union{Int
     first_arr === nothing && return result
     last_arr = last_arr::Int
     first_arr == last_arr && return result
-    farr = terms[first_arr]
-    ndlarr = ndims(terms[last_arr])
-    if result isa ShapeVecT && length(result) <= 2 && all(isone ∘ length, result) && (farr isa AdjointOrTranspose || iscall(farr) && (operation(farr) === adjoint || operation(farr) === transpose)) && ndlarr < 2
-        return ShapeVecT()
+    if result isa ShapeVecT && length(result) <= 2 && all(isone ∘ length, result) &&
+            ndims(terms[last_arr]) < 2
+        farr = terms[first_arr]
+        if farr isa AdjointOrTranspose
+            parent(farr) isa AbstractVector && return ShapeVecT()
+        elseif farr isa BasicSymbolic
+            @match farr begin
+                BSImpl.Term(; f, args) && if (f === adjoint || f === transpose) && ndims(args[1]) == 1 end => return ShapeVecT()
+                _ => nothing
+            end
+        end
     end
     return result
 end

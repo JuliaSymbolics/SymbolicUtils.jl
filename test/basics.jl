@@ -1625,6 +1625,22 @@ end
     @test shape(ex) == [1:3, -1:4]
 end
 
+@testset "Shape of transposed matrix-vector products" begin
+    for (m, n) in ((1, 1), (1, 2), (2, 2))
+        @syms A[1:m, 1:n] x[1:m] y[1:n]
+        matrix = ones(m, n)
+        vector = ones(m)
+        @test size(A * y) == size(matrix * ones(n))
+        for transform in (transpose, adjoint)
+            result = transform(A) * x
+            expected_size = size(transform(matrix) * vector)
+            @test size(result) == expected_size
+            @test size(y - result) == expected_size
+            @test ndims(transform(x) * x) == ndims(transform(vector) * vector)
+        end
+    end
+end
+
 @testset "Issue#838: Handle `x'x` dot product" begin
     @syms x[1:3] y[1:3, 1:4]
     @test symtype(x') === LinearAlgebra.Adjoint{Number, Vector{Number}}

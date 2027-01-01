@@ -3,7 +3,7 @@
 
 For instance:
 
-    @syms foo::Real bar baz(x, y::Real)::Complex
+    @syms foo::Real bar baz(x, y::Real)::Complex{Real}
 
 Create one or more variables. `<lhs_expr>` can be just a symbol in which case
 it will be the name of the variable, or a function call in which case a function-like
@@ -16,6 +16,8 @@ can be set using the `::T` syntax.
 - `@syms foo bar::Real baz::Int` will create
   variable `foo` of symtype `Number` (the default), `bar` of symtype `Real`
   and `baz` of symtype `Int`
+- `@syms z::Complex` creates `z` of symtype `Complex{Real}`. A bare `Complex` as the type of
+  a scalar variable defaults to `Complex{Real}`.
 - `@syms f(x) g(y::Real, x)::Int h(a::Int, f(b))` creates 1-arg `f` 2-arg `g`
   and 2 arg `h`. The second argument to `h` must be a one argument function-like
   variable. So, `h(1, g)` will fail and `h(1, f)` will work.
@@ -123,6 +125,7 @@ macro syms(xs...)
     ntss = []
     for x in xs
         nts = parse_variable(x)
+        nts[:type] = default_complex_symtype(nts[:type])
         push!(ntss, nts)
         res = sym_from_parse_result(nts, _vartype)
         if nts[:isruntime]
@@ -163,6 +166,14 @@ function sym_from_parse_result(result::ParseDictT, vartype; do_esc = true)::Expr
     end
     return :($Sym{$vartype}($(varname); type = $T, shape = $s))
 end
+
+# `Complex` is a `UnionAll`, which cannot be the `symtype` of a variable. A bare scalar
+# `::Complex` annotation is defaulted to `Complex{Real}` once the caller's binding of
+# `Complex` has been evaluated. Composite annotations are left as written.
+default_complex_symtype(t) = t === :Complex ? :($complex_symtype_default($t)) : t
+
+complex_symtype_default(::Type{Complex}) = Complex{Real}
+complex_symtype_default(x) = x
 
 """
     $(TYPEDSIGNATURES)

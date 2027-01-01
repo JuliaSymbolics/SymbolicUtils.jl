@@ -8,8 +8,7 @@ prefer `SymbolicUtils.build_function`-style high-level APIs.
 """
 module Code
 
-import StaticArraysCore, SparseArrays, LinearAlgebra, NaNMath, SpecialFunctions,
-    DocStringExtensions
+import StaticArraysCore, SparseArrays, NaNMath, DocStringExtensions
 using SciMLPublic: @public
 using StaticArraysCore: MArray, SArray
 using SparseArrays: AbstractSparseArray, SparseMatrixCSC, SparseVector, findnz, issparse, sparse
@@ -25,13 +24,12 @@ export toexpr, Assignment, (←), Let, Func, DestructuredArgs, LiteralExpr,
 export OptimizationRule, substitute_in_ir, apply_optimization_rules
 
 import ..SymbolicUtils
-import ..SymbolicUtils.Rewriters
 import SymbolicUtils: @matchable, BasicSymbolic, Sym, Term, iscall, operation, arguments, issym,
     symtype, sorted_arguments, term, maketerm, unwrap_const,
     ArgsT, Const, SymVariant, _is_array_of_symbolics,
     ArrayOp, ROArgsT, shape, Unknown, ShapeVecT, BSImpl,
     search_variables!, _is_index_variable, RangesT, IDXS_SYM, is_array_shape,
-    symtype, vartype, add_worker, search_variables!, @union_split_smallvec,
+    vartype, add_worker, @union_split_smallvec,
     ArrayMaker, TypeT, ShapeT, SymReal, SafeReal, TreeReal, _unreachable, unwrap,
     AddMulVariant, _isone, Fill, IRStructure, populate_ir!, FnType,
     ifelse_branching

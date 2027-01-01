@@ -1,4 +1,3 @@
-import NaNMath
 import SpecialFunctions: gamma, loggamma, erf, erfc, erfcinv, erfi, erfcx,
     dawson, digamma, trigamma, invdigamma, polygamma,
     airyai, airyaiprime, airybi, airybiprime, besselj0,

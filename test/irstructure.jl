@@ -569,10 +569,10 @@ end
         ir = IRStructure{SymReal}()
         rules = Dict(x => SU.Const{SymReal}(q), y => SU.Const{SymReal}(q))
         sub = IRSubstituter{fold}(ir, rules)
-        @test unwrap_const(sub(root + 1)) ≈ Float64(q) + 1 rtol = 4eps(Float64)
-        @test unwrap_const(sub(root)) ≈ Float64(q) rtol = 4eps(Float64)
+        @test unwrap_const(SU.evaluate(sub(root + 1))) ≈ Float64(q) + 1 rtol = 4eps(Float64)
+        @test unwrap_const(SU.evaluate(sub(root))) ≈ Float64(q) rtol = 4eps(Float64)
         @test_throws OverflowError sub(product)
-        @test unwrap_const(sub(root)) ≈ Float64(q) rtol = 4eps(Float64)
+        @test unwrap_const(SU.evaluate(sub(root))) ≈ Float64(q) rtol = 4eps(Float64)
 
         rules = Dict(x => SU.Const{SymReal}(4), y => SU.Const{SymReal}(9), SU.Const{SymReal}(2) => SU.Const{SymReal}(3))
         sub = IRSubstituter{fold}(ir, rules)
@@ -582,7 +582,28 @@ end
         rules = Dict(x => SU.Const{SymReal}(v), y => SU.Const{SymReal}(v))
         sub = IRSubstituter{fold}(ir, rules)
         @test unwrap_const(sub(product)) === Inf16
-        @test unwrap_const(sub(root)) === v
+        @test unwrap_const(SU.evaluate(sub(root))) === v
+    end
+end
+
+@testset "`IRSubstituter` preserves grouped root branches and no-fold powers" begin
+    @syms x y e
+    ir = IRStructure{SymReal}()
+    rules(a, b, exponent) = Dict(x => SU.Const{SymReal}(a), y => SU.Const{SymReal}(b), e => SU.Const{SymReal}(exponent))
+    for imzero in (0.0, -0.0)
+        a, b = -2.0, complex(3.0, imzero)
+        sub = IRSubstituter{true}(ir, rules(a, b, 1 // 2))
+        result = unwrap_const(sub(sqrt(x * y)))
+        @test result === sqrt(a * b)
+        @test signbit(imag(result)) == !signbit(imzero)
+    end
+    for (base, exponent) in (((x * y)^(1 // 2), 1 // 2), ((x * y)^e, 1 // 2), ((x * y)^0.5, 0.5))
+        for (a, b, expected) in ((4, 9, 6.0), (big(2), big(3), sqrt(BigFloat(6))))
+            sub = IRSubstituter{false}(ir, rules(a, b, exponent))
+            result = sub(base)
+            @test iscall(result) && operation(result) === (^)
+            @test unwrap_const(SU.evaluate(result)) == expected
+        end
     end
 end
 

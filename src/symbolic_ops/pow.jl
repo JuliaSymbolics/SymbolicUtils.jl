@@ -112,8 +112,20 @@ function _exact_coeff_mul(a::ExactPowerBase, b::ExactPowerBase)
 end
 _exact_coeff_mul(a, b) = a * b
 
-const RootFloat = Union{Float16, Float32, Float64, BigFloat}
+const MachineRootFloat = Union{Float16, Float32, Float64}
+const RootFloat = Union{MachineRootFloat, BigFloat}
 const RootProductNumber = Union{ExactPowerBase, RootFloat, Complex{<:RootFloat}}
+const MachineRootInteger = Union{Bool, Int8, Int16, Int32, Int64, Int128, UInt8, UInt16, UInt32, UInt64, UInt128}
+const MachineRootReal = Union{MachineRootInteger, Rational{<:MachineRootInteger}, MachineRootFloat}
+const MachineRootNumber = Union{MachineRootReal, Complex{<:MachineRootReal}}
+
+struct ProductRootPower{F, E}
+    op::F
+    exponent::E
+end
+
+@inline (root::ProductRootPower)(x) = root.op(x, root.exponent)
+const MachineRootOperation = Union{typeof(sqrt), typeof(NaNMath.sqrt), ProductRootPower{<:Any, <:MachineRootReal}}
 
 _root_factor_value(value, n) = isone(n) ? value : value^n
 _root_factor_unit(value, n) = _root_factor_value(one(value), n)
@@ -132,90 +144,203 @@ function _root_product(f, factors)
     return product
 end
 
-_root_range_loss(x::Union{Float16, Float32, Float64}) = !isfinite(x) || issubnormal(x)
-_root_range_loss(x::BigFloat) = !isfinite(x)
+_root_range_loss(x::MachineRootFloat) = !isfinite(x) || issubnormal(x)
+_root_range_loss(x::Real) = !isfinite(x)
 _root_range_loss(x::Complex) = _root_range_loss(real(x)) || _root_range_loss(imag(x))
 
-function _float_root_product(::Type{P}, factors) where {P}
+@inline function _native_root_factor(value, n)
+    factor = _root_factor_value(value, Int(n))
+    return (_root_range_loss(factor) || iszero(factor) && !iszero(value)) ? nothing : factor
+end
+
+@inline function _native_root_factor(value::ExactPowerBase, n)
+    isone(n) && return isfinite(value) ? value : nothing
+    wide = _exact_root_factor(value, n)
+    R = typeof(_root_factor_value(one(value), Int(n)))
+    return _fits_in(R, wide) ? convert(R, wide) : nothing
+end
+
+@inline function _native_root_mul(a, b)
+    # Real operands must stay real to preserve the sign of a complex imaginary zero.
+    product = a * b
+    return (_root_range_loss(product) || iszero(product) && !iszero(a) && !iszero(b)) ? nothing : product
+end
+
+@inline function _native_root_mul(a::MachineRootInteger, b::MachineRootInteger)
+    x, y = promote(a * one(b), one(a) * b)
+    product, overflow = Base.Checked.mul_with_overflow(x, y)
+    return overflow ? nothing : product
+end
+
+function _native_root_mul(a::ExactPowerBase, b::ExactPowerBase)
+    R = typeof(one(a) * one(b))
+    wide = _widen_coeff(a) * _widen_coeff(b)
+    return _fits_in(R, wide) ? convert(R, wide) : nothing
+end
+
+@inline _native_root_product(::Tuple{}) = 1
+@inline function _native_root_product(factors::Tuple)
     value, n = first(factors)
-    product = _root_factor_value(convert(P, value), Int(n))
-    (_root_range_loss(product) || iszero(product) && !iszero(value)) && return nothing
+    product = _native_root_factor(value, n)
+    product === nothing && return nothing
+    return _native_root_product(product, Base.tail(factors))
+end
+
+@inline _native_root_product(product, ::Tuple{}) = product
+@inline function _native_root_product(product, factors::Tuple)
+    value, n = first(factors)
+    factor = _native_root_factor(value, n)
+    factor === nothing && return nothing
+    combined = _native_root_mul(product, factor)
+    combined === nothing && return nothing
+    return _native_root_product(combined, Base.tail(factors))
+end
+
+function _native_root_product(factors)
+    isempty(factors) && return 1
+    value, n = first(factors)
+    product = _native_root_factor(value, n)
+    product === nothing && return nothing
     for (value, n) in Iterators.drop(factors, 1)
-        factor = _root_factor_value(convert(P, value), Int(n))
-        combined = product * factor
-        if _root_range_loss(factor) || iszero(factor) && !iszero(value) ||
-                _root_range_loss(combined) || iszero(combined) && !iszero(product) && !iszero(factor)
-            return nothing
-        end
-        product = combined
+        factor = _native_root_factor(value, n)
+        factor === nothing && return nothing
+        product = _native_root_mul(product, factor)
+        product === nothing && return nothing
     end
     return product
 end
 
-function _root_product_if_fits(factors)
-    isempty(factors) && return 1
-    unit = _root_product(_root_factor_unit, factors)
-    if all(p -> isfinite(first(p)), factors)
-        if unit isa ExactPowerBase
-            product = _root_product(_exact_root_factor, factors)
-            return _fits_in(typeof(unit), product) ? convert(typeof(unit), product) : nothing
-        end
-        return _float_root_product(typeof(unit), factors)
-    end
-    return _root_product(_root_factor_value, factors)
+_root_ldexp(x::Real, n) = ldexp(x, clamp(n, -4096, 4096))
+_root_ldexp(x::Complex, n) = complex(_root_ldexp(real(x), n), _root_ldexp(imag(x), n))
+_root_frexp(x::Real) = frexp(x)
+
+function _root_frexp(x::Complex)
+    _, n = frexp(max(abs(real(x)), abs(imag(x))))
+    return _root_ldexp(x, -n), n
 end
 
-_wide_root(root, product) = root(product)
-function _wide_root(root::Base.Fix2, product)
-    exponent = root.x
-    if exponent isa Rational
-        exponent == 1 // 2 && return sqrt(product)
-        return product^(BigFloat(numerator(exponent)) / BigFloat(denominator(exponent)))
+function _scaled_root_mul((a, ka), (b, kb))
+    product, k = _root_frexp(a * b)
+    return product, ka + kb + k
+end
+
+function _scaled_root_factor(value, n)
+    mantissa, k = _root_frexp(value isa Real ? Float64(value) : ComplexF64(value))
+    exponent = Int(n)
+    # Normalize each multiplication so that even a powered factor stays in range.
+    factor = (mantissa, Int128(k))
+    power = (one(mantissa), Int128(0))
+    while exponent > 1
+        if isodd(exponent)
+            power = _scaled_root_mul(power, factor)
+        end
+        factor = _scaled_root_mul(factor, factor)
+        exponent >>= 1
     end
-    return product^exponent
+    return isone(n) ? factor : _scaled_root_mul(power, factor)
+end
+
+function _scaled_root_product(factors)
+    value, n = first(factors)
+    product = _scaled_root_factor(value, n)
+    for (value, n) in Iterators.drop(factors, 1)
+        product = _scaled_root_mul(product, _scaled_root_factor(value, n))
+    end
+    return product
+end
+
+function _scaled_half_power(root, mantissa, k)
+    return _root_ldexp(root(_root_ldexp(mantissa, k & 1)), k >> 1)
+end
+
+_scaled_root(root, mantissa, k) = _scaled_half_power(root, mantissa, k)
+
+function _scaled_root(root::ProductRootPower, mantissa, k)
+    e = root.exponent
+    if e == 1 // 2
+        return _scaled_half_power(root.op === NaNMath.pow ? NaNMath.sqrt : sqrt, mantissa, k)
+    end
+    if iszero(mantissa) || abs(k) <= 1 || !isfinite(e)
+        return root(_root_ldexp(mantissa, k))
+    end
+    p = Float64(e)
+    q = Float64(k) * p
+    if abs(q) > 4096
+        return _root_ldexp(root(mantissa), ifelse(q > 0, 4096, -4096))
+    end
+    scale = unsafe_trunc(Int, q)
+    fraction = fma(Float64(k), p, -Float64(scale))
+    if e isa Rational
+        # Carry the rounding error of the rational-to-float conversion into the scale.
+        den = Float64(denominator(e))
+        fraction += Float64(k) * (fma(-p, den, Float64(numerator(e))) / den)
+    end
+    return _root_ldexp(root.op(mantissa, p) * exp2(fraction), scale)
+end
+
+function _recover_machine_root(root, factors)
+    all(p -> isfinite(first(p)), factors) || return root(_root_product(_root_factor_value, factors))
+    R = typeof(root(_root_product(_root_factor_unit, factors)))
+    mantissa, k = _scaled_root_product(factors)
+    return convert(R, _scaled_root(root, mantissa, k))
+end
+
+@inline function _evaluate_product_root(
+        root::MachineRootOperation,
+        factors::Tuple{Pair{<:MachineRootNumber, <:MachineRootReal}, Vararg{Pair{<:MachineRootNumber, <:MachineRootReal}}}
+    )
+    native = _native_root_product(factors)
+    native === nothing || return root(native)
+    return _recover_machine_root(root, factors)
+end
+
+_half_root(root) = false
+_half_root(::Union{typeof(sqrt), typeof(NaNMath.sqrt)}) = true
+_half_root(root::ProductRootPower) = root.exponent isa Real && root.exponent == 1 // 2
+
+function _generic_product_root(root, factors)
+    product = _root_product(_root_factor_value, factors)
+    if _half_root(root) && product isa Real && applicable(eps, product) &&
+            (!isfinite(product) || eps(product) == eps(zero(eps(product)))) &&
+            all(p -> first(p) isa Real && isfinite(first(p)) && !iszero(first(p)), factors)
+        negative = false
+        for (value, n) in factors
+            negative ⊻= signbit(value) && isodd(Int(n))
+        end
+        negative && return root(-one(product))
+        return _root_product((value, n) -> _root_factor_value(sqrt(abs(value)), n), factors)
+    end
+    return root(product)
+end
+
+function _wide_root(root, product)
+    return root(product)
+end
+
+function _wide_root(root::ProductRootPower, product)
+    e = root.exponent
+    if e isa Rational
+        e == 1 // 2 && return sqrt(product)
+        return root.op(product, BigFloat(numerator(e)) / BigFloat(denominator(e)))
+    end
+    return root(product)
 end
 
 function _evaluate_product_root(root, factors)
-    isempty(factors) && return root(1)
     if !all(p -> first(p) isa RootProductNumber, factors)
-        return root(_root_product(_root_factor_value, factors))
+        return _generic_product_root(root, factors)
     end
-    unit = _root_product(_root_factor_unit, factors)
-    exact = all(p -> first(p) isa ExactPowerBase && isfinite(first(p)), factors)
-    if exact
-        product = _root_product(_exact_root_factor, factors)
-    else
-        if unit isa Union{RootFloat, Complex{<:RootFloat}} && all(p -> isfinite(first(p)), factors)
-            ordinary = _float_root_product(typeof(unit), factors)
-            ordinary === nothing || return root(ordinary)
-            product = _root_product(_wide_root_factor, factors)
-        else
-            return root(_root_product(_root_factor_value, factors))
-        end
+    native = _native_root_product(factors)
+    native === nothing || return root(native)
+    if root isa MachineRootOperation && all(p -> first(p) isa MachineRootNumber, factors)
+        return _recover_machine_root(root, factors)
     end
-
-    R = typeof(root(unit))
-    if !(R <: Union{RootFloat, Complex{<:RootFloat}})
-        # An exponent with its own number type can use its ordinary method while
-        # the exact radicand fits.
-        if exact && unit isa ExactPowerBase && _fits_in(typeof(unit), product)
-            return root(convert(typeof(unit), product))
-        elseif unit isa Union{RootFloat, Complex{<:RootFloat}}
-            base = convert(typeof(unit), product)
-            isfinite(base) && (!iszero(base) || iszero(product)) && return root(base)
-        end
-        return root(product)
-    end
-    if R <: AbstractFloat && product isa Real && product < 0
-        # Use the native operation for its real-domain behavior, including NaNMath.
-        base = convert(R, product)
-        return convert(R, root(iszero(base) ? -one(R) : base))
-    end
-    return convert(R, _wide_root(root, _big_root_value(product)))
+    all(p -> isfinite(first(p)), factors) || return root(_root_product(_root_factor_value, factors))
+    return _wide_root(root, _root_product(_wide_root_factor, factors))
 end
 
-function _evaluate_product_power(op, exponent, factors)
-    root = Base.Fix2(op, exponent)
+@inline function _evaluate_product_power(op, exponent, factors)
+    root = ProductRootPower(op, exponent)
     return _fractional_root_exponent(exponent) ? _evaluate_product_root(root, factors) :
         root(_root_product(_root_factor_value, factors))
 end

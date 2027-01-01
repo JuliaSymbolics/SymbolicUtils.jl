@@ -1,4 +1,5 @@
 using Random: shuffle, seed!
+using ForwardDiff
 using TermInterface: maketerm
 using SymbolicUtils
 using SymbolicUtils: Const, getdepth, Rewriters, Sym, Term, term, unwrap_const, evaluate, _iszero
@@ -86,7 +87,9 @@ end
         x, y = Sym{variant}(:x; type = Real), Sym{variant}(:y; type = Real)
         replacements = Dict(x => value, y => value)
         for fold in (Val(false), Val(true))
-            root = unwrap_const(substitute((x * y)^(1 // 2), replacements; fold))
+            result = substitute((x * y)^(1 // 2), replacements; fold)
+            @test fold === Val(true) || iscall(result)
+            root = unwrap_const(evaluate(result))
             @test root ≈ Float64(value) rtol = 4eps(Float64)
         end
         root = unwrap_const(substitute((2x * y)^(1 // 2), replacements; fold = Val(true)))
@@ -523,7 +526,7 @@ end
 end
 @testset "Fractional powers of products ($vartype)" for vartype in (SymReal, SafeReal)
     x, y, w = map(n -> SymbolicUtils.Sym{vartype}(n; type = Number), (:x, :y, :w))
-    value(ex, d, fold) = unwrap_const(substitute(ex, d; fold))
+    value(ex, d, fold) = unwrap_const(evaluate(substitute(ex, d; fold)))
     close(a, b) = abs(a - b) <= 4eps(Float64) * abs(b)
     # `simplify` of a half power errors for `SafeReal`, whatever the base
     simplified(ex) = vartype === SymReal ? simplify(ex) : ex
@@ -542,7 +545,7 @@ end
         i = SymbolicUtils.populate_ir!(ir, ex)
         rules = Dict(k => SymbolicUtils.Const{vartype}(v) for (k, v) in d)
         sub = SymbolicUtils.IRSubstituter{Fold}(ir, rules)
-        unwrap_const(ir[SymbolicUtils.substitute_ir!(sub, i)])
+        unwrap_const(evaluate(ir[SymbolicUtils.substitute_ir!(sub, i)]))
     end
     p = (x * y)^(1 // 2)
     for v in (Int32(100_000), Int32(-100_000), 4_000_000_000, -4_000_000_000),
@@ -591,7 +594,7 @@ end
 @testset "Grouped root range and precision" begin
     @syms x y z
     root = (x * y)^(1 // 2)
-    at(expr, rules; fold = Val(true)) = unwrap_const(substitute(expr, rules; fold))
+    at(expr, rules; fold = Val(true)) = unwrap_const(evaluate(substitute(expr, rules; fold)))
     for fold in (Val(false), Val(true)), v in (Float16(256), Float16(2.0^-14), 1.0e200, 1.0e-200)
         @test at(root, Dict(x => v, y => v); fold) === v
     end
@@ -616,6 +619,38 @@ end
     @test_throws DomainError at(root, Dict(x => -1.0e200, y => 1.0e200))
     value = complex(-1.0e200, 1.0e200)
     @test at(root, Dict(x => value, y => value)) ≈ -value rtol = 4eps(Float64)
+end
+
+@testset "Substitution preserves grouped root branches, precision and tangents" begin
+    @syms x y e
+    root = sqrt(x * y)
+    at(ex, a, b) = unwrap_const(substitute(ex, Dict{Any, Any}(x => a, y => b); fold = Val(true)))
+    for imzero in (0.0, -0.0)
+        a, b = -2.0, complex(3.0, imzero)
+        result = at(root, a, b)
+        @test result === sqrt(a * b)
+        @test signbit(imag(result)) == !signbit(imzero)
+    end
+    setprecision(BigFloat, 32) do
+        n = 4_000_000_003
+        for (a, b, expected) in ((2, 3, sqrt(6.0)), (n, n, Float64(n)))
+            @test at(root, a, b) ≈ expected atol = 4eps(expected) rtol = 0
+        end
+    end
+    for v in (Float16(4), Float16(256), 1.0f20), dy in (zero(v), one(v))
+        a, b = ForwardDiff.Dual(v, one(v)), ForwardDiff.Dual(v, dy)
+        result = at((x * y)^(1 // 2), a, b)
+        @test ForwardDiff.value(result) ≈ v rtol = 2eps(v) / v
+        @test only(ForwardDiff.partials(result)) ≈ (one(v) + dy) / 2 rtol = 2eps(typeof(v))
+    end
+    for (base, exponent) in (((x * y)^(1 // 2), 1 // 2), ((x * y)^e, 1 // 2), ((x * y)^0.5, 0.5))
+        for (a, b, expected) in ((4, 9, 6.0), (big(2), big(3), sqrt(BigFloat(6))))
+            rules = Dict{Any, Any}(x => a, y => b, e => exponent)
+            result = substitute(base, rules; fold = Val(false))
+            @test iscall(result) && operation(result) === (^)
+            @test unwrap_const(evaluate(result)) == expected
+        end
+    end
 end
 
 @testset "Exact coefficients of whole grouped powers" begin

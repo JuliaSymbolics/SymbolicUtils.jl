@@ -6,6 +6,7 @@ using StaticArrays
 using LabelledArrays
 using SparseArrays
 using ReverseDiff
+using ForwardDiff
 using LinearAlgebra
 using SymbolicUtils: Const
 
@@ -45,6 +46,34 @@ end
     nan_expr = toexpr(p, nanmath_st)
     f = eval(:((x, y) -> $nan_expr))
     @test isnan(Base.invokelatest(f, -1.0e200, 1.0e200))
+end
+
+@testset "Generated grouped roots preserve native branches and precision" begin
+    @syms x y
+    direct(ex) = toexpr(Func([x, y], [], ex))
+    with_cse(ex) = direct(Code.cse(ex))
+    ir_codegen(ex) = Code.fast_toexpr(Func([x, y], [], ex), SymbolicUtils.IRStructure{SymReal}(), Dict())
+    for lower in (direct, with_cse, ir_codegen)
+        f = eval(lower(sqrt(x * y)))
+        for imzero in (0.0, -0.0)
+            a, b = -2.0, complex(3.0, imzero)
+            result = Base.invokelatest(f, a, b)
+            @test result === sqrt(a * b)
+            @test signbit(imag(result)) == !signbit(imzero)
+        end
+        setprecision(BigFloat, 32) do
+            n = 4_000_000_003
+            for (a, b, expected) in ((2, 3, sqrt(6.0)), (n, n, Float64(n)))
+                @test Base.invokelatest(f, a, b) ≈ expected atol = 4eps(expected) rtol = 0
+            end
+        end
+        f = eval(lower((x * y)^(1 // 2)))
+        for v in (Float16(4), Float16(256), 1.0f20), dy in (zero(v), one(v))
+            result = Base.invokelatest(f, ForwardDiff.Dual(v, one(v)), ForwardDiff.Dual(v, dy))
+            @test ForwardDiff.value(result) ≈ v rtol = 2eps(v) / v
+            @test only(ForwardDiff.partials(result)) ≈ (one(v) + dy) / 2 rtol = 2eps(typeof(v))
+        end
+    end
 end
 
 @testset "Code" begin

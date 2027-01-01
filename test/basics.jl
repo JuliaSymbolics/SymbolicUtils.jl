@@ -945,7 +945,9 @@ end
     @test unwrap_const(substitute(root, Dict{Any, Any}(x => missing, y => 1); fold = Val(true))) === missing
     @test isequal(substitute(root, Dict(x => 4, y => 9)), term(sqrt, 36))
     rules = CountingSubstitutionDict(Dict{Any, Any}(x => 4, y => 9), Ref(0))
-    @test unwrap_const(substitute((x * y)^(1 // 2), rules)) == 6
+    result = substitute((x * y)^(1 // 2), rules)
+    @test iscall(result)
+    @test unwrap_const(SymbolicUtils.evaluate(result)) == 6
 end
 
 @testset "Uncached substitution visits nested exponents once" begin

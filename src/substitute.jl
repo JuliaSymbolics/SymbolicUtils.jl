@@ -259,6 +259,8 @@ function _rebuild_root_call(
     newargs = exponent === nothing ? ArgsT{T}((base,)) : ArgsT{T}((base, exponent))
     return if Fold
         combine_fold(T, op, newargs, metadata(ex), can_fold)
+    elseif exponent !== nothing && _fractional_root_exponent(unwrap_const(exponent))
+        Term{T}(op, newargs; type = symtype(ex), shape = shape(ex), metadata = metadata(ex))
     else
         maketerm(BasicSymbolic{T}, op, newargs, metadata(ex))
     end::BasicSymbolic{T}
@@ -305,19 +307,16 @@ function _substitute_product_root(s::DefaultSubstituter{Fold}, ex::BasicSymbolic
     for i in eachindex(factors)
         factors[i] = _substitute_root_factor(s, args[i])
     end
-    if all(p -> unwrap_const(first(p)) isa RootProductNumber, factors)
-        numbers = Vector{Tuple{RootProductNumber, Real}}(undef, length(factors))
-        for i in eachindex(factors)
-            base, n = factors[i]
-            numbers[i] = (unwrap_const(base)::RootProductNumber, n)
-        end
-        if Fold || exponent !== nothing
-            root = exponent === nothing ? sqrt : Base.Fix2(^, e)
+    if all(p -> unwrap_const(first(p)) isa Number, factors)
+        numbers = map(p -> (unwrap_const(first(p))::Number, last(p)), factors)
+        if Fold
+            root = exponent === nothing ? sqrt : ProductRootPower(^, e)
             return Const{T}(_evaluate_product_root(root, numbers))
-        end
-        native = _root_product_if_fits(numbers)
-        if native !== nothing
-            return _rebuild_root_call(Val(Fold), ex, op, Const{T}(native), exponent)
+        elseif all(p -> first(p) isa RootProductNumber, numbers)
+            native = _native_root_product(numbers)
+            if native !== nothing
+                return _rebuild_root_call(Val(Fold), ex, op, Const{T}(native), exponent)
+            end
         end
     end
 
@@ -326,7 +325,7 @@ function _substitute_product_root(s::DefaultSubstituter{Fold}, ex::BasicSymbolic
     end
     scalar_factors = all(factors) do (base, _)
         if isconst(base)
-            return unwrap_const(base) isa RootProductNumber
+            return unwrap_const(base) isa Number
         end
         return symtype(base) <: Number && !is_array_shape(shape(base))
     end
@@ -334,7 +333,7 @@ function _substitute_product_root(s::DefaultSubstituter{Fold}, ex::BasicSymbolic
     numeric_factors = 0
     for (base, n) in factors
         if isone(n)
-            numeric_factors += unwrap_const(base) isa RootProductNumber
+            numeric_factors += unwrap_const(base) isa Number
             push!(newargs, base)
         elseif scalar_factors
             numeric_factors += 2

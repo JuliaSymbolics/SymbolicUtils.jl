@@ -147,4 +147,7 @@ if GROUP == "QA"
     @safetestset "Safe constructors JET" begin
         include("qa/safe_ctors_jet.jl")
     end
+    @safetestset "Generated grouped roots" begin
+        include("qa/grouped_roots.jl")
+    end
 end

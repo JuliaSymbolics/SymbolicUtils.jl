@@ -394,17 +394,19 @@ function (pc::PopulateClosure{T})() where {T}
             push!(expr_uses, arg_idx)
         end
     end
-    # Edges are added in argument order to preserve the outneighbors == arguments invariant.
     Graphs.add_vertex!(ir.dependency_graph)
     idx = Graphs.nv(ir.dependency_graph)
-    for dst in expr_uses
-        Graphs.add_edge!(ir.dependency_graph, idx, dst)
+    if length(expr_uses) > 2
+        _set_new_vertex_outneighbors!(ir.dependency_graph, idx, expr_uses)
+        buffer = get!(Vector{Int32}, ir.weak_definitions, expr)
+    else
+        for dst in expr_uses
+            Graphs.add_edge!(ir.dependency_graph, idx, dst)
+        end
+        empty!(expr_uses)
+        buffer = get!(Returns(expr_uses), ir.weak_definitions, expr)
     end
-    empty!(expr_uses)
-    # Add `expr` to the IR
     push!(ir.symbols, expr)
-
-    buffer = get!(Returns(expr_uses), ir.weak_definitions, expr)
     push!(buffer, idx)
 
     return idx

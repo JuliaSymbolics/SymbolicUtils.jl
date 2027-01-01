@@ -308,7 +308,11 @@ function _substitute_product_root(s::DefaultSubstituter{Fold}, ex::BasicSymbolic
         factors[i] = _substitute_root_factor(s, args[i])
     end
     if all(p -> unwrap_const(first(p)) isa Number, factors)
-        numbers = map(p -> (unwrap_const(first(p))::Number, last(p)), factors)
+        numbers = Vector{Tuple{Number, Real}}(undef, length(factors))
+        for i in eachindex(factors)
+            base, n = factors[i]
+            numbers[i] = (unwrap_const(base)::Number, n)
+        end
         if Fold
             root = exponent === nothing ? sqrt : ProductRootPower(^, e)
             return Const{T}(_evaluate_product_root(root, numbers))

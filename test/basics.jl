@@ -1225,6 +1225,21 @@ end
     @test isequal(x / -1, -x)
 end
 
+@testset "Exact Int coefficient products" begin
+    @syms x y z
+    a = typemax(Int) ÷ 2 + 1
+    # The small direct, small merge and flat product accumulators.
+    @test get_mul_coefficient(a * (2x)) == 2 * big(a)
+    @test get_mul_coefficient(a * (2x * y * z)) == 2 * big(a)
+    @test get_mul_coefficient(SymbolicUtils.mul_worker(SymReal, (a, 2x, y, z))) == 2 * big(a)
+    @test get_mul_coefficient(2 * ((-a - 1) * x)) == 2 * big(-a - 1)
+    @test get_mul_coefficient(2 * ((-a) * x)) === typemin(Int)
+    @test get_mul_coefficient(2 * ((a - 1) * x)) === 2 * (a - 1)
+    @test get_mul_coefficient(2 * (1.25x)) === 2.5
+    @test get_mul_coefficient(2 * ((3 // 7) * x)) === 6 // 7
+    @test_throws OverflowError 3 * ((a // 5) * x)
+end
+
 # https://github.com/JuliaSymbolics/SymbolicUtils.jl/issues/1101
 @testset "Exact coefficient powers don't overflow" begin
     @syms x y c

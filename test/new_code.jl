@@ -7,12 +7,75 @@ using SparseArrays
 using ReverseDiff
 using LinearAlgebra
 
-using SymbolicUtils: Const
+using SymbolicUtils: BasicSymbolic, Const
 import SymbolicUtils: replace_node!
 using Moshi.Match: @match
 import SymbolicUtils.BasicSymbolicImpl as BSImpl
 
 test_repr(a, b) = @test repr(Base.remove_linenums!(a)) == repr(Base.remove_linenums!(b))
+
+codegen_chain_step(x) = x + 1
+
+function codegen_scalar_chain(x, depth)
+    for _ in 1:depth
+        x = SymbolicUtils.term(codegen_chain_step, x; type = Real, shape = SymbolicUtils.ShapeVecT())
+    end
+    return x
+end
+
+@testset "Nested ArrayOp classifies shared cache dependencies once" begin
+    @syms x[1:3] w[1:3]
+    depth = 128
+    idx = SymbolicUtils.idxs_for_arrayop(SymReal)[1]
+    chain = codegen_scalar_chain(x[idx], depth)
+    ir = IRStructure{SymReal}()
+    root = SymbolicUtils.populate_ir!(ir, chain)
+    deps = Code.LoopIndexDependencies(0)
+
+    classified = IdDict{BasicSymbolic{SymReal}, Int}()
+    function classify(expr)
+        classified[expr] = get(classified, expr, 0) + 1
+        return SymbolicUtils._is_index_variable(expr)
+    end
+    @test @inferred Code.loop_index_dependent!(deps, classify, ir, root)
+    @test count(values(deps.memo)) == depth + 2
+    @test all(isone, values(classified))
+
+    inner = @arrayop (j,) w[j]^2
+    outer = @arrayop (i,) atan(codegen_scalar_chain(x[i], depth), sum(inner))
+    fn = Func([x, w], [], outer)
+    f = eval(Code.fast_toexpr(fn, IRStructure{SymReal}(), Dict{Any, Any}()))
+    xs, ws = [2.0, 5.0, 11.0], [3.0, 7.0, 13.0]
+    @test Base.invokelatest(f, xs, ws) ≈ atan.(xs .+ depth, sum(abs2, ws))
+end
+
+codegen_sibling_total(args...) = sum(args)
+codegen_sibling_total(v::AbstractArray) = sum(v)
+
+function codegen_sibling_loops(n)
+    @syms x[1:3] w[1:3]
+    scalars = map(1:n) do k
+        inner = @arrayop (j,) w[j] + k
+        SymbolicUtils.term(codegen_sibling_total, inner; type = Real, shape = SymbolicUtils.ShapeVecT())
+    end
+    subtotal = SymbolicUtils.term(codegen_sibling_total, scalars...; type = Real, shape = SymbolicUtils.ShapeVecT())
+    return Func([x, w], [], @arrayop((i,), x[i] + subtotal))
+end
+
+@testset "Nested ArrayOp cache work scales across sibling loops" begin
+    generate(fn) = Code.fast_toexpr(fn, IRStructure{SymReal}(), Dict{Any, Any}())
+    small, large = codegen_sibling_loops(128), codegen_sibling_loops(512)
+    generate(small)
+    generate(large)
+    small_bytes = @allocated generate(small)
+    large_bytes = @allocated generate(large)
+    @test large_bytes < 6 * small_bytes
+
+    xs, ws = [2.0, 5.0, 11.0], [3.0, 7.0, 13.0]
+    n = 32
+    f = eval(generate(codegen_sibling_loops(n)))
+    @test Base.invokelatest(f, xs, ws) == xs .+ (n * sum(ws) + length(ws) * sum(1:n))
+end
 
 @testset "Code" begin
     @syms a b c d e p q t x(t) y(t) z(t)
@@ -872,6 +935,15 @@ end
         ncalls[] = 0
         @test @invokelatest(h(-1.0, [4.0, 9.0, 16.0])) == 26.0
         @test ncalls[] == 0
+
+        rows = @arrayop (i, j) SymbolicUtils.term(
+            getindex,
+            SymbolicUtils.term(identity, x[i] .+ y; type = Vector{Real}, shape = SymbolicUtils.shape(y)),
+            j; type = Real, shape = SymbolicUtils.ShapeVecT()
+        ) i in 1:3
+        row_fn = eval(Code.fast_toexpr(Func([x, y], [], rows), IRStructure{SymReal}(), Dict()))
+        xs, ys = [2.0, 5.0, 11.0], [3.0, 7.0, 13.0]
+        @test @invokelatest(row_fn(xs, ys)) == [xi + yj for xi in xs, yj in ys]
     end
 
     @testset "bare `@arrayop` after `with_allocator` (issue #1151)" begin

@@ -530,26 +530,6 @@ returning the input as-is.
 """
 unwrap(@nospecialize(x)) = x
 
-"""
-    $(TYPEDSIGNATURES)
-
-Properties of `obj` that override any explicitly provided values in
-`ConstructionBase.setproperties`.
-"""
-override_properties(obj::BSImpl.Type) = override_properties(MData.variant_type(obj))
-
-function override_properties(obj::Type{<:BSImpl.Variant})
-    return @match obj begin
-        ::Type{<:BSImpl.Const} => (; id = nothing, hash = 0)
-        ::Type{<:BSImpl.Sym} => (; id = nothing, hash = 0, hash2 = 0)
-        ::Type{<:BSImpl.AddMul} => (; id = nothing, hash = 0, hash2 = 0)
-        ::Type{<:BSImpl.Term} => (; id = nothing, hash = 0, hash2 = 0)
-        ::Type{<:BSImpl.Div} => (; id = nothing, hash = 0, hash2 = 0)
-        ::Type{<:BSImpl.ArrayOp} => (; id = nothing, hash = 0, hash2 = 0)
-        ::Type{<:BSImpl.ArrayMaker} => (; id = nothing, hash = 0, hash2 = 0)
-    end
-end
-
 ordered_override_properties(::Type{<:BSImpl.Const}) = (0, nothing)
 ordered_override_properties(::Type{<:BSImpl.Sym}) = (0, 0, nothing)
 ordered_override_properties(::Type{<:BSImpl.Term}) = (0, 0, nothing)
@@ -1024,8 +1004,6 @@ function getmetadata(s::BasicSymbolic, @nospecialize(ctx), default)
     md === nothing && return default
     return get(md, ctx, default)
 end
-
-using Base: ImmutableDict
 
 @inline _set_immutable_dict_value(d::ImmutableDict{K, V}, value) where {K, V} =
     ImmutableDict{K, V}(d.parent, d.key, value)

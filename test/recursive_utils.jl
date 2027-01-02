@@ -58,6 +58,15 @@ end
     @test isequal(unwrap_const(result), 10)
 end
 
+@testset "Folding an array with many elements of mixed types" begin
+    @syms x
+    vals = reshape(1:40, 4, 10)
+    expr = Const{SymReal}(map(i -> isodd(i) ? x : i, vals))
+    result = unwrap_const(substitute(expr, Dict(x => 0.5); fold = Val(true)))
+    @test result isa Matrix{Float64}
+    @test result == map(i -> isodd(i) ? 0.5 : i, vals)
+end
+
 @testset "Query with AddMul" begin
     @syms x y z
     # Create an expression that uses Add/Mul optimization

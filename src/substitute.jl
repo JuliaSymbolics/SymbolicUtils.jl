@@ -223,6 +223,16 @@ function combine_fold(::Type{T}, op, args::Union{ROArgsT{T}, ArgsT{T}}, meta::Me
             Const{T}(op(unwrap_const(args[1]), unwrap_const(args[2])))
         elseif length(args) == 3
             Const{T}(op(unwrap_const(args[1]), unwrap_const(args[2]), unwrap_const(args[3])))
+        elseif op === array_literal
+            # splatting would compile a new method for every pattern of element types
+            elements = @view args[2:end]
+            # Native array literals promote from the right on Julia 1.10 and from the left since 1.11.
+            @static if VERSION < v"1.11"
+                E = mapfoldr(typeof ∘ unwrap_const, promote_type, elements)
+            else
+                E = mapfoldl(typeof ∘ unwrap_const, promote_type, elements)
+            end
+            Const{T}(reshape(E[unwrap_const(x) for x in elements], unwrap_const(args[1])))
         else
             Const{T}(op(unwrap_const.(args)...))
         end

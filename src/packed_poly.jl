@@ -413,11 +413,19 @@ function _ordered_product_parts(::Type{T}, expr::BasicSymbolic{T}) where {T}
     return _split_arrterm_scalar_coeff(T, expr)
 end
 
-function _ordered_products(rest::BasicSymbolic)
+function _ordered_products(rest::BasicSymbolic{T}) where {T}
     args = arguments(rest)
-    expanded = map(expand, args)
-    !any(is_operation(+), expanded) && isequal(expanded, args) && return nothing
-    return Iterators.product(map(_add_summands, expanded)...)
+    # Explicit buffers keep generic array shape inference out of polynomial conversion.
+    expanded = ArgsT{T}()
+    for arg in args
+        push!(expanded, expand(arg))
+    end
+    !any(is_operation(+)(arg) for arg in expanded) && isequal(expanded, args) && return nothing
+    summands = Vector{Tuple{Number, BasicSymbolic{T}}}[]
+    for arg in expanded
+        push!(summands, _add_summands(arg))
+    end
+    return Iterators.product(summands...)
 end
 
 function _ordered_product!(factors::ArgsT{T}, coeffs::ArgsT{T}, summands) where {T}

@@ -57,6 +57,14 @@ end
         1 + a + b + c + d + a * b + a * c + a * d + b * c + b * d + c * d +
             a * b * c + a * b * d + a * c * d + b * c * d + a * b * c * d
     )
+
+    @testset "integer coefficients widen instead of overflowing" begin
+        @syms x y
+        n = 70
+        terms = [binomial(big(n), k) * x^(n - k) * y^k for k in 0:n]
+        expected = SymbolicUtils.add_worker(SymReal, terms)
+        @test isequal(expand((x + y)^n), expected)
+    end
 end
 
 @testset "simplify_fractions with quick-cancel" begin

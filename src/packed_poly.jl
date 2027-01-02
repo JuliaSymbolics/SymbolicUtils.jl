@@ -77,10 +77,10 @@ function pconst(::Type{T}, c) where {T}
 end
 
 # single atom^e as a polynomial
-function pvar(::Type{T}, vid::Integer, e::Integer = 1) where {T}
-    iszero(e) && return pconst(T, 1)
+function pvar(::Type{T}, vid::Integer, e::Integer = 1, coeff = 1) where {T}
+    iszero(e) && return pconst(T, coeff)
     mono = UInt64[_pack_var(vid, e)]
-    return PackedPoly{T}([mono], Number[1], UInt64[hash(mono)])
+    return PackedPoly{T}([mono], Number[coeff], UInt64[hash(mono)])
 end
 
 # out-of-place add: r = a + b.
@@ -236,15 +236,22 @@ end
 # other combinations fall through to generic `*`/`+`. `@nospecialize` avoids
 # one specialization per runtime type pair.
 #
-# Plain `*`/`+` matches DynamicPolynomials' overflow behavior: Rational{Int64}
-# arithmetic is checked and throws OverflowError (caught by `_retry_widened`);
-# Int64 wraps silently in both.
+# Machine-integer arithmetic is checked so overflow throws and is caught by
+# `_retry_widened`, which repeats the expansion with `BigInt` coefficients.
+# Rational{Int64} arithmetic is already checked. BigInt and custom integer
+# types keep their usual arithmetic.
+const _MachineIntegerT = Union{
+    Int8, Int16, Int32, Int64, Int128,
+    UInt8, UInt16, UInt32, UInt64, UInt128,
+}
 
 Base.@nospecializeinfer function _coeff_mul(
         @nospecialize(a::Number), @nospecialize(b::Number)
     )
+    if a isa _MachineIntegerT && b isa _MachineIntegerT
+        return Base.checked_mul(a, b)
+    end
     if a isa Int64
-        b isa Int64 && return a * b
         b isa Rational{Int64} && return a * b
         b isa Float64 && return a * b
     elseif a isa Rational{Int64}
@@ -262,8 +269,10 @@ end
 Base.@nospecializeinfer function _coeff_add(
         @nospecialize(a::Number), @nospecialize(b::Number)
     )
+    if a isa _MachineIntegerT && b isa _MachineIntegerT
+        return Base.checked_add(a, b)
+    end
     if a isa Int64
-        b isa Int64 && return a + b
         b isa Rational{Int64} && return a + b
         b isa Float64 && return a + b
     elseif a isa Rational{Int64}
@@ -282,15 +291,15 @@ end
 # `_to_ppoly!` must classify subexpressions as polynomial structure or opaque
 # atoms exactly as `_to_poly!` does; the two must change together.
 
-function _atom_ppoly!(tab::PackedPolyTable{T}, expr::BasicSymbolic{T}) where {T}
+function _atom_ppoly!(tab::PackedPolyTable{T}, expr::BasicSymbolic{T}, widen::Bool) where {T}
     vid = var_id!(tab, expr)
-    return pvar(T, vid, 1)
+    return pvar(T, vid, 1, _maybe_widen(1, widen))
 end
 
 function _to_ppoly!(tab::PackedPolyTable{T}, expr::BasicSymbolic{T}, recurse::Bool, widen::Bool) where {T}
     return @match expr begin
         BSImpl.Const(; val) => pconst(T, _maybe_widen(val, widen))
-        BSImpl.Sym() => _atom_ppoly!(tab, expr)
+        BSImpl.Sym() => _atom_ppoly!(tab, expr, widen)
         BSImpl.AddMul(; coeff, dict, variant) => begin
             @match variant begin
                 AddMulVariant.ADD => begin
@@ -335,7 +344,7 @@ function _to_ppoly!(tab::PackedPolyTable{T}, expr::BasicSymbolic{T}, recurse::Bo
                 if recurse
                     expr = BSImpl.Term{T}(f, map(expand, args); type, shape)
                 end
-                return _atom_ppoly!(tab, expr)
+                return _atom_ppoly!(tab, expr, widen)
             end
         end
         BSImpl.Div(; num, den, type, shape) => begin
@@ -348,9 +357,9 @@ function _to_ppoly!(tab::PackedPolyTable{T}, expr::BasicSymbolic{T}, recurse::Bo
             if recurse
                 expr = BSImpl.Div{T}(expand(num), expand(den), false; type, shape)
             end
-            return _atom_ppoly!(tab, expr)
+            return _atom_ppoly!(tab, expr, widen)
         end
-        _ => _atom_ppoly!(tab, expr)
+        _ => _atom_ppoly!(tab, expr, widen)
     end
 end
 

@@ -893,6 +893,33 @@ end
     @test unwrap_const(substitute(exp(a), Dict(a => 2); fold = Val(true))) ≈ exp(2)
 end
 
+struct ArrayFoldLabel
+    text::String
+end
+
+Base.promote_rule(::Type{ArrayFoldLabel}, ::Type{String}) = ArrayFoldLabel
+Base.promote_rule(::Type{ArrayFoldLabel}, ::Type{Symbol}) = ArrayFoldLabel
+Base.convert(::Type{ArrayFoldLabel}, s::String) = ArrayFoldLabel(s)
+Base.convert(::Type{ArrayFoldLabel}, s::Symbol) = ArrayFoldLabel(String(s))
+Base.isequal(a::ArrayFoldLabel, b::ArrayFoldLabel) = isequal(a.text, b.text)
+Base.hash(a::ArrayFoldLabel, h::UInt) = hash(a.text, h)
+
+@testset "Folding arrays preserves native promotion order" begin
+    @syms x::Any
+    label = ArrayFoldLabel("first")
+    short = Any["name", :last, x]
+    large = reshape(Any[i == 1 ? x : iseven(i) ? "name" : :last for i in 1:1100], 22, 50)
+    for inputs in (reshape(Any[], 0, 2), fill(x), short, reverse(short), large, reverse(large))
+        values = Any[value === x ? label : value for value in inputs]
+        expected = reshape([values...], size(inputs))
+        expr = Const{SymReal}(inputs)
+        result = unwrap_const(@inferred substitute(expr, x => label; fold = Val(true)))
+        @test size(result) == size(expected)
+        @test eltype(result) === eltype(expected)
+        @test isequal(result, expected)
+    end
+end
+
 # Count rule lookups without replacing the default substitution filter.
 struct CountingSubstitutionDict{K, V} <: AbstractDict{K, V}
     dict::Dict{K, V}

@@ -8,9 +8,11 @@ function activate_qa_env()
     return Pkg.instantiate()
 end
 
-if GROUP == "Core"
-    @testset "Core" begin
-        if haskey(ENV, "SU_BENCHMARK_ONLY")
+runs_core_test(groups...) = GROUP == "Core" || GROUP in groups
+
+if GROUP in ("Core", "Core1", "Core2", "Core3", "Compat", "Inference", "X86")
+    @testset "$GROUP" begin
+        if GROUP == "Core" && haskey(ENV, "SU_BENCHMARK_ONLY")
             @safetestset "Benchmark" begin
                 include("benchmark.jl")
             end
@@ -23,111 +25,181 @@ if GROUP == "Core"
                 # fails differently in Pkg.test locally, and is fine when run as a script.
                 # @safetestset "Precompilation" begin include("precompilation.jl") end
             end
-            @safetestset "Invalidations" begin
-                include("invalidations.jl")
+            if runs_core_test("Core3")
+                @safetestset "Invalidations" begin
+                    include("invalidations.jl")
+                end
             end
-            @safetestset "Basics" begin
-                include("basics.jl")
+            if runs_core_test("Core2", "Compat", "X86")
+                @safetestset "Basics" begin
+                    include("basics.jl")
+                end
             end
-            @safetestset "Atomic complex domains" begin
-                include("atomic_complex_domains.jl")
+            if runs_core_test("Core3")
+                @safetestset "Atomic complex domains" begin
+                    include("atomic_complex_domains.jl")
+                end
             end
-            @safetestset "Thread-safe arguments" begin
-                include("threadsafe_arguments.jl")
+            if runs_core_test("Core3")
+                @safetestset "Thread-safe arguments" begin
+                    include("threadsafe_arguments.jl")
+                end
             end
-            @safetestset "ArrayOp" begin
-                include("arrayop.jl")
+            if runs_core_test("Core3")
+                @safetestset "ArrayOp" begin
+                    include("arrayop.jl")
+                end
             end
-            @safetestset "Constant array indices" begin
-                include("constant_array_indices.jl")
+            if runs_core_test("Core1")
+                @safetestset "Constant array indices" begin
+                    include("constant_array_indices.jl")
+                end
             end
-            @safetestset "Array reduction cache" begin
-                include("array_reduction_cache.jl")
+            if runs_core_test("Core1")
+                @safetestset "Array reduction cache" begin
+                    include("array_reduction_cache.jl")
+                end
             end
-            @safetestset "Empty stable indices" begin
-                include("empty_stable_indices.jl")
+            if runs_core_test("Core3")
+                @safetestset "Empty stable indices" begin
+                    include("empty_stable_indices.jl")
+                end
             end
-            @safetestset "Empty slice shapes" begin
-                include("empty_slice_shapes.jl")
+            if runs_core_test("Core3")
+                @safetestset "Empty slice shapes" begin
+                    include("empty_slice_shapes.jl")
+                end
             end
-            @safetestset "ArrayMaker" begin
-                include("arraymaker.jl")
+            if runs_core_test("Core2")
+                @safetestset "ArrayMaker" begin
+                    include("arraymaker.jl")
+                end
             end
-            @safetestset "Order" begin
-                include("order.jl")
+            if runs_core_test("Core2", "X86")
+                @safetestset "Order" begin
+                    include("order.jl")
+                end
             end
-            @safetestset "PolyForm" begin
-                include("polyform.jl")
+            if runs_core_test("Core2", "X86")
+                @safetestset "PolyForm" begin
+                    include("polyform.jl")
+                end
             end
-            @safetestset "Rewrite" begin
-                include("rewrite.jl")
+            if runs_core_test("Core1")
+                @safetestset "Rewrite" begin
+                    include("rewrite.jl")
+                end
             end
-            @safetestset "Rulesets" begin
-                include("rulesets.jl")
+            if runs_core_test("Core1", "Compat")
+                @safetestset "Rulesets" begin
+                    include("rulesets.jl")
+                end
             end
-            @safetestset "Trig Reduce" begin
-                include("trig_reduce.jl")
+            if runs_core_test("Core2")
+                @safetestset "Trig Reduce" begin
+                    include("trig_reduce.jl")
+                end
             end
-            @safetestset "Inference" begin
-                include("inference.jl")
+            if runs_core_test("Core3", "Inference")
+                @safetestset "Inference" begin
+                    include("inference.jl")
+                end
             end
-            @safetestset "Code" begin
-                include("code.jl")
+            if runs_core_test("Core3")
+                @safetestset "Code" begin
+                    include("code.jl")
+                end
             end
-            @safetestset "New codegen" begin
-                include("new_code.jl")
+            if runs_core_test("Core3")
+                @safetestset "New codegen" begin
+                    include("new_code.jl")
+                end
             end
-            @safetestset "Scalar write tables" begin
-                include("scalar_write_tables.jl")
+            if runs_core_test("Core1")
+                @safetestset "Scalar write tables" begin
+                    include("scalar_write_tables.jl")
+                end
             end
-            @safetestset "SetArray constant runs" begin
-                include("setarray_constant_runs.jl")
+            if runs_core_test("Core3")
+                @safetestset "SetArray constant runs" begin
+                    include("setarray_constant_runs.jl")
+                end
             end
-            @safetestset "Fused broadcast codegen" begin
-                include("fused_broadcast.jl")
+            if runs_core_test("Core2")
+                @safetestset "Fused broadcast codegen" begin
+                    include("fused_broadcast.jl")
+                end
             end
-            @safetestset "Symbolic codegen primitives" begin
-                include("symbolic_codegen_primitives.jl")
+            if runs_core_test("Core2")
+                @safetestset "Symbolic codegen primitives" begin
+                    include("symbolic_codegen_primitives.jl")
+                end
             end
-            @safetestset "CSE" begin
-                include("cse.jl")
+            if runs_core_test("Core3")
+                @safetestset "CSE" begin
+                    include("cse.jl")
+                end
             end
-            @safetestset "Conditionals" begin
-                include("conditionals.jl")
+            if runs_core_test("Core2")
+                @safetestset "Conditionals" begin
+                    include("conditionals.jl")
+                end
             end
-            @safetestset "Interface" begin
-                include("interface.jl")
+            if runs_core_test("Core3", "Compat")
+                @safetestset "Interface" begin
+                    include("interface.jl")
+                end
             end
             # Disabled until https://github.com/JuliaMath/SpecialFunctions.jl/issues/446 is fixed
-            @safetestset "Fuzz" begin
-                include("fuzz.jl")
+            if runs_core_test("Core1")
+                @safetestset "Fuzz" begin
+                    include("fuzz.jl")
+                end
             end
-            @safetestset "Adjoints" begin
-                include("adjoints.jl")
+            if runs_core_test("Core2")
+                @safetestset "Adjoints" begin
+                    include("adjoints.jl")
+                end
             end
-            @safetestset "Hash Consing" begin
-                include("hash_consing.jl")
+            if runs_core_test("Core3", "X86")
+                @safetestset "Hash Consing" begin
+                    include("hash_consing.jl")
+                end
             end
-            @safetestset "VecDict" begin
-                include("vecdict.jl")
+            if runs_core_test("Core1")
+                @safetestset "VecDict" begin
+                    include("vecdict.jl")
+                end
             end
-            @safetestset "Cache macro" begin
-                include("cache_macro.jl")
+            if runs_core_test("Core2")
+                @safetestset "Cache macro" begin
+                    include("cache_macro.jl")
+                end
             end
-            @safetestset "Recursive utilities" begin
-                include("recursive_utils.jl")
+            if runs_core_test("Core1")
+                @safetestset "Recursive utilities" begin
+                    include("recursive_utils.jl")
+                end
             end
-            @safetestset "Misc" begin
-                include("misc.jl")
+            if runs_core_test("Core1")
+                @safetestset "Misc" begin
+                    include("misc.jl")
+                end
             end
-            @safetestset "Method library" begin
-                include("methods.jl")
+            if runs_core_test("Core1", "X86")
+                @safetestset "Method library" begin
+                    include("methods.jl")
+                end
             end
-            @safetestset "IRStructure" begin
-                include("irstructure.jl")
+            if runs_core_test("Core1")
+                @safetestset "IRStructure" begin
+                    include("irstructure.jl")
+                end
             end
-            @safetestset "OrderedDiGraph" begin
-                include("ordereddigraph.jl")
+            if runs_core_test("Core2")
+                @safetestset "OrderedDiGraph" begin
+                    include("ordereddigraph.jl")
+                end
             end
         end
     end
@@ -143,6 +215,9 @@ if GROUP == "QA"
     end
     @safetestset "Substitute broadcast JET" begin
         include("qa/substitute_broadcast_jet.jl")
+    end
+    @safetestset "ArrayOp cache JET" begin
+        include("qa/arrayop_cache_jet.jl")
     end
     @safetestset "Safe constructors JET" begin
         include("qa/safe_ctors_jet.jl")

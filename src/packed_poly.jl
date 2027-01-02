@@ -47,16 +47,14 @@ end
 Sparse polynomial over the atoms of one `expand` call. `monos[i]` is term `i`'s
 monomial — a sorted `Vector{UInt64}` of packed (varid, exp) pairs, only nonzero
 exponents stored — `coeffs[i]` its coefficient, `keys[i]` the `hash` of its
-monomial. Invariant: every term has a distinct monomial, maintained by the
-hash index in `pmul`/`_padd_into!`.
+monomial. `_poly_add_into!` tracks colliding hashes in auxiliary buckets.
 
-`padd`/`pmul`/`ppow`/`pscale` may return an input unchanged (`p^1`, `p*1`), so
-returned values alias their operands. Only `_pdrop_zeros!`/`_narrow_ppoly!`
-mutate a `PackedPoly`, and only before `_from_ppoly` reads it.
+`pmul`/`ppow`/`pscale` may return an input unchanged (`p^1`, `p*1`).
+`_poly_add_into!` requires an owned accumulator, but can share monomials with
+the addend because monomials are not mutated.
 
-A `keys` collision between two different monomials can leave duplicate terms;
-`add_worker` merges them when `_from_ppoly` converts back, so collisions cost
-work but not correctness.
+A `keys` collision in `pmul` can leave duplicate terms, which `add_worker`
+merges when `_from_ppoly` converts back.
 """
 mutable struct PackedPoly{T}
     monos::Vector{Vector{UInt64}}
@@ -82,39 +80,89 @@ function pvar(::Type{T}, vid::Integer, unit::Integer) where {T}
     return PackedPoly{T}([mono], Number[unit], UInt64[hash(mono)])
 end
 
-# out-of-place add: r = a + b.
-function padd(::Type{T}, a::PackedPoly, b::PackedPoly) where {T}
-    r = PackedPoly{T}()
-    sizehint!(r.monos, nterms(a) + nterms(b))
-    sizehint!(r.coeffs, nterms(a) + nterms(b))
-    sizehint!(r.keys, nterms(a) + nterms(b))
-    index = Dict{UInt64, Int}()
-    sizehint!(index, nterms(a) + nterms(b))
-    for i in 1:nterms(a)
-        push!(r.monos, a.monos[i])
-        push!(r.coeffs, a.coeffs[i])
-        push!(r.keys, a.keys[i])
-        index[a.keys[i]] = i
-    end
-    _padd_into!(r, index, b)
-    _pdrop_zeros!(r)
-    return r
+mutable struct _PolyAddIndex
+    slots::Dict{UInt64, Int}
+    collisions::Dict{UInt64, Vector{Int}}
+    live::Int
 end
 
-# In-place add: r += b. `index` maps r's monomial hash -> term index.
-function _padd_into!(r::PackedPoly, index::Dict{UInt64, Int}, b::PackedPoly)
+function _insert_poly_add_slot!(index::_PolyAddIndex, key::UInt64, slot::Int, idx::Int)
+    if slot == 0
+        index.slots[key] = idx
+    elseif slot > 0
+        index.slots[key] = -1
+        index.collisions[key] = Int[slot, idx]
+    else
+        push!(index.collisions[key], idx)
+    end
+    index.live += 1
+    return nothing
+end
+
+function _poly_add_index(p::PackedPoly)
+    slots = Dict{UInt64, Int}()
+    sizehint!(slots, nterms(p))
+    index = _PolyAddIndex(slots, Dict{UInt64, Vector{Int}}(), 0)
+    for (idx, key) in enumerate(p.keys)
+        _insert_poly_add_slot!(index, key, get(slots, key, 0), idx)
+    end
+    return index
+end
+
+# In-place add: r += b. Slot -1 denotes a collision bucket.
+function _poly_add_into!(r::PackedPoly, index::_PolyAddIndex, b::PackedPoly)
+    canceled_keys = nothing
     for j in 1:nterms(b)
-        idx = get(index, b.keys[j], 0)
-        if idx != 0 && r.monos[idx] == b.monos[j]
+        key = b.keys[j]
+        mono = b.monos[j]
+        slot = get(index.slots, key, 0)
+        idx = slot > 0 ? slot : (slot < 0 ? last(index.collisions[key]) : 0)
+        if idx != 0 && r.monos[idx] == mono
+            was_zero = _iszero(r.coeffs[idx])
             r.coeffs[idx] = _coeff_add(r.coeffs[idx], b.coeffs[j])
+            if _iszero(r.coeffs[idx])
+                if !was_zero
+                    index.live -= 1
+                    canceled_keys === nothing && (canceled_keys = UInt64[])
+                    push!(canceled_keys, key)
+                end
+            elseif was_zero
+                index.live += 1
+            end
         else
-            push!(r.monos, b.monos[j])
+            push!(r.monos, mono)
             push!(r.coeffs, b.coeffs[j])
-            push!(r.keys, b.keys[j])
-            index[b.keys[j]] = length(r.coeffs)
+            push!(r.keys, key)
+            _insert_poly_add_slot!(index, key, slot, nterms(r))
+        end
+    end
+    if canceled_keys !== nothing
+        for key in canceled_keys
+            slot = get(index.slots, key, 0)
+            if slot > 0 && _iszero(r.coeffs[slot])
+                delete!(index.slots, key)
+            elseif slot < 0
+                bucket = index.collisions[key]
+                while !isempty(bucket) && _iszero(r.coeffs[last(bucket)])
+                    pop!(bucket)
+                end
+                if length(bucket) == 1
+                    index.slots[key] = only(bucket)
+                    delete!(index.collisions, key)
+                elseif isempty(bucket)
+                    delete!(index.collisions, key)
+                    delete!(index.slots, key)
+                end
+            end
         end
     end
     return r
+end
+
+function _compact_poly_add!(p::PackedPoly, index::_PolyAddIndex)
+    nterms(p) <= max(64, 2 * index.live) && return index
+    _pdrop_zeros!(p)
+    return _poly_add_index(p)
 end
 
 # multiply all coefficients by `c` (fresh coeff vector)
@@ -343,13 +391,15 @@ function _to_ppoly!(tab::PackedPolyTable{T}, expr::BasicSymbolic{T}, recurse::Bo
             @match variant begin
                 AddMulVariant.ADD => begin
                     poly = pconst(T, _maybe_widen(coeff, widen))
+                    index = _poly_add_index(poly)
                     for (k, v) in dict
                         tpoly = _to_ppoly!(tab, k, recurse, widen)
                         cv = _maybe_widen(v, widen)
                         _isone(cv) || (tpoly = pscale(T, tpoly, cv))
-                        poly = padd(T, poly, tpoly)
+                        _poly_add_into!(poly, index, tpoly)
+                        index = _compact_poly_add!(poly, index)
                     end
-                    return poly
+                    return _pdrop_zeros!(poly)
                 end
                 AddMulVariant.MUL => begin
                     poly = pconst(T, _maybe_widen(coeff, widen))
@@ -374,9 +424,18 @@ function _to_ppoly!(tab::PackedPolyTable{T}, expr::BasicSymbolic{T}, recurse::Bo
             elseif f === (*) || f === (+)
                 arg1, restargs = Iterators.peel(args)
                 poly = _to_ppoly!(tab, arg1, true, widen)
+                if f === (+)
+                    isempty(restargs) && return poly
+                    index = _poly_add_index(poly)
+                    for arg in restargs
+                        _poly_add_into!(poly, index, _to_ppoly!(tab, arg, true, widen))
+                        index = _compact_poly_add!(poly, index)
+                    end
+                    return _pdrop_zeros!(poly)
+                end
                 for arg in restargs
                     argpoly = _to_ppoly!(tab, arg, true, widen)
-                    poly = f === (*) ? pmul(T, poly, argpoly) : padd(T, poly, argpoly)
+                    poly = pmul(T, poly, argpoly)
                 end
                 return poly
             else

@@ -8,8 +8,7 @@ prefer `SymbolicUtils.build_function`-style high-level APIs.
 """
 module Code
 
-import StaticArraysCore, SparseArrays, LinearAlgebra, NaNMath, SpecialFunctions,
-    DocStringExtensions
+import StaticArraysCore, SparseArrays, NaNMath, DocStringExtensions
 using SciMLPublic: @public
 using StaticArraysCore: MArray, SArray
 using SparseArrays: AbstractSparseArray, SparseMatrixCSC, SparseVector, findnz, issparse, sparse
@@ -25,13 +24,12 @@ export toexpr, Assignment, (←), Let, Func, DestructuredArgs, LiteralExpr,
 export OptimizationRule, substitute_in_ir, apply_optimization_rules
 
 import ..SymbolicUtils
-import ..SymbolicUtils.Rewriters
 import SymbolicUtils: @matchable, BasicSymbolic, Sym, Term, iscall, operation, arguments, issym,
     symtype, sorted_arguments, term, maketerm, unwrap_const,
     ArgsT, Const, SymVariant, _is_array_of_symbolics,
     ArrayOp, ROArgsT, shape, Unknown, ShapeVecT, BSImpl,
     search_variables!, _is_index_variable, RangesT, IDXS_SYM, is_array_shape,
-    symtype, vartype, add_worker, search_variables!, @union_split_smallvec,
+    vartype, add_worker, @union_split_smallvec,
     ArrayMaker, TypeT, ShapeT, SymReal, SafeReal, TreeReal, _unreachable, unwrap,
     AddMulVariant, _isone, Fill, IRStructure, populate_ir!, FnType,
     ifelse_branching
@@ -472,8 +470,14 @@ function function_to_expr(::Type{ArrayOp{T}}, O::BasicSymbolic{T}, st) where {T}
     )
 end
 
+binds_array_indices(expr::BasicSymbolic) = @match expr begin
+    BSImpl.ArrayOp(; term) => term === nothing
+    _ => false
+end
+
 function unidealize_indices(expr::BasicSymbolic{T}, ranges, new_ranges) where {T}
     iscall(expr) || return expr
+    binds_array_indices(expr) && return expr
     op = operation(expr)
     args = arguments(expr)
     if op !== getindex
@@ -514,6 +518,14 @@ function unidealize_indices(expr::BasicSymbolic{T}, ranges, new_ranges) where {T
     return maketerm(typeof(expr), getindex, args, nothing)
 end
 
+function add_output_range!(ranges::RangesT{T}, idx::BasicSymbolic{T}, sh, dim::Int) where {T}
+    # An output index can be unused in the body after excluding nested loop indices.
+    get!(ranges, idx) do
+        1:length((sh::ShapeVecT)[dim])
+    end
+    return nothing
+end
+
 function inplace_expr(x::BasicSymbolic{T}, outsym) where {T}
     # TODO:
     # if x.term !== nothing
@@ -537,6 +549,9 @@ function inplace_expr(x::BasicSymbolic{T}, outsym) where {T}
         inner_expr = Assignment(outsym, term(x.reduce, outsym, new_expr))
     end
     merge!(new_ranges, ranges)
+    for (dim, idx) in enumerate(x.output_idx)
+        idx isa BasicSymbolic{T} && add_output_range!(new_ranges, idx, sh, dim)
+    end
     loops = foldl(reverse(loopvar_order), init = inner_expr) do acc, k
         ForLoop(k, new_ranges[k], acc)
     end

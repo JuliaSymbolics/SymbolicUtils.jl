@@ -90,20 +90,6 @@ macro manually_scope(val, expr, is_forced = false)
     end |> esc
 end
 
-# copied from https://github.com/JuliaLang/julia/blob/80f7db8e51b2ba1dd21e913611c23a6d5b75ecab/base/lock.jl#L371-L381
-# and adapted for readlock/readunlock
-macro readlock(l, expr)
-    return quote
-        temp = $(esc(l))
-        $readlock(temp)
-        try
-            $(esc(expr))
-        finally
-            $readunlock(temp)
-        end
-    end
-end
-
 include("cache.jl")
 Base.@deprecate istree iscall
 
@@ -275,6 +261,7 @@ PrecompileTools.@setup_workload begin
         Const{SymReal}(x; unsafe = true)
         show(devnull, x^2 + y * x + y / 3x)
         expand((x + y)^2)
+        simplify(x + y + x)
         ex = x + 2y + sin(x)
         rules1 = Dict(x => y)
         rules2 = Dict(x => 1)
@@ -289,6 +276,9 @@ PrecompileTools.@setup_workload begin
         q[1]
         q'q
         sorted_arguments(x^2 + 2x + x / y + q[1] + f(x)^x)
+        fn = Code.Func([x, y], [], x + y)
+        Code.toexpr(fn)
+        Code.fast_toexpr(fn, IRStructure{SymReal}(), Dict{Any, Any}())
     end
 end
 

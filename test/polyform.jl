@@ -399,6 +399,159 @@ end
     end
 end
 
+@testset "Packed expansion of multi-addend sums" begin
+    @syms a b
+    rawsum(args...) = Term{SymReal}(+, collect(args); type = Real)
+
+    @test isequal(expand(rawsum(a)), a)
+    @test isequal(expand(rawsum(2a, 0.5a, b)), 2.5a + b)
+    @test isequal(expand(rawsum(2a, (1 // 3) * a, b)), (7 // 3) * a + b)
+
+    large = Int64(2)^53 + 1
+    @test isequal(expand(rawsum(b, 0.5a, -0.5a, large * a)), b + large * a)
+    @test isequal(expand(rawsum(0.5a, -0.5a, 0.5b, -0.5b)), SymbolicUtils.Const{SymReal}(0))
+
+    @syms c
+    sub = rawsum(a, b, c)
+    lhs = rawsum(sub, -b, 5c, 3b, -a, 7a, sub)
+    @test isequal(expand(lhs), 8a + 4b + 7c)
+    @test isequal(expand(sub), a + b + c)
+    @test isequal(expand(lhs), 8a + 4b + 7c)
+
+    @syms x[1:100] y[1:100]
+    p = SymbolicUtils.add_worker(SymReal, [x[i] for i in 1:100]) *
+        SymbolicUtils.add_worker(SymReal, [y[i] for i in 1:100])
+    tail = repeat([a, -a], 100)
+    @test isequal(expand(rawsum(p, -p, b, tail...)), b)
+
+    den = typemax(Int)
+    @test isequal(
+        expand(rawsum(a / den, a / 2, b)),
+        (1 // big(den) + 1 // 2) * a + b,
+    )
+end
+
+@testset "Packed expansion preserves surviving term order" begin
+    @syms x z
+    rawsum(args...) = Term{SymReal}(+, collect(args); type = Real)
+    rawmul(args...) = Term{SymReal}(*, collect(args); type = Real)
+    h = 2.0^-54
+    p = rawsum(z, x, -x^2, h * x^4, -z)
+    q = rawsum(x^7, x^6, x^4)
+    other = x^7 + x^5 - x^9 - x^6 + h * x^11 + h * x^10
+    @test isequal(expand(rawsum(rawmul(p, q), -other)), h * x^8)
+end
+
+@testset "Packed polynomial accumulator cancellation" begin
+    r = SymbolicUtils.pzero(SymReal)
+    index = @inferred SymbolicUtils._poly_add_index(r)
+    term = SymbolicUtils.pvar(SymReal, 1, 1)
+    negterm = SymbolicUtils.pscale(SymReal, term, -1)
+
+    compactions = 0
+    for _ in 1:130
+        @inferred SymbolicUtils._poly_add_into!(r, index, term)
+        next_index = @inferred SymbolicUtils._compact_poly_add!(r, index)
+        if next_index !== index
+            compactions += 1
+            @test SymbolicUtils.nterms(r) == 1
+        end
+        index = next_index
+        @test SymbolicUtils.nterms(r) <= 64
+        SymbolicUtils._poly_add_into!(r, index, negterm)
+        index = SymbolicUtils._compact_poly_add!(r, index)
+        @test isempty(index.slots)
+        @test index.live == 0
+        @test SymbolicUtils.nterms(r) <= 64
+    end
+    @test compactions >= 2
+end
+
+@testset "Packed polynomial accumulator hash collision" begin
+    a = SymbolicUtils.pvar(SymReal, 1, 1)
+    b = SymbolicUtils.pvar(SymReal, 2, 1)
+    key = UInt64(1)
+    a.keys[1] = b.keys[1] = key
+    h = 2.0^-54
+    r = SymbolicUtils.pzero(SymReal)
+    index = SymbolicUtils._poly_add_index(r)
+
+    SymbolicUtils._poly_add_into!(r, index, a)
+    SymbolicUtils._poly_add_into!(r, index, b)
+    @test index.collisions[key] == [1, 2]
+    rebuilt = SymbolicUtils._poly_add_index(r)
+    @test rebuilt.collisions[key] == [1, 2]
+    @test rebuilt.live == 2
+
+    for term in (SymbolicUtils.pscale(SymReal, b, -1), SymbolicUtils.pscale(SymReal, a, -1), SymbolicUtils.pscale(SymReal, a, h))
+        SymbolicUtils._poly_add_into!(r, index, term)
+    end
+    SymbolicUtils._pdrop_zeros!(r)
+    @test index.live == 1
+    @test isempty(index.collisions)
+    @test SymbolicUtils.nterms(r) == 1
+    @test only(r.monos) == only(a.monos)
+    @test only(r.coeffs) === h
+
+    r = SymbolicUtils.PackedPoly{SymReal}(
+        [only(a.monos), only(b.monos), only(a.monos)], Number[h, h, 1], fill(key, 3)
+    )
+    index = SymbolicUtils._poly_add_index(r)
+    SymbolicUtils._poly_add_into!(r, index, SymbolicUtils.pscale(SymReal, a, -1))
+    SymbolicUtils._poly_add_into!(r, index, SymbolicUtils.pscale(SymReal, b, -h))
+    SymbolicUtils._pdrop_zeros!(r)
+    @test SymbolicUtils.nterms(r) == 1
+    @test only(r.monos) == only(a.monos)
+    @test only(r.coeffs) === h
+
+    @syms x y z
+    tab = SymbolicUtils.PackedPolyTable{SymReal}()
+    for atom in (x, y, z)
+        SymbolicUtils.var_id!(tab, atom)
+    end
+    c = SymbolicUtils.pvar(SymReal, 3, 1)
+    r = SymbolicUtils.PackedPoly{SymReal}(
+        [only(a.monos), only(b.monos), only(a.monos), only(c.monos)],
+        Number[2, 1, -1, 1], fill(key, 4)
+    )
+    index = SymbolicUtils._poly_add_index(r)
+    δ = eps(1.0)
+    SymbolicUtils._poly_add_into!(r, index, SymbolicUtils.pscale(SymReal, a, -(1 + δ)))
+    SymbolicUtils._pdrop_zeros!(r)
+    @test isequal(SymbolicUtils._from_ppoly(tab, r), y + z - δ * x)
+
+    seed() = SymbolicUtils.PackedPoly{SymReal}(
+        [only(a.monos), only(b.monos), only(a.monos), only(c.monos)],
+        Number[2, 1, -1, 1], fill(key, 4)
+    )
+    r = seed()
+    index = SymbolicUtils._poly_add_index(r)
+    addend = SymbolicUtils.PackedPoly{SymReal}(
+        [only(c.monos), only(a.monos)], Number[-1, -(1 + δ)], fill(key, 2)
+    )
+    SymbolicUtils._poly_add_into!(r, index, addend)
+    SymbolicUtils._pdrop_zeros!(r)
+    @test isequal(SymbolicUtils._from_ppoly(tab, r), y - δ * x)
+
+    r = seed()
+    index = SymbolicUtils._poly_add_index(r)
+    c.keys[1] = key
+    SymbolicUtils._poly_add_into!(r, index, SymbolicUtils.pscale(SymReal, c, -1))
+    SymbolicUtils._poly_add_into!(r, index, SymbolicUtils.pscale(SymReal, a, -(1 + δ)))
+    SymbolicUtils._pdrop_zeros!(r)
+    @test isequal(SymbolicUtils._from_ppoly(tab, r), y)
+
+    r = SymbolicUtils.pscale(SymReal, a, 2)
+    index = SymbolicUtils._poly_add_index(r)
+    addend = SymbolicUtils.PackedPoly{SymReal}(
+        [only(a.monos), only(a.monos)], Number[-2, 3], fill(key, 2)
+    )
+    SymbolicUtils._poly_add_into!(r, index, addend)
+    @test index.live == 1
+    @test index.slots[key] == 1
+    @test r.coeffs == Number[3]
+end
+
 @testset "Rational{Int64} coefficient products that overflow Int64" begin
     @syms a b
     big_den = 1_000_000_000_000

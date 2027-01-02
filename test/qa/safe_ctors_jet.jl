@@ -55,22 +55,14 @@ call_div(x, y, flag::Bool) = Div{SymReal}(
     s_arr = @inferred Sym{SymReal}(:_jet_arr_sym; type = Vector{Real}, shape = explicit_shape)
     @test shape(s_arr) == explicit_shape
 
-    # Julia 1.10 / JET 0.9 reports call-site Core.kwcall dispatch on all five wrappers,
-    # and Julia 1.11 still reports it on the unchanged Add and Mul controls.
+    # Julia 1.10 / JET 0.9 reports call-site Core.kwcall dispatch on all five wrappers.
     if VERSION >= v"1.11"
         for (fn, sig) in (
                 (call_sym, (Symbol, Bool)),
                 (call_term, (typeof(a), Bool)),
-                (call_div, (typeof(a), typeof(b), Bool)),
-            )
-            res = JET.report_opt(fn, sig; target_modules = (@__MODULE__,))
-            @test isempty(JET.get_reports(res))
-        end
-    end
-    if VERSION >= v"1.12"
-        for (fn, sig) in (
                 (call_add, (typeof(a), typeof(b), Bool)),
                 (call_mul, (typeof(a), typeof(b), Bool)),
+                (call_div, (typeof(a), typeof(b), Bool)),
             )
             res = JET.report_opt(fn, sig; target_modules = (@__MODULE__,))
             @test isempty(JET.get_reports(res))

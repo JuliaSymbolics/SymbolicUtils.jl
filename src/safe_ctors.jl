@@ -39,14 +39,17 @@ Alias for [`BSImpl.Term{T}`](@ref) except it also unwraps `args`.
 end
 
 """
-    Add{T}(coeff, dict; kw...) where {T}
+    Add{T}(coeff, dict; metadata = nothing, type, shape = default_shape(type), unsafe = false) where {T}
 
 High-level constructor for addition expressions.
 
 # Arguments
 - `coeff`: The constant term (additive offset)
 - `dict`: Dictionary mapping terms to their coefficients
-- `kw...`: Additional keyword arguments (e.g., `type`, `shape`, `metadata`, `unsafe`)
+- `metadata`: Optional metadata dictionary (default: `nothing`)
+- `type`: The result type
+- `shape`: The shape of the result (default: inferred from `type`)
+- `unsafe`: Skip hash consing when `true` (default: `false`)
 
 # Returns
 - `BasicSymbolic{T}`: An optimized representation of `coeff + sum(k * v for (k, v) in dict)`
@@ -56,8 +59,8 @@ High-level constructor for addition expressions.
 This constructor maintains invariants required by the `AddMul` variant. This should be
 preferred over the `BSImpl.AddMul{T}` constructor.
 """
-@inline function Add{T}(coeff, dict; kw...) where {T}
-    @nospecialize coeff kw
+@inline function Add{T}(coeff, dict; metadata = nothing, type = nothing, shape = default_shape(type), unsafe = false) where {T}
+    @nospecialize coeff
     coeff = unwrap(coeff)
     dict = unwrap_dict(dict)
     if isempty(dict)
@@ -71,7 +74,7 @@ preferred over the `BSImpl.AddMul{T}` constructor.
         end
     end
 
-    return BSImpl.AddMul{T}(coeff, dict, AddMulVariant.ADD; kw...)
+    return BSImpl.AddMul{T}(coeff, dict, AddMulVariant.ADD; metadata, type, shape, unsafe)
 end
 
 function _has_array_key(dict)
@@ -82,14 +85,17 @@ function _has_array_key(dict)
 end
 
 """
-    Mul{T}(coeff, dict; kw...) where {T}
+    Mul{T}(coeff, dict; metadata = nothing, type, shape = default_shape(type), unsafe = false) where {T}
 
 High-level constructor for multiplication expressions.
 
 # Arguments
 - `coeff`: The multiplicative coefficient
 - `dict`: Dictionary mapping base terms to their exponents
-- `kw...`: Additional keyword arguments (e.g., `type`, `shape`, `metadata`, `unsafe`)
+- `metadata`: Optional metadata dictionary (default: `nothing`)
+- `type`: The result type
+- `shape`: The shape of the result (default: inferred from `type`)
+- `unsafe`: Skip hash consing when `true` (default: `false`)
 
 # Returns
 - `BasicSymbolic{T}`: An optimized representation of `coeff * prod(k ^ v for (k, v) in dict)`
@@ -99,8 +105,8 @@ High-level constructor for multiplication expressions.
 This constructor maintains invariants required by the `AddMul` variant. This should be
 preferred over the `BSImpl.AddMul{T}` constructor.
 """
-@inline function Mul{T}(coeff, dict; kw...) where {T}
-    @nospecialize coeff kw
+@inline function Mul{T}(coeff, dict; metadata = nothing, type = nothing, shape = default_shape(type), unsafe = false) where {T}
+    @nospecialize coeff
     coeff = unwrap(coeff)
     dict = unwrap_dict(dict)
     if isempty(dict)
@@ -132,14 +138,14 @@ preferred over the `BSImpl.AddMul{T}` constructor.
                 BSImpl.AddMul(; coeff = c2, dict = d2, variant) && if variant === AddMulVariant.ADD end => begin
                     dict = copy(d2)
                     map!(-, dict.vals, dict.vals)
-                    return BSImpl.AddMul{T}(-c2, dict, variant; kw...)
+                    return BSImpl.AddMul{T}(-c2, dict, variant; metadata, type, shape, unsafe)
                 end
                 _ => nothing
             end
         end
     end
 
-    return BSImpl.AddMul{T}(coeff, dict, AddMulVariant.MUL; kw...)
+    return BSImpl.AddMul{T}(coeff, dict, AddMulVariant.MUL; metadata, type, shape, unsafe)
 end
 
 const Rat = Union{Rational, Integer}

@@ -28,6 +28,7 @@ jobs:
           - {version: '1', group: QA}
           - {version: '1.10', group: Compat}
           - {version: '1.11', group: Inference}
+          - {version: '1', group: Trim}
       fail-fast: false
     steps:
       - uses: actions/checkout@v6

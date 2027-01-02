@@ -845,6 +845,11 @@ function hashcons(s::BSImpl.Type{T}, reregister = false) where {T}
         if k.id === nothing
             k.id = generate_id()
         end
+        # `getkey!` compares keys with `isequal(key, ::Any)`, a dynamic call. A trimmed
+        # executable resolves it only to an `isequal` instance that a static call compiled,
+        # and `isequal` is inlined everywhere else. A key found by identity makes this
+        # call return at its first check.
+        k === s && @noinline isequal(k, s)
         return k::typeof(s)
     end true
 end

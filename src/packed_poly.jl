@@ -398,6 +398,11 @@ function _add_summands(expr::BasicSymbolic{T}) where {T}
                 push!(summands, (v, k))
             end
         end
+        BSImpl.Term(; f, args) && if f === (+) end => begin
+            for arg in args
+                push!(summands, (1, arg))
+            end
+        end
         _ => push!(summands, (1, expr))
     end
     return summands
@@ -411,7 +416,7 @@ end
 function _ordered_products(rest::BasicSymbolic)
     args = arguments(rest)
     expanded = map(expand, args)
-    !any(isadd, expanded) && isequal(expanded, args) && return nothing
+    !any(is_operation(+), expanded) && isequal(expanded, args) && return nothing
     return Iterators.product(map(_add_summands, expanded)...)
 end
 

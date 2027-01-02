@@ -135,6 +135,13 @@ end
     @test large_bytes < 24 * small_bytes
 end
 
+@testset "ordered TreeReal matrix product expansion" begin
+    @syms M[1:2, 1:2]::Real N[1:2, 1:2]::Real P[1:2, 1:2]::Real vartype = TreeReal
+    expr = term(*, M, term(+, N, P; vartype = TreeReal); vartype = TreeReal)
+    expected = term(+, term(*, M, N; vartype = TreeReal), term(*, M, P; vartype = TreeReal); vartype = TreeReal)
+    @test isequal(expand(expr), expected)
+end
+
 @testset "packed polynomial square reserve" begin
     @syms a b c d e
     packed(expr) = SymbolicUtils._to_ppoly!(SymbolicUtils.PackedPolyTable{SymReal}(), expr, true, false)

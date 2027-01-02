@@ -404,7 +404,7 @@ function _to_ppoly!(tab::PackedPolyTable{T}, expr::BasicSymbolic{T}, recurse::Bo
                     for (k, v) in dict
                         tpoly = _to_ppoly!(tab, k, recurse, widen)
                         cv = _maybe_widen(v, widen)
-                        tpoly = pscale(T, tpoly, cv)
+                        (cv isa Integer && _isone(cv)) || (tpoly = pscale(T, tpoly, cv))
                         _poly_add_into!(poly, index, tpoly)
                         index = _compact_poly_add!(poly, index)
                     end

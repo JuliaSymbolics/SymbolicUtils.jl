@@ -1,42 +1,54 @@
 """
     StackDict{K, V}
 
-A dictionary that only allows inserting new keys (not updating existing ones).
-Keys are tracked in insertion order. Deletion is only permitted for the most
-recently inserted key (stack discipline).
+A dictionary with stack-ordered bindings. Inserting a key shadows its previous
+binding until that insertion is popped. The positions of scoped bindings are
+available for visibility checks.
 """
 struct StackDict{K, V}
     dict::Dict{K, V}
     keys::Vector{K}
+    scoped_positions::Dict{K, Int}
+    shadows::Vector{Tuple{Int, V, Int}}
 end
 
-StackDict{K, V}() where {K, V} = StackDict{K, V}(Dict{K, V}(), Vector{K}())
+function StackDict{K, V}() where {K, V}
+    return StackDict{K, V}(Dict{K, V}(), K[], Dict{K, Int}(), Tuple{Int, V, Int}[])
+end
 
 Base.length(sd::StackDict) = length(sd.keys)
 Base.isempty(sd::StackDict) = isempty(sd.keys)
+Base.get(sd::StackDict, key, default) = get(sd.dict, key, default)
 
-# Returns the last inserted key.
-Base.lastindex(sd::StackDict) = last(sd.keys)
-
-function Base.insert!(sd::StackDict, key, value)
-    @assert !haskey(sd.dict, key)
+function Base.insert!(sd::StackDict, key, value, scoped::Bool)
+    pos = length(sd) + 1
+    if haskey(sd.dict, key)
+        push!(sd.shadows, (pos, sd.dict[key], pop!(sd.scoped_positions, key, 0)))
+    end
     sd.dict[key] = value
     push!(sd.keys, key)
+    scoped && (sd.scoped_positions[key] = pos)
     return sd
 end
 
 function Base.empty!(sd::StackDict)
     empty!(sd.dict)
     empty!(sd.keys)
+    empty!(sd.scoped_positions)
+    empty!(sd.shadows)
     return sd
 end
 
-# Only the last inserted key may be deleted.
-function Base.delete!(sd::StackDict, key)
-    @assert !isempty(sd.keys) && last(sd.keys) == key
-    pop!(sd.keys)
-    delete!(sd.dict, key)
-    return sd
+function pop_binding!(sd::StackDict)
+    pos = length(sd)
+    key = pop!(sd.keys)
+    delete!(sd.scoped_positions, key)
+    if !isempty(sd.shadows) && first(last(sd.shadows)) == pos
+        _, value, previous_pos = pop!(sd.shadows)
+        sd.dict[key] = value
+        iszero(previous_pos) || (sd.scoped_positions[key] = previous_pos)
+    else
+        delete!(sd.dict, key)
+    end
+    return nothing
 end
-
-Base.get(sd::StackDict, key, default) = get(sd.dict, key, default)

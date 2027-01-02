@@ -30,7 +30,6 @@ rewriters.
 
 """
 module Rewriters
-import TermInterface
 import TermInterface: maketerm
 
 import SymbolicUtils: iscall, operation, arguments, metadata, node_count,

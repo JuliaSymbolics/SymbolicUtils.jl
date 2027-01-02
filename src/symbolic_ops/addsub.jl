@@ -36,15 +36,6 @@ function +(x::T, args::Union{Number, T, AbstractArray{<:Number}, AbstractArray{T
     return add_worker(vartype(T), (x, args...))
 end
 
-@noinline Base.@nospecializeinfer function promoted_symtype(op, terms)
-    a, bs = Iterators.peel(terms)
-    type::TypeT = symtype(a)
-    for b in bs
-        type = promote_symtype(op, type, symtype(b))
-    end
-    return type
-end
-
 """
 Maximum number of input terms for which `add_worker`/`mul_worker` use the
 small-input accumulation strategy.
@@ -96,9 +87,33 @@ symbolic expressions with numeric or array of numeric symtype.
 """
 add_worker(::Type{SymReal}, terms) = _run_addbuffer(SYMREAL_ADDBUFFER[], terms)
 add_worker(::Type{SafeReal}, terms) = _run_addbuffer(SAFEREAL_ADDBUFFER[], terms)
+function add_worker(::Type{TreeReal}, terms)
+    if !all(_numeric_or_arrnumeric_symtype, terms)
+        throw(MethodError(+, Tuple(terms)))
+    end
+    isempty(terms) && return zero_of_vartype(TreeReal)
+    if isone(length(terms))
+        return Const{TreeReal}(only(terms))
+    end
+    sh = _added_shape(terms)
+    args = ArgsT{TreeReal}()
+    sizehint!(args, length(terms))
+    for t in terms
+        c = Const{TreeReal}(t)
+        v = unwrap_const(c)
+        if v isa Integer && iszero(v)
+            continue
+        end
+        push!(args, c)
+    end
+    isempty(args) && return zero_of_vartype(TreeReal)
+    length(args) == 1 && return args[1]
+    type = _promote_symtype(+, args)
+    return Term{TreeReal}(+, args; type, shape = sh)
+end
 
 function _added_shape(terms::Tuple)
-    return promote_shape(+, ntuple(shape ∘ Base.Fix1(getindex, terms), Val(length(terms)))...)
+    return promote_shape(+, map(shape, terms)...)
 end
 
 function _added_shape(terms)

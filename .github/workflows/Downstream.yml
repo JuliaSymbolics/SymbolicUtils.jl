@@ -1,10 +1,21 @@
-
 name: IntegrationTest
 on:
   push:
     branches: [master]
     tags: [v*]
   pull_request:
+  schedule:
+    - cron: '0 6 * * *'
+  workflow_dispatch:
+
+# needed to allow julia-actions/cache to delete old caches that it has created
+permissions:
+  actions: write
+  contents: read
+
+permissions:
+  actions: write
+  contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -21,7 +32,59 @@ jobs:
         julia-version: [1]
         os: [ubuntu-latest]
         package:
+          - {user: JuliaSymbolics, repo: Symbolics.jl, group: Core}
+          - {user: JuliaSymbolics, repo: Symbolics.jl, group: GroebnerExt}
           - {user: SciML, repo: ModelingToolkit.jl, group: InterfaceI}
+
+    steps:
+      - uses: actions/checkout@v6
+      - uses: julia-actions/setup-julia@v3
+        with:
+          version: ${{ matrix.julia-version }}
+          arch: x64
+      - uses: julia-actions/cache@v2
+      - uses: julia-actions/julia-buildpkg@latest
+      - name: Clone Downstream
+        uses: actions/checkout@v6
+        with:
+          repository: ${{ matrix.package.user }}/${{ matrix.package.repo }}
+          path: downstream
+      - name: Load this and run the downstream tests
+        env:
+          JULIA_PKG_PRECOMPILE_AUTO: 0
+        shell: julia --color=yes --project=downstream {0}
+        run: |
+          using Pkg
+          try
+            # force it to use this PR's version of the package
+            pkgs = PackageSpec[PackageSpec(; path = ".")]
+            if "${{ matrix.package.repo }}" == "ModelingToolkit.jl"
+              push!(pkgs, PackageSpec(; path = "downstream/lib/ModelingToolkitBase"))
+            end
+            Pkg.develop(pkgs)  # resolver may fail with main deps
+            Pkg.update()
+            Pkg.test()  # resolver may fail with test time deps
+          catch err
+            err isa Pkg.Resolve.ResolverError || rethrow()
+            # If we can't resolve that means this is incompatible by SemVer and this is fine
+            # It means we marked this as a breaking change, so we don't need to worry about
+            # Mistakenly introducing a breaking change, as we have intentionally made one
+            @info "Not compatible with this release. No problem." exception=err
+            exit(0)  # Exit immediately, as a success
+          end
+
+  test-extended:
+    if: github.event_name != 'pull_request'
+    name: ${{ matrix.package.repo }}/${{ matrix.package.group }}
+    runs-on: ${{ matrix.os }}
+    env:
+      GROUP: ${{ matrix.package.group }}
+    strategy:
+      fail-fast: false
+      matrix:
+        julia-version: [1]
+        os: [ubuntu-latest]
+        package:
           - {user: SciML, repo: ModelingToolkit.jl, group: InterfaceII}
           - {user: SciML, repo: ModelingToolkit.jl, group: Initialization}
           - {user: SciML, repo: ModelingToolkit.jl, group: SymbolicIndexingInterface}
@@ -34,8 +97,6 @@ jobs:
           - {user: SciML, repo: NeuralPDE.jl, group: NNPDE1}
           - {user: SciML, repo: NeuralPDE.jl, group: NNPDE2}
           - {user: SciML, repo: DataDrivenDiffEq.jl, group: Core}
-          - {user: JuliaSymbolics, repo: Symbolics.jl, group: Core}
-          - {user: JuliaSymbolics, repo: Symbolics.jl, group: GroebnerExt}
           - {user: JuliaSymbolics, repo: Symbolics.jl, group: LuxExt}
           - {user: JuliaSymbolics, repo: Symbolics.jl, group: D3TreesExt}
           - {user: JuliaSymbolics, repo: Symbolics.jl, group: Downstream}
@@ -47,6 +108,9 @@ jobs:
         with:
           version: ${{ matrix.julia-version }}
           arch: x64
+      - uses: julia-actions/cache@v2
+        with:
+          cache-name: julia-cache-downstream-${{ matrix.package.repo }}-${{ matrix.package.group }}-${{ matrix.julia-version }}
       - uses: julia-actions/julia-buildpkg@latest
       - name: Clone Downstream
         uses: actions/checkout@v6

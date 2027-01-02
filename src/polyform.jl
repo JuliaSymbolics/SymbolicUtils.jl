@@ -73,7 +73,8 @@ end
 # `OverflowError`, e.g. when squaring a coefficient with a large denominator.
 # With `widen = true` every exact coefficient enters the polynomial as a
 # `BigInt`-based number so the same computation can be retried without overflow.
-_widen_coeff(x::Integer) = big(x)
+_widen_coeff(x::Int) = big(x)
+_widen_coeff(x::Integer) = big(x)::Integer
 _widen_coeff(x::Rational) = Rational{BigInt}(x)
 _widen_coeff(x::Complex{<:Union{Integer, Rational}}) = complex(_widen_coeff(real(x)), _widen_coeff(imag(x)))
 _widen_coeff(x) = x
@@ -91,10 +92,11 @@ function _narrow_coeffs(p::MP.AbstractPolynomial, keep_big::Bool)
 end
 _narrow_coeffs(p, ::Bool) = p
 
+# The generators below keep `any` off its array method, see `any(f, ::SmallVec)`.
 _has_bigfloat(x) = x isa Union{BigFloat, Complex{BigFloat}}
 function _has_bigfloat(x::BasicSymbolic)
     isconst(x) && return _has_bigfloat(unwrap_const(x))
-    return iscall(x) && any(_has_bigfloat, arguments(x))
+    return iscall(x) && any(_has_bigfloat(arg) for arg in arguments(x))
 end
 
 struct PolynomialDegreeOverflow <: Exception end
@@ -128,7 +130,7 @@ end
 function _poly_mul!(p, q, ::Val{CHECK}) where {CHECK}
     CHECK && last(Base.Checked.add_with_overflow(MP.maxdegree(p), MP.maxdegree(q))) &&
         throw(PolynomialDegreeOverflow())
-    return MA.operate!(*, p, q isa PolynomialT ? q : MP.polynomial(q))
+    return MA.operate!(*, p, q isa PolynomialT ? q : make_polynomial(PolyCoeffT[1], [MP.monomial(q)]))
 end
 
 function _atom_poly!(poly_to_bs, bs_to_poly, expr)
@@ -185,7 +187,7 @@ function _to_poly!(poly_to_bs::AbstractDict, bs_to_poly::AbstractDict, expr::Bas
                 poly = _to_poly!(poly_to_bs, bs_to_poly, base, true, widen, check_degree)
                 if poly isa PolyVarT
                     _isone(exp) && return poly
-                    return MP.polynomial(PolyCoeffT[1], [MP.monomial([poly], [Int(exp)])])
+                    return make_polynomial(PolyCoeffT[1], [MP.monomial([poly], [Int(exp)])])
                 end
                 powered = _poly_power(poly, exp, check_degree)
                 if powered === nothing
@@ -226,14 +228,14 @@ function _to_poly!(poly_to_bs::AbstractDict, bs_to_poly::AbstractDict, expr::Bas
                 npoly = _to_poly!(poly_to_bs, bs_to_poly, num, recurse, widen, check_degree)
                 den = _maybe_widen(unwrap_const(den), widen)
                 if npoly isa PolyVarT
-                    coeff = den isa Union{Integer, Rational} ? (1 // den) : (1 / den)
-                    return MP.polynomial(PolyCoeffT[coeff], [MP.monomial(npoly)])
+                    coeff = den isa Integer ? safe_div(1, den) : (1 / den)
+                    return make_polynomial(PolyCoeffT[coeff], [MP.monomial(npoly)])
                 elseif den isa Union{Integer, Rational}
                     coeffs = PolyCoeffT[c isa Union{Integer, Rational} ? (c // den) : (c / den) for c in MP.coefficients(npoly)]
-                    return MP.polynomial(coeffs, MP.monomials(npoly))
+                    return make_polynomial(coeffs, monomials_of(npoly))
                 else
                     coeffs = PolyCoeffT[c / den for c in MP.coefficients(npoly)]
-                    return MP.polynomial(coeffs, MP.monomials(npoly))
+                    return make_polynomial(coeffs, monomials_of(npoly))
                 end
             end
             if recurse
@@ -386,7 +388,7 @@ function poly_to_gcd_form(p::PolynomialT)
     # integers (and arbitrarily large `Rational`s) use promote_type with an
     # Int64 / Rational{Int64} floor instead of demoting to Float64.
     cs = if all_safe_int
-        Int64.(_real_if_zero_imag.(MP.coefficients(p)))
+        Int64[Int64(_real_if_zero_imag(c)) for c in MP.coefficients(p)]
     elseif all_integer
         is = map(c -> (r = _real_if_zero_imag(c); r isa Integer ? r : Int64(r)), MP.coefficients(p))
         convert(Vector{mapreduce(typeof, promote_type, is; init = Int64)}, is)
@@ -394,11 +396,11 @@ function poly_to_gcd_form(p::PolynomialT)
         rs = map(c -> (r = _real_if_zero_imag(c); r isa Rational ? r : rationalize(r)), MP.coefficients(p))
         convert(Vector{mapreduce(typeof, promote_type, rs; init = Rational{Int64})}, rs)
     elseif any_complex
-        (complex ∘ float).(MP.coefficients(p))
+        map(complex ∘ float, MP.coefficients(p))
     else
-        float.(_real_if_zero_imag.(MP.coefficients(p)))
+        map(float ∘ _real_if_zero_imag, MP.coefficients(p))
     end
-    # Broadcast can still leave an abstract eltype for heterogeneous floats;
+    # `map` can still leave an abstract eltype for heterogeneous floats;
     # narrow to a concrete eltype when needed (gcd requires it).
     if !isconcretetype(eltype(cs))
         T = isempty(cs) ? (
@@ -409,7 +411,7 @@ function poly_to_gcd_form(p::PolynomialT)
             mapreduce(typeof, promote_type, cs)
         cs = Vector{T}(cs)
     end
-    return MP.polynomial(cs, MP.monomials(p))
+    return MP.polynomial(cs, monomials_of(p))
 end
 
 function safe_gcd(p1::Union{PolyVarT, PolynomialT}, p2::Union{PolyVarT, PolynomialT})
@@ -459,7 +461,9 @@ function _strip_zero_exp_vars(g)
 end
 
 function _checked_cancel(p1, p2, g)
-    g = _strip_zero_exp_vars(g)
+    # Building a polynomial of unknown coefficient type infers through generic arithmetic,
+    # which packages with their own number types extend.
+    g = invokelatest(_strip_zero_exp_vars, g)
     # MP.gcd can treat a tiny polynomial as zero and return a non-divisor.
     if MP.nterms(g) == 1
         m = MP.leading_monomial(g)
@@ -509,7 +513,9 @@ function _simplify_div(num::BasicSymbolic{T}, den::BasicSymbolic{T}, widen::Bool
     if _overflow_prone(g1) && _overflow_prone(g2) && _int_gcd_may_overflow(g1, g2)
         qs = _big_checked_cancel(g1, g2)
     else
-        factor = safe_gcd(partial_poly1, partial_poly2)
+        # On Julia 1.12 `gcd` broadcasts over exponents in a way that any package adding an
+        # integer type invalidates.
+        factor = invokelatest(safe_gcd, partial_poly1, partial_poly2)
         isone(factor) && return num, den
         qs = _checked_cancel(g1, g2, factor)
         if qs === nothing && _overflow_prone(factor)
@@ -588,7 +594,7 @@ function quick_pow(x::S, y::S)::Tuple{S, S} where {T <: SymVariant, S <: BasicSy
     base, exp = arguments(x)
     exp = unwrap_const(exp)
     exp isa Real || return (x, y)
-    return isequal(base, y) && exp >= 1 ? (base^(exp - 1), one_of_vartype(T)) : (x, y)
+    return isequal(base, y) && 1 <= exp ? (base^(exp - 1), one_of_vartype(T)) : (x, y)
 end
 
 # Double Pow case
@@ -603,7 +609,7 @@ function quick_powpow(x::S, y::S)::Tuple{S, S} where {T <: SymVariant, S <: Basi
         return one_of_vartype(T), one_of_vartype(T)
     elseif !(exp1 isa Real && exp2 isa Real)
         return (x, y)
-    elseif exp1 > exp2
+    elseif exp2 < exp1
         return base1^(exp1 - exp2), one_of_vartype(T)
     else # exp1 < exp2
         return one_of_vartype(T), base2^(exp2 - exp1)
@@ -652,7 +658,7 @@ function quick_mulpow(x::S, y::S)::Tuple{S, S} where {T <: SymVariant, S <: Basi
     if argexp == exp
         args[idx] = one_of_vartype(T)
         result = mul_worker(T, args), one_of_vartype(T)
-    elseif argexp > exp
+    elseif exp < argexp
         args[idx] = argbase^(argexp - exp)
         result = mul_worker(T, args), one_of_vartype(T)
     else
@@ -728,12 +734,12 @@ function _mul_cancel_scan(d1::ACDict{T}, d2::ACDict{T}) where {T}
                     vb = bv[jstart]
                     if va isa Real && vb isa Real
                         shared = true
-                        if (va > vb)::Bool
+                        if (vb < va)::Bool
                             o1 += 1
                             h1[o1] = h
                             k1[o1] = ka
                             v1[o1] = va - vb
-                        elseif (vb > va)::Bool
+                        elseif (va < vb)::Bool
                             o2 += 1
                             h2[o2] = h
                             k2[o2] = kb
@@ -784,12 +790,12 @@ function _mul_cancel_scan(d1::ACDict{T}, d2::ACDict{T}) where {T}
                     vb = bv[matchj]
                     if va isa Real && vb isa Real
                         shared = true
-                        if (va > vb)::Bool
+                        if (vb < va)::Bool
                             o1 += 1
                             h1[o1] = h
                             k1[o1] = ka
                             v1[o1] = va - vb
-                        elseif (vb > va)::Bool
+                        elseif (va < vb)::Bool
                             o2 += 1
                             h2[o2] = h
                             k2[o2] = ka
@@ -959,9 +965,9 @@ end
 function needs_div_rules(x)
     return (isdiv(x) && !(unwrap_const(x.num) isa Number) && !(unwrap_const(x.den) isa Number)) ||
         (iscall(x) && operation(x) === (+) && count(has_div, arguments(x)) > 1) ||
-        (iscall(x) && any(needs_div_rules, arguments(x)))
+        (iscall(x) && any(needs_div_rules(arg) for arg in arguments(x)))
 end
 
 function has_div(x)
-    return isdiv(x) || (iscall(x) && any(has_div, arguments(x)))
+    return isdiv(x) || (iscall(x) && any(has_div(arg) for arg in arguments(x)))
 end

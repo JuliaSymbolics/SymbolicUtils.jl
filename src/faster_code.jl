@@ -1,11 +1,4 @@
-using SymbolicUtils: IRStructure, populate_ir!
-
 include("stackdict.jl")
-
-# NOTE:
-# StackDict is an ordered container that tracks insertion order via a Vector of keys,
-# allowing checkpointing by recording the last inserted key and rolling back to that
-# state by popping entries in reverse order.
 
 # NOTE:
 # Codegen relies on fewer invariants than `IRStructure` in general. It is designed to work
@@ -15,6 +8,14 @@ include("stackdict.jl")
 # 3. `outneighbors(ir.dependency_graph, idx)` corresponds in order to `arguments(ir[idx])`. In
 #    case `operation(ir[idx]) isa BasicSymbolic{T}`, it is the first element in `outneighbors`,
 #    followed by the arguments in order.
+
+struct LoopIndexDependencies
+    outermost_start::Int
+    memo::Dict{Int32, Bool}
+    pending::Vector{Tuple{Int32, Bool}}
+end
+
+LoopIndexDependencies(start::Int) = LoopIndexDependencies(start, Dict{Int32, Bool}(), Tuple{Int32, Bool}[])
 
 """
     $TYPEDEF
@@ -54,7 +55,7 @@ mutable struct CodegenState{T}
     var"%3" = var"%1" + var"%2"
     ```
     In such a case, if we assume that the index of `x + y` in `ir` is `4`, then
-    `cache[4] == Symbol("%3")`.
+    the cached identifier for `4` is `Symbol("%3")`.
     """
     const cache::StackDict{Int32, Symbol}
     """
@@ -62,11 +63,13 @@ mutable struct CodegenState{T}
     """
     const rewrites::Dict{Any, Any}
     misc_idx::Int
+    loop_start::Int # Bookmark of the innermost array loop, or -1 outside loops.
+    loop_dependencies::Union{Nothing, LoopIndexDependencies}
 
-    function CodegenState{T}(expr, block, ir, cache, rewrites, misc_idx) where {T}
+    function CodegenState{T}(expr, block, ir, cache, rewrites, misc_idx, loop_start = -1, loop_dependencies = nothing) where {T}
         # Verify that `block` is an `Expr(:block)`.
         @assert Meta.isexpr(block, :block)
-        return new{T}(expr, block, ir, cache, rewrites, misc_idx)
+        return new{T}(expr, block, ir, cache, rewrites, misc_idx, loop_start, loop_dependencies)
     end
 end
 
@@ -111,7 +114,7 @@ function codegen!(cs::CodegenState, idx::Integer, @nospecialize(sym))
     else
         push!(cs.block.args, Expr(:local, Expr(:(=), lhs, sym)))
     end
-    insert!(cs.cache, idx, lhs)
+    insert!(cs.cache, idx, lhs, cs.loop_start >= 0)
     return lhs
 end
 
@@ -168,7 +171,7 @@ function get_allocator!(cs::CodegenState, @nospecialize(default))
     return result
 end
 
-const CodegenBookmarkT = Int32
+const CodegenBookmarkT = Int
 
 """
     $TYPEDSIGNATURES
@@ -177,7 +180,7 @@ Return a bookmark for `cs`, typically used to introduce new scopes and end them 
 [`rollback!`](@ref).
 """
 function bookmark(cs::CodegenState)
-    return isempty(cs.cache) ? zero(Int32) : lastindex(cs.cache)
+    return length(cs.cache)
 end
 
 """
@@ -193,14 +196,11 @@ The supported way to obtain `bm` is as the bookmark returned by
 this function so scoped identifiers are no longer visible from the enclosing `CodegenState`.
 """
 function rollback!(cs::CodegenState, bm::CodegenBookmarkT)
-    last_cache_key = bm
-    if iszero(last_cache_key)
+    if iszero(bm)
         empty!(cs.cache)
     else
-        k = lastindex(cs.cache)
-        while k != last_cache_key
-            delete!(cs.cache, k)
-            k = lastindex(cs.cache)
+        while length(cs.cache) > bm
+            pop_binding!(cs.cache)
         end
     end
     return cs
@@ -225,7 +225,7 @@ in the enclosing scope (the scope of `cs`). Calling `enter_scope` without a corr
 function enter_scope(cs::CodegenState{T}) where {T}
     new_scope = Expr(:block)
     bm = bookmark(cs)
-    scoped_cs = CodegenState{T}(new_scope, new_scope, cs.ir, cs.cache, cs.rewrites, cs.misc_idx)
+    scoped_cs = CodegenState{T}(new_scope, new_scope, cs.ir, cs.cache, cs.rewrites, cs.misc_idx, cs.loop_start, cs.loop_dependencies)
 
     return scoped_cs, bm
 end
@@ -383,7 +383,7 @@ The code generation in this function does not need to handle checking if `expr` 
 function codegen_function! end
 
 function hoist_invariant_arrays!(cs::CodegenState{T}, ex::BasicSymbolic{T}) where {T}
-    invariant(x) = !SymbolicUtils.query(SymbolicUtils._is_index_variable, cs.ir, x; recurse = x -> iscall(x) && !SymbolicUtils.isarrayop(x))
+    invariant(x) = !SymbolicUtils.query(_is_index_variable, cs.ir, x; recurse = x -> iscall(x) && !binds_array_indices(x))
     @match ex begin
         BSImpl.Term(; f, args) && if f === getindex end => begin
             arr = args[1]
@@ -401,6 +401,47 @@ function hoist_invariant_arrays!(cs::CodegenState{T}, ex::BasicSymbolic{T}) wher
     return nothing
 end
 
+function loop_index_dependent!(deps::LoopIndexDependencies, predicate::F, ir::IRStructure, idx::Int32) where {F}
+    (; memo, pending) = deps
+    cached = get(memo, idx, nothing)
+    cached === nothing || return cached
+    graph = ir.dependency_graph
+    push!(pending, (idx, false))
+    while !isempty(pending)
+        node, expanded = pop!(pending)
+        if expanded
+            memo[node] = any(child -> memo[child], Graphs.outneighbors(graph, node))
+        elseif !haskey(memo, node)
+            expr = ir[node]
+            if predicate(expr)
+                memo[node] = true
+            elseif iscall(expr) && !binds_array_indices(expr)
+                push!(pending, (node, true))
+                for child in Graphs.outneighbors(graph, node)
+                    haskey(memo, child) || push!(pending, (child, false))
+                end
+            else
+                memo[node] = false
+            end
+        end
+    end
+    return memo[idx]
+end
+
+function cached_binding(cs::CodegenState, idx::Integer)
+    lhs = get(cs.cache, idx, nothing)
+    lhs === nothing && return nothing
+    deps = cs.loop_dependencies
+    if deps !== nothing && deps.outermost_start < cs.loop_start
+        pos = get(cs.cache.scoped_positions, idx, 0)
+        # The inner loop rebinds canonical indices used by the enclosing loop.
+        if 0 < pos <= cs.loop_start && loop_index_dependent!(deps, _is_index_variable, cs.ir, Int32(idx))
+            return nothing
+        end
+    end
+    return lhs
+end
+
 function codegen_function!(::Type{ArrayOp{T}}, cs::CodegenState{T}, expr::BasicSymbolic{T}, expr_idx::Integer) where {T}
     _allocator = get_allocator!(cs, zeros)
     output_buffer = codegen_allocator_call!(cs, _allocator, expr, expr_idx)
@@ -413,9 +454,14 @@ function codegen_function!(::Type{ArrayOp{T}}, cs::CodegenState{T}, expr::BasicS
 
     new_ranges = RangesT{T}()
     new_expr = unidealize_indices(innerexpr, ranges, new_ranges)
+    merge!(new_ranges, ranges)
     hoist_invariant_arrays!(cs, new_expr)
 
     scoped_cs, bm = enter_scope(cs)
+    scoped_cs.loop_start = bm
+    if cs.loop_dependencies === nothing
+        scoped_cs.loop_dependencies = LoopIndexDependencies(bm)
+    end
 
     inner_result = scoped_cs(new_expr)
 
@@ -432,9 +478,10 @@ function codegen_function!(::Type{ArrayOp{T}}, cs::CodegenState{T}, expr::BasicS
             # If this is a `Const`, then none of the elements in `output_idx` are symbolic,
             # so we never populate `loopvar_order`.
             output_idx = val::SymbolicUtils.OutIdxT{T}
-            @union_split_smallvec output_idx for i in output_idx
+            @union_split_smallvec output_idx for (dim, i) in enumerate(output_idx)
                 push!(index_expr.args, scoped_cs(i))
                 if i isa BasicSymbolic{T}
+                    add_output_range!(new_ranges, i, shape(expr), dim)
                     push!(loopvar_order, i)
                 end
             end
@@ -443,13 +490,14 @@ function codegen_function!(::Type{ArrayOp{T}}, cs::CodegenState{T}, expr::BasicS
             # Get the neighbors of the `array_literal`.
             out_idx_nbors = Graphs.outneighbors(cs.ir.dependency_graph, nbors[1])
             # The first neighbor is the size tuple, so ignore it.
-            for out_idx_i in Iterators.drop(out_idx_nbors, 1)
+            for (dim, out_idx_i) in enumerate(Iterators.drop(out_idx_nbors, 1))
                 out_idx = cs.ir[out_idx_i]
                 @match out_idx begin
                     # Constant index - singleton dimension
                     BSImpl.Const(; val) => push!(index_expr.args, val::Int)
                     # Symbolic index - parallel loop
                     _ => begin
+                        add_output_range!(new_ranges, out_idx, shape(expr), dim)
                         push!(index_expr.args, scoped_cs(out_idx))
                         push!(loopvar_order, out_idx)
                     end
@@ -463,7 +511,6 @@ function codegen_function!(::Type{ArrayOp{T}}, cs::CodegenState{T}, expr::BasicS
     declare!(scoped_cs, :__accum, Expr(:call, reducer, ref_expr, inner_result))
     declare!(scoped_cs, :_, Expr(:(=), ref_expr, :__accum))
 
-    merge!(new_ranges, ranges)
     append!(loopvar_order, keys(new_ranges))
     unique!(loopvar_order)
 
@@ -944,7 +991,7 @@ function collect_fusion_sources!(srcs, seen, cs::CodegenState, idx::Integer)
 end
 
 function is_materialized(cs::CodegenState{T}, val, idx) where {T}
-    get(cs.cache, idx, nothing) isa Symbol && return true
+    cached_binding(cs, idx) isa Symbol && return true
     rewritten = get(cs.rewrites, val, nothing)
     return rewritten !== nothing && !(rewritten isa BasicSymbolic{T})
 end
@@ -1568,7 +1615,7 @@ function reset_allocator!(cs::CodegenState, @nospecialize(old_alloc))
 end
 
 function codegen_ir!(cs::CodegenState{T}, idx::Integer) where {T}
-    cached = get(cs.cache, idx, nothing)
+    cached = cached_binding(cs, idx)
     if cached isa Symbol
         return cached
     end

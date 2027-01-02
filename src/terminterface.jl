@@ -325,7 +325,13 @@ function TermInterface.maketerm(::Type{BasicSymbolic{T}}, f, args, metadata; @no
     elseif f === getindex
         # This can't call `getindex` because that goes through `@cache`, which is unstable
         # and doesn't precompile.
-        res = _getindex(T, unwrap_const.(args)...)
+        # A loop, because broadcasting over `args` infers through generic iteration methods,
+        # which any package that adds an integer type invalidates.
+        idxs = Any[]
+        for arg in args
+            push!(idxs, unwrap_const(arg))
+        end
+        res = _getindex(T, idxs...)
         if metadata !== nothing && iscall(res)
             @reset res.metadata = metadata
         end
@@ -373,7 +379,8 @@ function TermInterface.maketerm(::Type{BasicSymbolic{T}}, f, args, metadata; @no
                 @goto FALLBACK
             end
             if base_value isa Number && exponent_value isa Rational
-                value = _fold_rational_power(base_value, exponent_value)
+                # See `_constant_rational_power` for the `invokelatest`.
+                value = invokelatest(_fold_rational_power, base_value, exponent_value)
                 return base isa BasicSymbolic || exponent isa BasicSymbolic ? Const{T}(value) : value
             end
             res = base^exponent

@@ -146,6 +146,35 @@ function _split_arrterm_scalar_coeff(::Type{T}, ex::BasicSymbolic{T}) where {T}
 end
 _split_arrterm_scalar_coeff(::Type{T}, ex) where {T} = one_of_vartype(T), Const{T}(ex)
 
+_is_whole_product_power(k, v) = ismul(k) && v isa Real && v > 0 && safe_isinteger(v)
+_has_whole_product_power(dict) = any(kv -> _is_whole_product_power(kv[1], kv[2]), dict)
+
+function _flatten_product_powers!(coeff::Ref{PolyCoeffT}, dict::ACDict{T}) where {T}
+    _has_whole_product_power(dict) || return dict
+    return _flatten_product_powers!(coeff, dict, ACDict{T}())
+end
+
+function _flatten_product_powers!(coeff::Ref{PolyCoeffT}, dict::ACDict{T}, result::ACDict{T}) where {T}
+    zref = Ref(0)
+    for (k, v) in dict
+        if _is_whole_product_power(k, v)
+            @match k begin
+                BSImpl.AddMul(; coeff = inner, dict = factors) => begin
+                    n = Int(v)
+                    coeff[] = _exact_coeff_mul(coeff[], _exact_coeff_pow(inner, n))
+                    for (factor, exponent) in factors
+                        _accumulate!(result, factor, exponent * n, zref)
+                    end
+                end
+            end
+        else
+            _accumulate!(result, k, v, zref)
+        end
+    end
+    zref[] > 0 && _vecdict_filter!((k, v) -> !_iszero(v), result)
+    return _flatten_product_powers!(coeff, result)
+end
+
 # Append the `(key, exp)` pairs of one factor to `keys`/`vals` (no dedup —
 # `VecDict_combine` handles that). `Div` recurses with num/den sides swapped.
 function _mul_accumulate_flat!(
@@ -497,6 +526,8 @@ function (mwb::MulWorkerBuffer{T})(terms) where {T}
         num_dict, den_dict, type, arrterms = _mul_small_terms(T, mwb, terms, type)
         flat_dicts = false
     end
+    num_dict = _flatten_product_powers!(num_coeff, num_dict)
+    den_dict = _flatten_product_powers!(den_coeff, den_dict)
     # Cancel common factors between numerator and denominator. Since both dicts are
     # sorted by the same key hash this is a paired linear scan; non-shared keys are
     # skipped without probing.

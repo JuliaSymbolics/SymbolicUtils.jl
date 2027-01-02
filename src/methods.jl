@@ -2381,17 +2381,17 @@ function promote_symtype(::typeof(reshape), Tarr::TypeT, Tidxs::TypeT...)
     return Array{safe_eltype(Tarr), length(Tidxs)}
 end
 
-function _extract_perfect_square(x, variant)
+function _extract_perfect_square(x, variant, exponent = nothing)
     val = unwrap_const(x)
     (val isa Integer || val isa Rational) || return nothing
     val < 0 && return nothing
     iszero(val) && return 0
     isone(val) && return 1
     # Arithmetic on abstract integers, which packages with their own integer types extend.
-    return invokelatest(_extract_nontrivial_square, val, variant)
+    return invokelatest(_extract_nontrivial_square, val, variant, exponent)
 end
 
-function _extract_nontrivial_square(val, variant)
+function _extract_nontrivial_square(val, variant, exponent)
     # sqrt(num//den) == sqrt(num*den)//den
     num, den = numerator(val), denominator(val)
     s, r = _split_perfect_square(widemul(num, den))
@@ -2399,7 +2399,11 @@ function _extract_nontrivial_square(val, variant)
     r_narrow = _narrow(r)
     (isone(c) && r_narrow == val) && return nothing
     isone(r_narrow) && return c
-    radical = term(sqrt, r_narrow; vartype = variant)
+    radical = if exponent === nothing
+        term(sqrt, r_narrow; vartype = variant)
+    else
+        term(^, r_narrow, exponent; vartype = variant)
+    end
     return isone(c) ? radical : c * radical
 end
 

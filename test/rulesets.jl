@@ -1,7 +1,8 @@
 using Random: shuffle, seed!
+import ForwardDiff
 using TermInterface: maketerm
 using SymbolicUtils
-using SymbolicUtils: Const, getdepth, Rewriters, Sym, Term, term, unwrap_const
+using SymbolicUtils: Const, getdepth, Rewriters, Sym, Term, term, unwrap_const, evaluate, _iszero
 
 include("utils.jl")
 
@@ -136,7 +137,9 @@ end
         x, y = Sym{variant}(:x; type = Real), Sym{variant}(:y; type = Real)
         replacements = Dict(x => value, y => value)
         for fold in (Val(false), Val(true))
-            root = unwrap_const(substitute((x * y)^(1 // 2), replacements; fold))
+            result = substitute((x * y)^(1 // 2), replacements; fold)
+            @test fold === Val(true) || iscall(result)
+            root = unwrap_const(evaluate(result))
             @test root ≈ Float64(value) rtol = 4eps(Float64)
         end
         root = unwrap_const(substitute((2x * y)^(1 // 2), replacements; fold = Val(true)))
@@ -570,4 +573,165 @@ end
     @test any(s -> isequal(r(A * B), s), (A, B))
     # end to end: simplify must not throw, and the value must be preserved
     @test isequal(expand(simplify(single)), U^2)
+end
+@testset "Fractional powers of products ($vartype)" for vartype in (SymReal, SafeReal)
+    x, y, w = map(n -> SymbolicUtils.Sym{vartype}(n; type = Number), (:x, :y, :w))
+    value(ex, d, fold) = unwrap_const(evaluate(substitute(ex, d; fold)))
+    close(a, b) = abs(a - b) <= 4eps(Float64) * abs(b)
+    # `simplify` of a half power errors for `SafeReal`, whatever the base
+    simplified(ex) = vartype === SymReal ? simplify(ex) : ex
+
+    # `x^(1//2) * y^(1//2)` is not the principal root when both factors are negative
+    for p in ((x * y)^(1 // 2), (x * y)^0.5, (2x * y)^(1 // 2)),
+            f in (identity, simplified), fold in (Val(true), Val(false))
+
+        c = isequal(p, (2x * y)^(1 // 2)) ? 2 : 1
+        @test close(unwrap_const(evaluate(substitute(f(p), Dict(x => -3, y => -8); fold))), sqrt(c * 24))
+    end
+
+    # the integer product overflows, the operands and the root do not
+    ir_value(ex, d, ::Val{Fold}) where {Fold} = begin
+        ir = SymbolicUtils.IRStructure{vartype}()
+        i = SymbolicUtils.populate_ir!(ir, ex)
+        rules = Dict(k => SymbolicUtils.Const{vartype}(v) for (k, v) in d)
+        sub = SymbolicUtils.IRSubstituter{Fold}(ir, rules)
+        unwrap_const(evaluate(ir[SymbolicUtils.substitute_ir!(sub, i)]))
+    end
+    p = (x * y)^(1 // 2)
+    for v in (Int32(100_000), Int32(-100_000), 4_000_000_000, -4_000_000_000),
+            fold in (Val(true), Val(false)), ev in (value, ir_value)
+
+        d = Dict(x => v, y => v)
+        @test close(ev(p, d, fold), abs(Float64(v)))
+        @test close(ev(3p + 1, d, fold), 3abs(Float64(v)) + 1)
+        @test close(unwrap_const(evaluate(ev(simplified(p), d, fold))), abs(Float64(v)))
+        @test close(ev((x * y)^w, Dict(x => v, y => v, w => 1 // 2), fold), abs(Float64(v)))
+        @test close(ev((x * y * w)^(1 // 2), Dict(x => v, y => v, w => 4), fold), 2abs(Float64(v)))
+        @test close(ev((x^2 * y^2)^(1 // 2), d, fold), Float64(v)^2)
+        @test close(ev((x * y)^(1 // 3), d, fold), Float64(cbrt(big(v)^2)))
+    end
+
+    # signed and complex scales
+    for fold in (Val(true), Val(false))
+        n = 4_000_000_000
+        @test close(value(((-n) * x)^(1 // 2), Dict(x => -n), fold), Float64(n))
+        @test close(value((-x * y)^(1 // 2), Dict(x => n, y => -n), fold), Float64(n))
+        c = complex(n, n)
+        reference = ComplexF64(sqrt(complex(big(n), big(n)) * n))
+        @test close(value((c * x)^(1 // 2), Dict(x => n), fold), reference)
+        @test_throws DomainError value(p, Dict(x => -n, y => n), fold)
+    end
+
+    # partial substitution keeps the exact product of the known factors
+    partial = substitute((x * y * w)^(1 // 2), Dict(x => 4_000_000_000, y => 4_000_000_000))
+    @test close(value(partial, Dict(w => 4), Val(true)), 8.0e9)
+
+    # whole powers of a grouped radicand give back the product
+    r = (x * y)^(1 // 2)
+    @test isequal(r * r, x * y)
+    @test _iszero(3 * r * r - 3x * y)
+    # `SafeReal` does not cancel, `SymReal` does
+    @test isequal(r * r / x, (x * y) / x)
+    @test isequal((w * r)^2, w^2 * x * y)
+    @test _iszero(simplified(((-2x)^(1 // 2))^2 + 2x))
+    @test _iszero(simplified(((-2x)^(1 // 2))^4 - 4x^2))
+    @test _iszero(simplified(((2x * y)^(1 // 2))^2 - 2x * y))
+    # the coefficient of a negated radicand keeps its sign inside a sum
+    s = ((-2x)^0.5)^2 + 2x
+    @test abs(value(s, Dict(x => -3), Val(true))) <= 4eps(Float64) * 6
+end
+
+@testset "Grouped root range and precision" begin
+    @syms x y z
+    root = (x * y)^(1 // 2)
+    at(expr, rules; fold = Val(true)) = unwrap_const(evaluate(substitute(expr, rules; fold)))
+    for fold in (Val(false), Val(true)), v in (Float16(256), Float16(2.0^-14), 1.0e200, 1.0e-200)
+        @test at(root, Dict(x => v, y => v); fold) === v
+    end
+    for v in (Float16(256), Float16(2.0^-14))
+        @test at(sqrt(x * y), Dict(x => v, y => v)) === v
+    end
+    @test at((x * y)^0.5f0, Dict(x => 4, y => 9)) === 6.0f0
+    setprecision(BigFloat, 256) do
+        @test at(sqrt(x * y), Dict(x => BigFloat(2), y => BigFloat(3))) == sqrt(BigFloat(6))
+        @test at(sqrt(x * y), Dict(x => BigFloat(2), y => BigFloat(3))) isa BigFloat
+        for v in (big(2), big(2)^80 + 1)
+            expected = sqrt(BigFloat(3v))
+            @test at(sqrt(x * y), Dict(x => v, y => 3)) ≈ expected rtol = 4eps(BigFloat)
+            @test at(sqrt(x * y), Dict(x => v, y => 3)) isa BigFloat
+        end
+        for (a, b) in ((big(2), 3), (2, 3))
+            partial = substitute((x * y * z)^(1 // 2), Dict(x => a, y => b))
+            @test at(partial, Dict(z => 4)) isa (a isa BigInt ? BigFloat : Float64)
+        end
+    end
+    @test at(root, Dict(x => -1.0e200, y => -1.0e200)) === 1.0e200
+    @test_throws DomainError at(root, Dict(x => -1.0e200, y => 1.0e200))
+    value = complex(-1.0e200, 1.0e200)
+    @test at(root, Dict(x => value, y => value)) ≈ -value rtol = 4eps(Float64)
+end
+
+@testset "Substitution preserves grouped root branches, precision and tangents" begin
+    @syms x y e
+    root = sqrt(x * y)
+    at(ex, a, b) = unwrap_const(substitute(ex, Dict{Any, Any}(x => a, y => b); fold = Val(true)))
+    for imzero in (0.0, -0.0)
+        a, b = -2.0, complex(3.0, imzero)
+        result = at(root, a, b)
+        @test result === sqrt(a * b)
+        @test signbit(imag(result)) == !signbit(imzero)
+    end
+    setprecision(BigFloat, 32) do
+        n = 4_000_000_003
+        for (a, b, expected) in ((2, 3, sqrt(6.0)), (n, n, Float64(n)))
+            @test at(root, a, b) ≈ expected atol = 4eps(expected) rtol = 0
+        end
+    end
+    for n in (2 // 1, 2.0f0, 2.0), (a, b) in ((Float16(1.1), Float16(3)), (3, Float16(3)))
+        @test at(sqrt(x^n * y), a, b) === sqrt(a^n * b)
+    end
+    for v in (Float16(4), Float16(256), 1.0f20), dy in (zero(v), one(v))
+        a, b = ForwardDiff.Dual(v, one(v)), ForwardDiff.Dual(v, dy)
+        result = at((x * y)^(1 // 2), a, b)
+        @test ForwardDiff.value(result) ≈ v rtol = 2eps(v) / v
+        @test only(ForwardDiff.partials(result)) ≈ (one(v) + dy) / 2 rtol = 2eps(typeof(v))
+    end
+    for (base, exponent) in (((x * y)^(1 // 2), 1 // 2), ((x * y)^e, 1 // 2), ((x * y)^0.5, 0.5))
+        for (a, b, expected) in ((4, 9, 6.0), (big(2), big(3), sqrt(BigFloat(6))))
+            rules = Dict{Any, Any}(x => a, y => b, e => exponent)
+            result = substitute(base, rules; fold = Val(false))
+            @test iscall(result) && operation(result) === (^)
+            @test unwrap_const(evaluate(result)) == expected
+        end
+    end
+end
+
+@testset "Exact coefficients of whole grouped powers" begin
+    @syms x y z
+    at(expr) = unwrap_const(substitute(expr, Dict(x => 2, y => 3, z => 2); fold = Val(true)))
+    n = Int64(1) << 32
+    root = (n * x * y)^(1 // 2)
+    @test at(n * root * root) == 6 * big(n)^2
+    @test at(((1 << 24) * z * ((1 << 16) * x * y)^(1 // 2))^2) == 24 * big(1 << 24)^2 * (1 << 16)
+    @test at((4_000_000_003x * y)^(2 // 1)) == 36 * big(4_000_000_003)^2
+
+    root = (x * y)^(1 // 2)
+    scaled = 3root
+    saved_args = collect(arguments(scaled))
+    rebuild() = begin
+        result = scaled * root
+        x * y * z
+        return result
+    end
+    local_result = rebuild()
+    @test isequal(local_result, 3x * y)
+    @test isequal(rebuild(), local_result)
+    tasks = [Threads.@spawn(rebuild()) for _ in 1:4]
+    @test all(task -> isequal(fetch(task), local_result), tasks)
+    @test isequal(arguments(scaled), saved_args)
+end
+
+@testset "Equivalent square roots of literals cancel" begin
+    p(n) = SymbolicUtils.Const{SymReal}(n)^(1 // 2)
+    @test _iszero(simplify(p(8) - 2p(2)))
 end

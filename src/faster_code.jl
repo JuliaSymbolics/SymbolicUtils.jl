@@ -1355,12 +1355,38 @@ function codegen_function!(@nospecialize(op::Union{typeof(*), typeof(+)}), cs::C
     return codegen!(cs, expr_idx, Expr(:call, op, prefix_expr, last_expr))
 end
 
+function _ir_product_root_factors(cs::CodegenState, product, product_idx)
+    factors = Expr(:tuple)
+    for idx in addmul_arg_idxs(cs, product, product_idx)
+        factor = cs.ir[idx]
+        base, n = factor, 1
+        if SymbolicUtils.isterm(factor) && operation(factor) === (^) && get(cs.rewrites, factor, nothing) === nothing
+            children = Graphs.outneighbors(cs.ir.dependency_graph, idx)
+            if length(children) == 2
+                exponent = unwrap_const(cs.ir[children[2]])
+                if SymbolicUtils._positive_root_factor_exponent(exponent)
+                    base, n = cs.ir[children[1]], exponent
+                end
+            end
+        end
+        push!(factors.args, Expr(:call, Pair, cs(base), n))
+    end
+    return factors
+end
+
 function codegen_function!(op::typeof(^), cs::CodegenState{T}, expr::BasicSymbolic{T}, expr_idx::Integer) where {T}
     base_idx, exp_idx = Graphs.outneighbors(cs.ir.dependency_graph, expr_idx)
     base_node = cs.ir[base_idx]
-    base_sym = cs(base_node)
     exp = cs.ir[exp_idx]
     use_nanmath = __use_nanmath(cs.rewrites, expr, base_node, exp)
+    if SymbolicUtils._is_grouped_root_product(base_node) && !is_array_shape(shape(expr)) &&
+            get(cs.rewrites, base_node, nothing) === nothing && _codegen_fractional_exponent(exp)
+        root_op = use_nanmath ? NaNMath.pow : op
+        factors = _ir_product_root_factors(cs, base_node, base_idx)
+        exponent = SymbolicUtils.isconst(exp) ? unwrap_const(exp) : cs(exp)
+        return codegen!(cs, expr_idx, Expr(:call, SymbolicUtils._evaluate_product_power, root_op, exponent, factors))
+    end
+    base_sym = cs(base_node)
     return @match exp begin
         BSImpl.Const(; val) => begin
             if val isa Real
@@ -1486,6 +1512,19 @@ end
 end
 
 function codegen_function!(@nospecialize(op), cs::CodegenState{T}, expr::BasicSymbolic{T}, expr_idx::Integer) where {T}
+    if op === sqrt && !is_array_shape(shape(expr))
+        children = Graphs.outneighbors(cs.ir.dependency_graph, expr_idx)
+        if length(children) == 1
+            product_idx = only(children)
+            product = cs.ir[product_idx]
+            if SymbolicUtils._is_grouped_root_product(product) && get(cs.rewrites, product, nothing) === nothing
+                nanmath = get(cs.rewrites, :nanmath, false)::Bool && !_has_complex_symtype(expr)
+                root = nanmath ? NaNMath.sqrt : sqrt
+                factors = _ir_product_root_factors(cs, product, product_idx)
+                return codegen!(cs, expr_idx, Expr(:call, SymbolicUtils._evaluate_product_root, root, factors))
+            end
+        end
+    end
     # A wrapper of `broadcast` (see `is_elementwise_call`) fuses like `broadcast` itself.
     if get(cs.rewrites, FUSE_BROADCASTS_KEY, false)::Bool && is_elementwise_call(op)::Bool &&
             fusable_parts(cs, expr_idx) !== nothing

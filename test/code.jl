@@ -6,6 +6,7 @@ using StaticArrays
 using LabelledArrays
 using SparseArrays
 using ReverseDiff
+import ForwardDiff
 using LinearAlgebra
 using SymbolicUtils: Const
 
@@ -18,6 +19,67 @@ nanmath_st.rewrites[:nanmath] = true
         @test Base.ispublic(SymbolicUtils.Code, :create_array)
     end
     @test @doc(SymbolicUtils.Code.create_array) !== nothing
+end
+
+@testset "Code generation keeps grouped roots in range" begin
+    @syms x y e
+    p = (x * y)^(1 // 2)
+    direct(args, ex) = toexpr(Func(args, [], ex))
+    with_cse(args, ex) = toexpr(Func(args, [], Code.cse(ex)))
+    ir_codegen(args, ex) = Code.fast_toexpr(Func(args, [], ex), SymbolicUtils.IRStructure{SymReal}(), Dict())
+    for ex in (p, sqrt(x * y)), lower in (direct, with_cse, ir_codegen)
+        f = eval(lower([x, y], ex))
+        for v in (Float16(256), Float16(2.0^-14), 1.0e200, 1.0e-200)
+            @test Base.invokelatest(f, v, v) === v
+        end
+        v = 4_000_000_003
+        @test Base.invokelatest(f, v, v) ≈ v rtol = 4eps(Float64)
+        @test Base.invokelatest(f, -v, -v) ≈ v rtol = 4eps(Float64)
+        @test_throws DomainError Base.invokelatest(f, -v, v)
+    end
+    for lower in (direct, with_cse, ir_codegen)
+        f = eval(lower([x, y, e], (x * y)^e))
+        @test Base.invokelatest(f, Float16(256), Float16(256), 1 // 2) === Float16(256)
+        f = eval(lower([x, y], (x^2 * y^2)^(1 // 2)))
+        @test Base.invokelatest(f, 1.0e200, 1.0e100) ≈ 1.0e300 rtol = 4eps(Float64)
+    end
+    nan_expr = toexpr(p, nanmath_st)
+    f = eval(:((x, y) -> $nan_expr))
+    @test isnan(Base.invokelatest(f, -1.0e200, 1.0e200))
+end
+
+@testset "Generated grouped roots preserve native branches and precision" begin
+    @syms x y
+    direct(ex) = toexpr(Func([x, y], [], ex))
+    with_cse(ex) = direct(Code.cse(ex))
+    ir_codegen(ex) = Code.fast_toexpr(Func([x, y], [], ex), SymbolicUtils.IRStructure{SymReal}(), Dict())
+    for lower in (direct, with_cse, ir_codegen)
+        f = eval(lower(sqrt(x * y)))
+        for imzero in (0.0, -0.0)
+            a, b = -2.0, complex(3.0, imzero)
+            result = Base.invokelatest(f, a, b)
+            @test result === sqrt(a * b)
+            @test signbit(imag(result)) == !signbit(imzero)
+        end
+        setprecision(BigFloat, 32) do
+            n = 4_000_000_003
+            for (a, b, expected) in ((2, 3, sqrt(6.0)), (n, n, Float64(n)))
+                @test Base.invokelatest(f, a, b) ≈ expected atol = 4eps(expected) rtol = 0
+            end
+        end
+        for n in (2 // 1, 2.0f0, 2.0)
+            f = eval(lower(sqrt(x^n * y)))
+            for (a, b) in ((Float16(1.1), Float16(3)), (3, Float16(3)))
+                @test Base.invokelatest(f, a, b) === sqrt(a^n * b)
+            end
+        end
+        f = eval(lower((x * y)^(1 // 2)))
+        for v in (Float16(4), Float16(256), 1.0f20), dy in (zero(v), one(v))
+            result = Base.invokelatest(f, ForwardDiff.Dual(v, one(v)), ForwardDiff.Dual(v, dy))
+            @test ForwardDiff.value(result) ≈ v rtol = 2eps(v) / v
+            @test only(ForwardDiff.partials(result)) ≈ (one(v) + dy) / 2 rtol = 2eps(typeof(v))
+        end
+    end
 end
 
 @testset "Code" begin

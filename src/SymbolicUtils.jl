@@ -41,6 +41,7 @@ PrecompileTools.@recompile_invalidations begin
     import SparseArrays: SparseMatrixCSC, SparseVector, findnz, sparse
     import ReadOnlyArrays: ReadOnlyVector
     import Graphs
+    import NaNMath
     import StaticArraysCore
 end
 import LinearAlgebra
@@ -147,7 +148,7 @@ include("arraymaker.jl")
 # Methods on symbolic objects
 export ifelse_eager, ifelse_branching
 PrecompileTools.@recompile_invalidations begin
-    import SpecialFunctions, NaNMath
+    import SpecialFunctions
     include("methods.jl")
 
     include("printing.jl")

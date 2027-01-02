@@ -927,6 +927,7 @@ struct CountingSubstitutionDict{K, V} <: AbstractDict{K, V}
 end
 Base.length(d::CountingSubstitutionDict) = length(d.dict)
 Base.iterate(d::CountingSubstitutionDict, state...) = iterate(d.dict, state...)
+Base.haskey(::CountingSubstitutionDict, key) = error("Use get to look up a substitution rule")
 function Base.get(d::CountingSubstitutionDict, key, default)
     d.lookups[] += 1
     return get(d.dict, key, default)
@@ -955,6 +956,39 @@ end
             @test 0 < counts[1] < counts[2] <= 2 * counts[1]
         end
     end
+end
+
+@testset "Grouped roots use the substitution rules" begin
+    @syms x y
+    root = sqrt(x * y)
+    at(ex, rules...) = unwrap_const(substitute(ex, Dict{Any, Any}(x => 4, y => 9, rules...); fold = Val(true)))
+    @test at(root, sqrt => identity) == 36
+    @test at(root, (*) => (+)) == sqrt(13)
+    @test at(sqrt(x^2 * y), Const{SymReal}(2) => 3) == 24
+    @test at(sqrt(x^2 * y), (^) => (+)) == sqrt(54)
+    @test at(sqrt(2x * y), Const{SymReal}(2) => 3) == sqrt(108)
+    @test at(sqrt(x^2 * y), x^2 => 25) == 15
+    @test at(root, x * y => 25) == 5
+    @test unwrap_const(substitute(root, Dict{Any, Any}(x => missing, y => 1); fold = Val(true))) === missing
+    @test isequal(substitute(root, Dict(x => 4, y => 9)), term(sqrt, 36))
+    rules = CountingSubstitutionDict(Dict{Any, Any}(x => 4, y => 9), Ref(0))
+    result = substitute((x * y)^(1 // 2), rules)
+    @test iscall(result)
+    @test unwrap_const(SymbolicUtils.evaluate(result)) == 6
+end
+
+@testset "Uncached substitution visits nested exponents once" begin
+    @syms x y u
+    expr = y
+    depth = 16
+    for _ in 1:depth
+        expr = x^expr
+    end
+    rules = CountingSubstitutionDict(Dict{Any, Any}(u => 1), Ref(0))
+    @test isequal(only(substitute([expr], rules)), expr)
+    @test rules.lookups[] == 3depth + 1
+    @test isequal(only(substitute([expr], Dict(u => 1))), expr)
+    @test isequal(substitute(expr, rules), expr)
 end
 
 @testset "query" begin
@@ -1269,15 +1303,15 @@ end
 @testset "Exact rational powers of products" begin
     @syms x y
     @test isequal((2x)^(1 // 2), term(^, 2, 1 // 2) * x^(1 // 2))
-    @test isequal((2x * y)^(1 // 2), term(^, 2, 1 // 2) * x^(1 // 2) * y^(1 // 2))
+    @test isequal((2x * y)^(1 // 2), term(^, 2x * y, 1 // 2))
     @test isequal(((1 // 3) * x)^(1 // 4), term(^, 1 // 3, 1 // 4) * x^(1 // 4))
     @test get_mul_coefficient((3x)^(2 // 1)) === 9
     @test get_mul_coefficient((3x)^(40 // 1)) isa BigInt
     @test get_mul_coefficient((3x)^(40 // 1)) == big(3)^40
     @test get_mul_coefficient((2x)^0.5) === sqrt(2)
-    @test isequal((x * y)^(1 // 2), x^(1 // 2) * y^(1 // 2))
-    @test isequal((-2x)^(1 // 2), sqrt(2) * (-x)^(1 // 2))
-    @test isequal(((2 + im) * x)^(1 // 2), (2 + im)^(1 // 2) * x^(1 // 2))
+    @test isequal((x * y)^(1 // 2), term(^, x * y, 1 // 2))
+    @test isequal((-2x)^(1 // 2), term(^, -2x, 1 // 2))
+    @test isequal(((2 + im) * x)^(1 // 2), term(^, (2 + im) * x, 1 // 2))
 end
 
 @testset "Integral rational powers of constants" begin

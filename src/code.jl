@@ -348,6 +348,14 @@ end
     invariants expected by the surrounding generator.
 """
 function function_to_expr(@nospecialize(op), O, st)
+    if op === sqrt && O isa BasicSymbolic
+        product = SymbolicUtils._grouped_root_radicand(op, O)
+        if product !== nothing && get(st.rewrites, product, nothing) === nothing
+            nanmath = get(st.rewrites, :nanmath, false)::Bool && !_has_complex_symtype(O)
+            root = nanmath ? NaNMath.sqrt : sqrt
+            return Expr(:call, SymbolicUtils._evaluate_product_root, root, _product_root_factors(product, st))
+        end
+    end
     # Compare against each function since `op in (...)` is dynamic dispatch.
     # Also avoid using `nameof(op)` for the same reason.
     if !get(st.rewrites, :nanmath, false)::Bool
@@ -679,10 +687,31 @@ const USE_LITERAL_POW_KEY = :use_literal_pow
     )
 end
 
+function _codegen_fractional_exponent(exp)
+    return !SymbolicUtils.isconst(exp) || SymbolicUtils._fractional_root_exponent(unwrap_const(exp))
+end
+
+function _product_root_factors(product, st)
+    factors = Expr(:tuple)
+    args = get(st.rewrites, :sort_addmul, true)::Bool ? sorted_arguments(product) : arguments(product)
+    for factor in args
+        power = get(st.rewrites, factor, nothing) === nothing ? SymbolicUtils._root_factor_power(factor) : nothing
+        base, n = power === nothing ? (factor, 1) : (power[1], unwrap_const(power[2]))
+        push!(factors.args, Expr(:call, Pair, toexpr(base, st), n))
+    end
+    return factors
+end
+
 function function_to_expr(op::typeof(^), O::BasicSymbolic{T}, st) where {T}
     base_arg, exp = arguments(O)
-    base = toexpr(base_arg, st)
     use_nanmath = __use_nanmath(st.rewrites, O, base_arg, exp)
+    if SymbolicUtils._grouped_root_radicand(op, O) !== nothing &&
+            get(st.rewrites, base_arg, nothing) === nothing && _codegen_fractional_exponent(exp)
+        root_op = use_nanmath ? NaNMath.pow : op
+        factors = _product_root_factors(base_arg, st)
+        return Expr(:call, SymbolicUtils._evaluate_product_power, root_op, toexpr(exp, st), factors)
+    end
+    base = toexpr(base_arg, st)
     return @match exp begin
         BSImpl.Const(; val) => begin
             if val isa Real
@@ -2159,9 +2188,17 @@ function _cse_compute(expr::BasicSymbolic{T}, state::CSEState) where {T}
                 push!(state.sorted_exprs, sym ← expr)
                 return sym
             end
+            product = SymbolicUtils._grouped_root_radicand(op, expr)
+            if op === (^) && product !== nothing && !_codegen_fractional_exponent(args[2])
+                product = nothing
+            end
             args = copy(parent(args))
             for i in eachindex(args)
-                args[i] = cse!(args[i], state)::BasicSymbolic{T}
+                args[i] = if i == 1 && product !== nothing
+                    _cse_root_product(product, state)
+                else
+                    cse!(args[i], state)::BasicSymbolic{T}
+                end
             end
             # use `term` instead of `maketerm` because we only care about the operation being performed
             # and not the representation. This avoids issues with `newsym` symbols not having sizes, etc.
@@ -2171,6 +2208,21 @@ function _cse_compute(expr::BasicSymbolic{T}, state::CSEState) where {T}
             return sym
         end
     end
+end
+
+function _cse_root_product(product::BasicSymbolic{T}, state::CSEState) where {T}
+    args = copy(parent(arguments(product)))
+    for i in eachindex(args)
+        factor = args[i]
+        power = SymbolicUtils._root_factor_power(factor)
+        args[i] = if power === nothing
+            cse!(factor, state)::BasicSymbolic{T}
+        else
+            base = cse!(power[1], state)::BasicSymbolic{T}
+            Term{T}(^, ArgsT{T}((base, power[2])); type = symtype(factor), shape = shape(factor))
+        end
+    end
+    return Term{T}(*, args; type = symtype(product), shape = shape(product))
 end
 
 cse!(x, ::CSEState) = x

@@ -172,11 +172,21 @@ function (s::DefaultSubstituter{Fold})(ex::BasicSymbolic{T}) where {T, Fold}
         result === nothing || return result
     end
     op = operation(ex)
-    # We need to `unwrap_const` because `op` could be a symbolic function with
-    # a substitution in `s.dict`, in which case this method will be called recursively
-    # and return a symbolic result.
-    _op = unwrap_const(s(op))
+    # A substituted symbolic operation may be wrapped in a Const.
+    newop = unwrap_const(s(op))
+    product = op === newop ? _grouped_root_radicand(op, ex) : nothing
+    result = if product === nothing
+        _substitute_call(s, ex, op, newop)
+    else
+        _substitute_product_root(s, ex, op, product)
+    end
+    if s.cache !== nothing
+        s.cache[ex] = result
+    end
+    return result
+end
 
+function _substitute_call(s::DefaultSubstituter{Fold}, ex::BasicSymbolic{T}, @nospecialize(op), @nospecialize(_op)) where {Fold, T}
     args = arguments(ex)
     dirty = false
     can_fold = !(_op isa BasicSymbolic{T})
@@ -208,10 +218,143 @@ function (s::DefaultSubstituter{Fold})(ex::BasicSymbolic{T}) where {T, Fold}
     else
         ex
     end
-    if s.cache !== nothing
-        s.cache[ex] = result
-    end
     return result
+end
+
+function _grouped_root_radicand(@nospecialize(op), ex::BasicSymbolic{T}) where {T}
+    (T === SymReal || T === SafeReal) && (op === sqrt || op === (^)) &&
+        !is_array_shape(shape(ex)) || return nothing
+    args = arguments(ex)
+    length(args) == (op === sqrt ? 1 : 2) || return nothing
+    product = args[1]
+    return _is_grouped_root_product(product) ? product : nothing
+end
+
+function _is_grouped_root_product(product::BasicSymbolic{T}) where {T}
+    return (T === SymReal || T === SafeReal) && iscall(product) &&
+        operation(product) === (*) && symtype(product) <: Number && !is_array_shape(shape(product))
+end
+
+_grouped_root_radicand(ex) = isterm(ex) ? _grouped_root_radicand(operation(ex), ex) : nothing
+_fractional_root_exponent(e) = e isa Number && !safe_isinteger(e)
+
+function _root_factor_power(factor)
+    isterm(factor) && operation(factor) === (^) || return nothing
+    args = arguments(factor)
+    length(args) == 2 || return nothing
+    n = unwrap_const(args[2])
+    return _positive_root_factor_exponent(n) ? args : nothing
+end
+
+_positive_root_factor_exponent(n) = n isa Union{Integer, Rational, RootFloat} && 0 < n && safe_isinteger(n)
+
+function _rebuild_root_call(
+        ::Val{Fold}, ex::BasicSymbolic{T}, @nospecialize(op), base, exponent
+    ) where {Fold, T}
+    args = arguments(ex)
+    can_fold = isconst(base) && (exponent === nothing || isconst(exponent))
+    if !can_fold && base === args[1] && (exponent === nothing || exponent === args[2])
+        return ex
+    end
+    newargs = exponent === nothing ? ArgsT{T}((base,)) : ArgsT{T}((base, exponent))
+    return if Fold
+        combine_fold(T, op, newargs, metadata(ex), can_fold)
+    elseif exponent !== nothing && _fractional_root_exponent(unwrap_const(exponent))
+        Term{T}(op, newargs; type = symtype(ex), shape = shape(ex), metadata = metadata(ex))
+    else
+        maketerm(BasicSymbolic{T}, op, newargs, metadata(ex))
+    end::BasicSymbolic{T}
+end
+
+function _substitute_root_factor(s::DefaultSubstituter{Fold}, factor::BasicSymbolic{T}) where {Fold, T}
+    args = _root_factor_power(factor)
+    args === nothing && return (s(factor), 1)
+    replacement = unwrap(get(s.dict, factor, nothing))
+    replacement === nothing || return (Const{T}(replacement), 1)
+    s.filter(factor) || return (factor, 1)
+    op = unwrap_const(s(^))
+    op === (^) || return (_substitute_call(s, factor, ^, op), 1)
+
+    base, exponent = s(args[1]), s(args[2])
+    n = unwrap_const(exponent)
+    if unwrap_const(base) isa RootProductNumber && _positive_root_factor_exponent(n)
+        return (base, n::Real)
+    end
+    return (_rebuild_root_call(Val(Fold), factor, ^, base, exponent), 1)
+end
+
+function _substitute_product_root(s::DefaultSubstituter{Fold}, ex::BasicSymbolic{T}, op, product) where {Fold, T}
+    exponent = op === (^) ? s(arguments(ex)[2]) : nothing
+    e = exponent === nothing ? nothing : unwrap_const(exponent)
+    if exponent !== nothing && !_fractional_root_exponent(e)
+        return _rebuild_root_call(Val(Fold), ex, op, s(product), exponent)
+    end
+
+    replacement = unwrap(get(s.dict, product, nothing))
+    if replacement !== nothing
+        return _rebuild_root_call(Val(Fold), ex, op, Const{T}(replacement), exponent)
+    elseif !s.filter(product)
+        return _rebuild_root_call(Val(Fold), ex, op, product, exponent)
+    end
+    product_op = unwrap_const(s(*))
+    if product_op !== (*)
+        newproduct = _substitute_call(s, product, *, product_op)
+        return _rebuild_root_call(Val(Fold), ex, op, newproduct, exponent)
+    end
+
+    args = arguments(product)
+    factors = Vector{Tuple{BasicSymbolic{T}, Real}}(undef, length(args)::Int)
+    for i in eachindex(factors)
+        factors[i] = _substitute_root_factor(s, args[i])
+    end
+    if all(p -> unwrap_const(first(p)) isa Number, factors)
+        numbers = Vector{Tuple{Number, Real}}(undef, length(factors))
+        for i in eachindex(factors)
+            base, n = factors[i]
+            numbers[i] = (unwrap_const(base)::Number, n)
+        end
+        if Fold
+            root = exponent === nothing ? sqrt : ProductRootPower(^, e)
+            return Const{T}(_evaluate_product_root(root, numbers))
+        elseif all(p -> first(p) isa RootProductNumber, numbers)
+            native = _native_root_product(numbers)
+            if native !== nothing
+                return _rebuild_root_call(Val(Fold), ex, op, Const{T}(native), exponent)
+            end
+        end
+    end
+
+    if all(i -> first(factors[i]) === args[i] && isone(last(factors[i])), eachindex(args))
+        return _rebuild_root_call(Val(Fold), ex, op, product, exponent)
+    end
+    scalar_factors = all(factors) do (base, _)
+        if isconst(base)
+            return unwrap_const(base) isa Number
+        end
+        return symtype(base) <: Number && !is_array_shape(shape(base))
+    end
+    newargs = ArgsT{T}()
+    numeric_factors = 0
+    for (base, n) in factors
+        if isone(n)
+            numeric_factors += unwrap_const(base) isa Number
+            push!(newargs, base)
+        elseif scalar_factors
+            numeric_factors += 2
+            push!(newargs, Term{T}(^, ArgsT{T}((base, n))))
+        else
+            push!(newargs, base^n)
+        end
+    end
+    newproduct = if scalar_factors && numeric_factors > 1
+        # Keep partial numeric factors separate until the consuming root can evaluate them.
+        Term{T}(*, newargs; type = symtype(product), shape = shape(product), metadata = metadata(product))
+    elseif Fold
+        combine_fold(T, *, newargs, metadata(product), all(isconst, newargs))
+    else
+        maketerm(BasicSymbolic{T}, *, newargs, metadata(product))
+    end
+    return _rebuild_root_call(Val(Fold), ex, op, newproduct, exponent)
 end
 
 function combine_fold(::Type{T}, op, args::Union{ROArgsT{T}, ArgsT{T}}, meta::MetadataT, can_fold::Bool) where {T}

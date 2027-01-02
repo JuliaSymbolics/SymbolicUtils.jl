@@ -43,7 +43,7 @@ function subs_poly(poly, vars::AbstractVector{BasicSymbolic{T}}) where {T}
         mono = MP.monomial(term)
         for (i, exp) in enumerate(MP.exponents(mono))
             iszero(exp) && continue
-            push!(mul_buffer, (vars[i]^exp))
+            push!(mul_buffer, isone(exp) ? vars[i] : vars[i]^exp)
         end
         push!(add_buffer, mul_worker(T, mul_buffer))
     end
@@ -60,6 +60,10 @@ Convert a `BasicSymbolic` expression into a sparse polynomial representation.
 `poly_to_bs` maps generated polynomial variables back to symbolic expressions,
 while `bs_to_poly` caches the reverse mapping. With `recurse = false`,
 non-polynomial subexpressions become single polynomial variables.
+Array-valued powers are treated as opaque variables. With `recurse = true`,
+ordered products distribute over additive operands. Each resulting ordered
+product is represented by one variable, and its scalar coefficients remain
+polynomial.
 
 # Returns
 
@@ -151,7 +155,7 @@ function _to_poly!(poly_to_bs::AbstractDict, bs_to_poly::AbstractDict, expr::Bas
             end
         end
         BSImpl.Term(; f, args, type, shape) => begin
-            if f === (^) && isconst(args[2]) && (exp = unwrap_const(args[2]); exp isa Real) && safe_isinteger(exp) && 0 <= exp
+            if f === (^) && !is_array_shape(shape) && isconst(args[2]) && (exp = unwrap_const(args[2]); exp isa Real) && safe_isinteger(exp) && 0 <= exp
                 base = args[1]
                 poly = _to_poly!(poly_to_bs, bs_to_poly, base, true, widen)
                 if poly isa PolyVarT
@@ -164,7 +168,7 @@ function _to_poly!(poly_to_bs::AbstractDict, bs_to_poly::AbstractDict, expr::Bas
                     poly = _to_poly!(poly_to_bs, bs_to_poly, from_poly(poly_to_bs, poly), recurse, widen)
                 end
                 return poly
-            elseif f === (*) || f === (+)
+            elseif f === (+) || (f === (*) && _commutative_product(args))
                 arg1, restargs = Iterators.peel(args)
                 poly = _to_poly!(poly_to_bs, bs_to_poly, arg1, true, widen)
                 if !(poly isa PolynomialT)
@@ -180,6 +184,37 @@ function _to_poly!(poly_to_bs::AbstractDict, bs_to_poly::AbstractDict, expr::Bas
                     MA.operate!(f, poly, argpoly)
                 end
                 return poly
+            elseif f === (*)
+                coeff, rest = _ordered_product_parts(T, expr)
+                rpoly = if recurse && (products = _ordered_products(rest)) !== nothing
+                    poly = zeropoly()
+                    factors = ArgsT{T}()
+                    coeffs = ArgsT{T}()
+                    for summands in products
+                        product = _ordered_product!(factors, coeffs, summands)
+                        tpoly = _to_poly!(poly_to_bs, bs_to_poly, product, false, widen)
+                        if !isempty(coeffs)
+                            tpoly = tpoly isa PolyVarT ? make_polynomial(PolyCoeffT[1], [MP.monomial(tpoly)]) : tpoly
+                            for c in coeffs
+                                cpoly = _to_poly!(poly_to_bs, bs_to_poly, c, false, widen)
+                                cpoly = cpoly isa PolyVarT ? make_polynomial(PolyCoeffT[1], [MP.monomial(cpoly)]) : cpoly
+                                MA.operate!(*, tpoly, cpoly)
+                            end
+                        end
+                        MA.operate!(+, poly, tpoly)
+                    end
+                    poly
+                else
+                    pvar = basicsymbolic_to_polyvar(bs_to_poly, rest)
+                    get!(poly_to_bs, pvar, rest)
+                    pvar
+                end
+                _isone(coeff) && return rpoly
+                cpoly = _to_poly!(poly_to_bs, bs_to_poly, coeff, recurse, widen)
+                if cpoly isa PolyVarT
+                    cpoly = MA.operate!(+, zeropoly(), cpoly)
+                end
+                return MA.operate!(*, cpoly, rpoly isa PolyVarT ? make_polynomial(PolyCoeffT[1], [MP.monomial(rpoly)]) : rpoly)
             else
                 if recurse
                     expr = BSImpl.Term{T}(f, map(expand, args); type, shape)

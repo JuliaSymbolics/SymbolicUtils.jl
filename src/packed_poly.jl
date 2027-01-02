@@ -378,6 +378,72 @@ end
 # `_to_ppoly!` must classify subexpressions as polynomial structure or opaque
 # atoms exactly as `_to_poly!` does; the two must change together.
 
+function _commutative_product(args)
+    seen_array = false
+    for arg in args
+        if is_array_shape(shape(arg))
+            seen_array && return false
+            seen_array = true
+        end
+    end
+    return true
+end
+
+function _add_summands(expr::BasicSymbolic{T}) where {T}
+    summands = Tuple{Number, BasicSymbolic{T}}[]
+    @match expr begin
+        BSImpl.AddMul(; coeff, dict, variant) && if variant === AddMulVariant.ADD end => begin
+            _iszero(coeff) || push!(summands, (1, Const{T}(coeff)))
+            for (k, v) in dict
+                push!(summands, (v, k))
+            end
+        end
+        BSImpl.Term(; f, args) && if f === (+) end => begin
+            for arg in args
+                push!(summands, (1, arg))
+            end
+        end
+        _ => push!(summands, (1, expr))
+    end
+    return summands
+end
+
+function _ordered_product_parts(::Type{T}, expr::BasicSymbolic{T}) where {T}
+    is_array_shape(shape(expr)) || return one_of_vartype(T), expr
+    return _split_arrterm_scalar_coeff(T, expr)
+end
+
+function _ordered_products(rest::BasicSymbolic{T}) where {T}
+    args = arguments(rest)
+    # Explicit buffers keep generic array shape inference out of polynomial conversion.
+    expanded = ArgsT{T}()
+    for arg in args
+        push!(expanded, expand(arg))
+    end
+    !any(is_operation(+)(arg) for arg in expanded) && isequal(expanded, args) && return nothing
+    summands = Vector{Tuple{Number, BasicSymbolic{T}}}[]
+    for arg in expanded
+        push!(summands, _add_summands(arg))
+    end
+    return Iterators.product(summands...)
+end
+
+function _ordered_product!(factors::ArgsT{T}, coeffs::ArgsT{T}, summands) where {T}
+    empty!(factors)
+    empty!(coeffs)
+    for (weight, term) in summands
+        _isone(weight) || push!(coeffs, Const{T}(weight))
+        if is_array_shape(shape(term))
+            coeff, factor = _split_arrterm_scalar_coeff(T, term)
+            push!(factors, factor)
+        else
+            coeff = term
+        end
+        _isone(coeff) || push!(coeffs, coeff)
+    end
+    return mul_worker(T, factors)
+end
+
 function _atom_ppoly!(tab::PackedPolyTable{T}, expr::BasicSymbolic{T}, widen::Bool) where {T}
     vid = var_id!(tab, expr)
     return pvar(T, vid, _maybe_widen(1, widen))
@@ -417,11 +483,11 @@ function _to_ppoly!(tab::PackedPolyTable{T}, expr::BasicSymbolic{T}, recurse::Bo
             end
         end
         BSImpl.Term(; f, args, type, shape) => begin
-            if f === (^) && isconst(args[2]) && (exp = unwrap_const(args[2]); exp isa Real) && safe_isinteger(exp) && 0 <= exp
+            if f === (^) && !is_array_shape(shape) && isconst(args[2]) && (exp = unwrap_const(args[2]); exp isa Real) && safe_isinteger(exp) && 0 <= exp
                 base = args[1]
                 poly = _to_ppoly!(tab, base, true, widen)
                 return ppow(T, poly, Int(exp), widen)
-            elseif f === (*) || f === (+)
+            elseif f === (+) || (f === (*) && _commutative_product(args))
                 arg1, restargs = Iterators.peel(args)
                 poly = _to_ppoly!(tab, arg1, true, widen)
                 if f === (+)
@@ -438,6 +504,27 @@ function _to_ppoly!(tab::PackedPolyTable{T}, expr::BasicSymbolic{T}, recurse::Bo
                     poly = pmul(T, poly, argpoly)
                 end
                 return poly
+            elseif f === (*)
+                coeff, rest = _ordered_product_parts(T, expr)
+                rpoly = if recurse && (products = _ordered_products(rest)) !== nothing
+                    poly = pzero(T)
+                    index = _poly_add_index(poly)
+                    factors = ArgsT{T}()
+                    coeffs = ArgsT{T}()
+                    for summands in products
+                        product = _ordered_product!(factors, coeffs, summands)
+                        tpoly = _to_ppoly!(tab, product, false, widen)
+                        for c in coeffs
+                            tpoly = pmul(T, tpoly, _to_ppoly!(tab, c, false, widen))
+                        end
+                        _poly_add_into!(poly, index, tpoly)
+                    end
+                    _pdrop_zeros!(poly)
+                else
+                    _atom_ppoly!(tab, rest, widen)
+                end
+                _isone(coeff) && return rpoly
+                return pmul(T, _to_ppoly!(tab, coeff, recurse, widen), rpoly)
             else
                 if recurse
                     expr = BSImpl.Term{T}(f, map(expand, args); type, shape)

@@ -42,6 +42,36 @@ end
     #@test expand(identity(a * b) - b * a) == 0
     @test unwrap_const(expand(a * b - b * a)) == 0
 
+    @syms M[1:2, 1:2] N[1:2, 1:2] P[1:2, 1:2] Q[1:2, 1:2] R[1:2, 1:3] S[1:3, 1:4]
+    @test isequal(expand(M * N - N * M), M * N - N * M)
+    @test isequal(expand(M * N + N * M), M * N + N * M)
+    @test isequal(expand(a * (M * N - N * M)), a * (M * N) - a * (N * M))
+    @test isequal(expand((M + N)^2), (M + N)^2)
+    @test isequal(expand(M * (N + P)), M * N + M * P)
+    @test isequal(expand((M + P) * (N + Q)), M * N + M * Q + P * N + P * Q)
+    @test isequal(expand(M * (2N - 3P)), 2 * M * N - 3 * M * P)
+    @test isequal(expand(M * (N + (P + Q) * M)), M * N + M * P * M + M * Q * M)
+    @test unwrap_const(expand((a + b) * (M * N) - a * (M * N) - b * (M * N))) == 0
+    @test unwrap_const(simplify((a + b) * (M * N) - a * (M * N) - b * (M * N); expand = true)) == 0
+    poly_to_bs = Dict{SymbolicUtils.PolyVarT, SymbolicUtils.BasicSymbolic{SymReal}}()
+    bs_to_poly = Dict{SymbolicUtils.BasicSymbolic{SymReal}, SymbolicUtils.PolyVarT}()
+    poly = SymbolicUtils.to_poly!(poly_to_bs, bs_to_poly, M * N - N * M)
+    @test isequal(SymbolicUtils.from_poly(poly_to_bs, poly), M * N - N * M)
+    poly_pow = SymbolicUtils.to_poly!(poly_to_bs, bs_to_poly, (M + N)^2)
+    @test isequal(SymbolicUtils.from_poly(poly_to_bs, poly_pow), (M + N)^2)
+    poly_dist = SymbolicUtils.to_poly!(poly_to_bs, bs_to_poly, M * (N + P))
+    @test isequal(SymbolicUtils.from_poly(poly_to_bs, poly_dist), M * N + M * P)
+    sf = simplify_fractions(((a^2 - 1) * M * N) / (a - 1))
+    @test !SymbolicUtils.query(SymbolicUtils.isdiv, sf)
+    m_val = [1 1; 0 1]
+    n_val = [1 0; 1 1]
+    @test unwrap_const(SymbolicUtils.evaluate(substitute(sf, Dict(a => 2, M => m_val, N => n_val)))) == 3 * (m_val * n_val)
+    sf_rect = simplify_fractions(((a^2 - 1) * R * S) / (a - 1))
+    @test !SymbolicUtils.query(SymbolicUtils.isdiv, sf_rect)
+    r_val = [1 2 0; 0 1 1]
+    s_val = [1 0 2 1; 0 1 1 0; 2 1 0 1]
+    @test unwrap_const(SymbolicUtils.evaluate(substitute(sf_rect, Dict(a => 2, R => r_val, S => s_val)))) == 3 * (r_val * s_val)
+
     @syms A::Vector{Real}
     # test that the following works
     expand(Term{SymReal}(getindex, [A, 3]; type = Real) - 3)
@@ -69,6 +99,47 @@ end
     @test unwrap_const(substitute(expand(term(^, n, -1)), Dict(n => 2))) == 1 // 2
     δ = a * (b + 1) - a * b - a
     @test unwrap_const(expand((a + δ) / a + δ)) == 1
+end
+
+@testset "ordered matrix product expansion" begin
+    @syms M[1:2, 1:2] N[1:2, 1:2] P[1:2, 1:2] Q[1:2, 1:2]
+    c = 1 // Int64(10)^12
+    m = Rational{BigInt}[1 1; 0 1]
+    n = Rational{BigInt}[1 0; 1 1]
+    p = Rational{BigInt}[2 1; 1 0]
+    q = Rational{BigInt}[0 1; 2 1]
+    expr = (c * M + N) * (c * P + Q)
+    values = Dict(M => m, N => n, P => p, Q => q)
+    exact_c = Rational{BigInt}(c)
+    @test unwrap_const(SymbolicUtils.evaluate(substitute(expand(expr), values))) ==
+        (exact_c * m + n) * (exact_c * p + q)
+
+    matrices = [
+        SymbolicUtils.Sym{SymReal}(
+            Symbol(:ordered_matrix_, i, :_, j);
+            type = Matrix{Real}, shape = SymbolicUtils.shape(M)
+        )
+            for i in 1:2, j in 1:12
+    ]
+    sums = [a + b for (a, b) in eachcol(matrices)]
+    small = SymbolicUtils.mul_worker(SymReal, sums[1:9])
+    large = SymbolicUtils.mul_worker(SymReal, sums)
+    choices = Iterators.product(eachcol(matrices[:, 1:9])...)
+    expected = SymbolicUtils.add_worker(
+        SymReal, [SymbolicUtils.mul_worker(SymReal, factors) for factors in choices]
+    )
+    @test isequal(expand(small), expected)
+    @test length(arguments(expand(large))) == 2^12
+    small_bytes = @allocated expand(small)
+    large_bytes = @allocated expand(large)
+    @test large_bytes < 24 * small_bytes
+end
+
+@testset "ordered TreeReal matrix product expansion" begin
+    @syms M[1:2, 1:2]::Real N[1:2, 1:2]::Real P[1:2, 1:2]::Real vartype = TreeReal
+    expr = term(*, M, term(+, N, P; vartype = TreeReal); vartype = TreeReal)
+    expected = term(+, term(*, M, N; vartype = TreeReal), term(*, M, P; vartype = TreeReal); vartype = TreeReal)
+    @test isequal(expand(expr), expected)
 end
 
 @testset "packed polynomial square reserve" begin

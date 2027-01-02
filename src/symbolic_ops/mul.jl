@@ -87,7 +87,7 @@ function _check_adjoint_or_transpose(terms, result::ShapeT, first_arr::Union{Int
 end
 
 function _multiplied_terms_shape(terms::Tuple)
-    result, first_arr, last_arr = _multiplied_shape(ntuple(shape ∘ unwrap ∘ Base.Fix1(getindex, terms), Val(length(terms))))
+    result, first_arr, last_arr = _multiplied_shape(map(shape ∘ unwrap, terms))
     return _check_adjoint_or_transpose(terms, result, first_arr, last_arr)
 end
 
@@ -533,7 +533,7 @@ function (mwb::MulWorkerBuffer{T})(terms) where {T}
                     numexp = nv[i]
                     denexp = dv[matchj]
                     if numexp isa Real && denexp isa Real
-                        if (numexp >= denexp)::Bool
+                        if (denexp <= numexp)::Bool
                             nv[i] = numexp - denexp
                             dv[matchj] = 0
                         else
@@ -677,6 +677,32 @@ only for symbolic expressions with numeric or array of numeric symtype.
 """
 mul_worker(::Type{SymReal}, terms) = _run_mulbuffer(SYMREAL_MULBUFFER[], terms)
 mul_worker(::Type{SafeReal}, terms) = _run_mulbuffer(SAFEREAL_MULBUFFER[], terms)
+function mul_worker(::Type{TreeReal}, terms)
+    for t in terms
+        _is_array_of_symbolics(t) && continue
+        _numeric_or_arrnumeric_symtype(t) && continue
+        throw(MethodError(*, Tuple(symtype.(terms))))
+    end
+    isempty(terms) && return one_of_vartype(TreeReal)
+    if isone(length(terms))
+        return Const{TreeReal}(only(terms))
+    end
+    sh = _multiplied_terms_shape(terms)
+    args = ArgsT{TreeReal}()
+    sizehint!(args, length(terms))
+    for t in terms
+        c = Const{TreeReal}(t)
+        v = unwrap_const(c)
+        if v isa Integer && isone(v)
+            continue
+        end
+        push!(args, c)
+    end
+    isempty(args) && return one_of_vartype(TreeReal)
+    length(args) == 1 && return args[1]
+    type = _promote_symtype(*, args)
+    return Term{TreeReal}(*, args; type, shape = sh)
+end
 
 function *(x::T, args::Union{Number, T, AbstractArray{<:Number}, AbstractArray{T}}...) where {T <: NonTreeSym}
     length(args) == 1 && args[1] isa Number && _isone(args[1]) && return x

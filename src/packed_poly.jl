@@ -30,12 +30,14 @@ function var_id!(t::PackedPolyTable{T}, x::BasicSymbolic{T})::Int where {T}
     end
 end
 
+struct PackedExponentOverflow <: Exception end
+
 # Pack (varid, exp) into one UInt64: varid in the high 32 bits, exp in the low
 # 32. varid is bounded by distinct atoms; exp is non-negative (negative powers
 # are routed to atoms by _to_ppoly!). Must throw rather than mask on e > 2^32:
 # a masked exponent silently drops or corrupts the variable.
 @inline function _pack_var(vid::Integer, e::Integer)::UInt64
-    (e < 0 || e > 0xffffffff) && throw(OverflowError("monomial exponent out of range"))
+    (e < 0 || e > 0xffffffff) && throw(PackedExponentOverflow())
     return (UInt64(vid) << 32) | UInt64(e)
 end
 @inline _unpack_var(u::UInt64)::Int = Int(u >> 32)
@@ -166,8 +168,9 @@ function _compact_poly_add!(p::PackedPoly, index::_PolyAddIndex)
 end
 
 # multiply all coefficients by `c` (fresh coeff vector)
+# A noninteger one must still promote the coefficients.
 function pscale(::Type{T}, p::PackedPoly, c) where {T}
-    _isone(c) && return p
+    (c isa Integer && _isone(c)) && return p
     r = PackedPoly{T}(copy(p.monos), Number[_coeff_mul(x, c) for x in p.coeffs], copy(p.keys))
     _pdrop_zeros!(r)
     return r
@@ -195,6 +198,9 @@ function _mono_mul!(tmp::Vector{UInt64}, am::Vector{UInt64}, bm::Vector{UInt64})
     end
     while pb <= nb
         push!(tmp, bm[pb]); pb += 1
+    end
+    if sizeof(Int) == 4 && sum(Int64 ∘ _unpack_exp, tmp; init = Int64(0)) > typemax(Int)
+        throw(PolynomialDegreeOverflow())
     end
     return tmp
 end
@@ -374,6 +380,9 @@ Base.@nospecializeinfer function _coeff_add(
     return a + b
 end
 
+_coeff_div(a::Union{Integer, Rational}, b::Union{Integer, Rational}) = a // b
+_coeff_div(a, b) = a / b
+
 # --- BasicSymbolic <-> PackedPoly conversion -------------------------------
 # `_to_ppoly!` must classify subexpressions as polynomial structure or opaque
 # atoms exactly as `_to_poly!` does; the two must change together.
@@ -395,7 +404,7 @@ function _to_ppoly!(tab::PackedPolyTable{T}, expr::BasicSymbolic{T}, recurse::Bo
                     for (k, v) in dict
                         tpoly = _to_ppoly!(tab, k, recurse, widen)
                         cv = _maybe_widen(v, widen)
-                        _isone(cv) || (tpoly = pscale(T, tpoly, cv))
+                        (cv isa Integer && _isone(cv)) || (tpoly = pscale(T, tpoly, cv))
                         _poly_add_into!(poly, index, tpoly)
                         index = _compact_poly_add!(poly, index)
                     end
@@ -404,7 +413,8 @@ function _to_ppoly!(tab::PackedPolyTable{T}, expr::BasicSymbolic{T}, recurse::Bo
                 AddMulVariant.MUL => begin
                     poly = pconst(T, _maybe_widen(coeff, widen))
                     for (k, v) in dict
-                        if v isa Real && safe_isinteger(v) && 0 <= v
+                        if v isa Real && _is_polynomial_exponent(v, Val(true))
+                            v == typemax(Int) && throw(PackedExponentOverflow())
                             tpoly = _to_ppoly!(tab, k, recurse, widen)
                             _isone(v) || (tpoly = ppow(T, tpoly, Int(v), widen))
                         else
@@ -417,7 +427,8 @@ function _to_ppoly!(tab::PackedPolyTable{T}, expr::BasicSymbolic{T}, recurse::Bo
             end
         end
         BSImpl.Term(; f, args, type, shape) => begin
-            if f === (^) && isconst(args[2]) && (exp = unwrap_const(args[2]); exp isa Real) && safe_isinteger(exp) && 0 <= exp
+            if f === (^) && isconst(args[2]) && (exp = unwrap_const(args[2]); exp isa Real) && _is_polynomial_exponent(exp, Val(true))
+                exp == typemax(Int) && throw(PackedExponentOverflow())
                 base = args[1]
                 poly = _to_ppoly!(tab, base, true, widen)
                 return ppow(T, poly, Int(exp), widen)
@@ -449,8 +460,9 @@ function _to_ppoly!(tab::PackedPolyTable{T}, expr::BasicSymbolic{T}, recurse::Bo
             if isconst(den)
                 npoly = _to_ppoly!(tab, num, recurse, widen)
                 d = _maybe_widen(unwrap_const(den), widen)
-                c = d isa Integer ? safe_div(1, d) : (1 / d)
-                return pscale(T, npoly, c)
+                # Divide each coefficient before a reciprocal can overflow.
+                coeffs = Number[invokelatest(_coeff_div, c, d) for c in npoly.coeffs]
+                return _pdrop_zeros!(PackedPoly{T}(copy(npoly.monos), coeffs, copy(npoly.keys)))
             end
             if recurse
                 expr = BSImpl.Div{T}(expand(num), expand(den), false; type, shape)

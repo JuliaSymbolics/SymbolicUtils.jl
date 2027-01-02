@@ -273,3 +273,39 @@ end
     @test stats.misses == 2
     @test stats.hits == 1
 end
+
+struct WrappedIdentityValue{T}
+    value::T
+end
+SymbolicUtils.unwrap(x::WrappedIdentityValue) = x.value
+
+@testset "Only symbolic identity predicates use the cache" begin
+    for (pred, cached, expected) in (
+            (SymbolicUtils._iszero, SymbolicUtils.cached_iszero, iszero),
+            (SymbolicUtils._isone, SymbolicUtils.cached_isone, isone),
+        )
+        clear_cache!(cached)
+        stats = SymbolicUtils.get_stats(cached)
+        big_values = [big(-1), big(0), big(1), big(2)^75 + 1]
+        for value in (Int(-1), Int(0), Int(1), typemax(Int), big_values..., 1 // 3, -0.0, NaN, [0 0; 0 0])
+            @test pred(value) === expected(value)
+        end
+        @test pred(WrappedIdentityValue(1)) === expected(1)
+        @test (stats.hits, stats.misses) == (0, 0)
+
+        for T in (SymbolicUtils.SymReal, SymbolicUtils.SafeReal, SymbolicUtils.TreeReal)
+            clear_cache!(cached)
+            value = SymbolicUtils.Const{T}(big(1))
+            @test pred(value) === expected(1)
+            @test pred(WrappedIdentityValue(value)) === expected(1)
+            x = SymbolicUtils.Sym{T}(:x; type = Real)
+            @test !pred(x)
+            @test !pred(x)
+            @test (stats.hits, stats.misses) == (2, 2)
+
+            uncached = SymbolicUtils.Const{T}(big(0); unsafe = true)
+            @test pred(uncached) === expected(0)
+            @test (stats.hits, stats.misses) == (2, 2)
+        end
+    end
+end

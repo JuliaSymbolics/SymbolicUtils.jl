@@ -82,7 +82,7 @@ is_literal_number(x) = isliteral(Number)(unwrap_const(x))
 """
     $TYPEDSIGNATURES
 
-Check if a value is zero, with caching for performance.
+Check if a value is zero, caching the result for symbolic inputs.
 
 # Arguments
 - `x`: The value to check (can be a number, array, or symbolic expression)
@@ -91,14 +91,35 @@ Check if a value is zero, with caching for performance.
 - `true` if the unwrapped value is zero, `false` otherwise
 
 # Details
-This cached function efficiently checks if a value is zero by first unwrapping any
-constant wrappers. Handles both numeric values and arrays. Returns `false` for symbolic
-expressions that are not constant zero. The `@cache` macro improves performance by
-memoizing results for previously seen values.
+Unwraps constant wrappers and checks numeric values and arrays. Returns `false` for
+symbolic expressions that are not constant zero.
 """
-@cache function _iszero(x)::Bool
+function _iszero(x)::Bool
     @nospecialize x
-    x = unwrap_const(unwrap(x))
+    if x isa Int
+        return iszero(x)
+    elseif x isa BigInt
+        return iszero(x)
+    end
+
+    if !(x isa BasicSymbolic)
+        x = unwrap(x)
+    end
+    if x isa BasicSymbolic{SymReal}
+        return cached_iszero(x)
+    elseif x isa BasicSymbolic{SafeReal}
+        return cached_iszero(x)
+    elseif x isa BasicSymbolic{TreeReal}
+        return cached_iszero(x)
+    end
+    return _iszero_value(x)
+end
+
+@cache function cached_iszero(x::BasicSymbolic)::Bool
+    return _iszero_value(unwrap_const(x))
+end
+
+function _iszero_value(@nospecialize(x))::Bool
     if x isa Int
         return iszero(x)
     elseif x isa BigInt
@@ -139,10 +160,11 @@ memoizing results for previously seen values.
         return false
     end
 end
+
 """
     $TYPEDSIGNATURES
 
-Check if a value is one, with caching for performance.
+Check if a value is one, caching the result for symbolic inputs.
 
 # Arguments
 - `x`: The value to check (can be a number, array, or symbolic expression)
@@ -151,14 +173,35 @@ Check if a value is one, with caching for performance.
 - `true` if the unwrapped value is one, `false` otherwise
 
 # Details
-This cached function efficiently checks if a value is one by first unwrapping any
-constant wrappers. Handles both numeric values and arrays. Returns `false` for symbolic
-expressions that are not constant one. The `@cache` macro improves performance by
-memoizing results for previously seen values.
+Unwraps constant wrappers and checks numeric values and arrays. Returns `false` for
+symbolic expressions that are not constant one.
 """
-@cache function _isone(x)::Bool
+function _isone(x)::Bool
     @nospecialize x
-    x = unwrap_const(unwrap(x))
+    if x isa Int
+        return isone(x)
+    elseif x isa BigInt
+        return isone(x)
+    end
+
+    if !(x isa BasicSymbolic)
+        x = unwrap(x)
+    end
+    if x isa BasicSymbolic{SymReal}
+        return cached_isone(x)
+    elseif x isa BasicSymbolic{SafeReal}
+        return cached_isone(x)
+    elseif x isa BasicSymbolic{TreeReal}
+        return cached_isone(x)
+    end
+    return _isone_value(x)
+end
+
+@cache function cached_isone(x::BasicSymbolic)::Bool
+    return _isone_value(unwrap_const(x))
+end
+
+function _isone_value(@nospecialize(x))::Bool
     if x isa Int
         return isone(x)
     elseif x isa BigInt
@@ -199,6 +242,7 @@ memoizing results for previously seen values.
         return false
     end
 end
+
 """
     $TYPEDSIGNATURES
 

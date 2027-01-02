@@ -263,6 +263,7 @@ struct ArrayOp
     const reduce::Any
     const term::Union{BasicSymbolicImpl.Type{T}, Nothing}
     const ranges::Dict{BasicSymbolicImpl.Type{T}, StepRange{Int, Int}}
+    const accumulate::Bool
     const metadata::MetadataT
     const shape::ShapeT
     const type::TypeT
@@ -293,7 +294,9 @@ here `A * B + C` would be a valid value for `term`. By default, `term` is `nothi
 when the expression is generated via `broadcast` or a similar operation. `ranges` is a
 dictionary mapping indices used in `expr` (converted to the common global index) to the
 range of indices over which they should iterate, in case such a range is explicitly
-provided.
+provided. `accumulate` controls whether generated code reduces into the existing contents of
+the output buffer. This is the default. If it is `false`, they are overwritten without being
+read.
 
 !!! note
 

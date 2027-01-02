@@ -555,6 +555,19 @@ end
     @test unwrap_const.(scalarize(substitute(constant, Dict(A => B); fold = Val(true)))) == [0.0]
 end
 
+@testset "`accumulate`" begin
+    @syms x[1:3] y[1:3]
+    ex = @arrayop (i,) x[i] + 1
+    overwriting = @arrayop (i,) x[i] + 1 accumulate = false
+    @test ex.accumulate && !overwriting.accumulate
+    @test !isequal(ex, overwriting)
+    @test overwriting === @arrayop (i,) x[i] + 1 accumulate = false
+    @test overwriting === SymbolicUtils.maketerm(typeof(ex), operation(overwriting), arguments(overwriting), nothing)
+    @test isequal(substitute(overwriting, x => y), @arrayop (i,) y[i] + 1 accumulate = false)
+    @test isequal(scalarize(ex), scalarize(overwriting))
+    @test endswith(repr(overwriting), "accumulate=false") && !occursin("accumulate", repr(ex))
+end
+
 nested_total(v) = sum(v)
 SymbolicUtils.promote_symtype(::typeof(nested_total), T) = Real
 SymbolicUtils.promote_shape(::typeof(nested_total), sh) = SymbolicUtils.ShapeVecT()

@@ -1508,7 +1508,7 @@ end
 end
 
 @testset "promote_symtype with sparse operations" begin
-    S = sprand(5, 5, 0.1)
+    S = sparse([1, 3, 5], [2, 4, 1], [0.5, -1.0, 2.0], 5, 5)
     @syms z[1:5, 1:5]::Real
     @test SymbolicUtils.promote_symtype(*, typeof(S), symtype(z)) == Matrix{Real}
     @test SymbolicUtils.promote_symtype(+, typeof(S), symtype(z)) == Matrix{Real}
@@ -1551,7 +1551,7 @@ end
 
 @testset "`StableIndex{Int}` indexing of `Array`" begin
     i = SymbolicUtils.StableIndex([1, 2])
-    arr = rand(3, 3)
+    arr = [1.0 2.0 3.0; 4.0 5.0 6.0; 7.0 8.0 9.0]
     @test arr[i] == arr[1, 2]
     arr[i] = 4.5
     @test arr[1, 2] == 4.5

@@ -1,4 +1,3 @@
-using Random: shuffle, seed!
 using TermInterface: maketerm
 using SymbolicUtils
 using SymbolicUtils: Const, getdepth, Rewriters, Sym, Term, term, unwrap_const
@@ -365,11 +364,8 @@ end
     @test unwrap_const(simplify(tan(x)^2 - sec(x)^2)) == -1
     @test unwrap_const(simplify(sec(x)^2 - tan(x)^2)) == 1
     @test unwrap_const(simplify(cot(x)^2 - csc(x)^2)) == -1
-    seed!(1131)
-    for _ in 1:20
-        t = 2π * rand()
-        abs(cos(t)) < 0.2 && continue
-        abs(sin(t)) < 0.2 && continue
+    for quadrant in 0:3, offset in (0.25, 0.5, 0.75, 1.0, 1.25)
+        t = quadrant * (π / 2) + offset
         @test Float64(unwrap_const(substitute(simplify(tan(x)^2 - sec(x)^2), Dict(x => t)))) ≈
             (tan(t)^2 - sec(t)^2) atol = 1.0e-10
         @test Float64(unwrap_const(substitute(simplify(cot(x)^2 - csc(x)^2), Dict(x => t)))) ≈

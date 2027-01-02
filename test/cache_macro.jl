@@ -3,7 +3,7 @@ using SymbolicUtils: BasicSymbolic, @cache, associated_cache, set_limit!, get_li
     clear_cache!, SymbolicKey, metadata, maketerm, get_cache_key,
     unwrap_const
 using OhMyThreads: tmap
-using Random
+using StableRNGs: StableRNG
 
 @cache function f1(x::BasicSymbolic)::BasicSymbolic
     return 2x + 1
@@ -33,15 +33,19 @@ end
     @test get_limit(f1) == 10
     SymbolicUtils.set_retain_fraction!(f1, 0.1)
     @test SymbolicUtils.get_retain_fraction(f1) == 0.1
+    SymbolicUtils.set_retain_fraction!(f1, 0.0)
     for i in 1:8
         xx = setmetadata(xx, Int, i)
         f1(xx)
         @test length(cache) == i + 2
     end
     xx = setmetadata(xx, Int, 9)
-    f1(xx)
-    @test length(cache) < 10
+    val = f1(xx)
+    @test length(cache) == 1
     @test stats.clears == 1
+    hits = stats.hits
+    @test f1(xx) === val
+    @test stats.hits == hits + 1
 
     hits = stats.hits
     misses = stats.misses
@@ -142,7 +146,7 @@ end
 @testset "Threading" begin
     @syms x y z
     @test isequal(f4(2x + 1), 2(2x + 1) + 1)
-    rng = Xoshiro(3)
+    rng = StableRNG(3)
     function build_rand_expr(vars, depth, maxdepth)
         if depth < maxdepth
             v = build_rand_expr(vars, depth + 1, maxdepth)

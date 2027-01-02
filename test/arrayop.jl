@@ -156,10 +156,12 @@ end
 
 @testset "nested non-symbolic broadcast (#562)" begin
     @syms y[1:3]
+    counter = Ref(0)
+    next_value() = (counter[] += 1)
     # Nested non-symbolic broadcasts used to MethodError in `_copy_broadcast!`.
     # Symbolic array ops cannot fuse per-element impure calls; throw clearly.
     err = try
-        y .+ randn.()
+        y .+ next_value.()
         nothing
     catch e
         e
@@ -167,9 +169,9 @@ end
     @test err isa ArgumentError
     @test occursin("non-symbolic broadcast", sprint(showerror, err))
     @test occursin("collect(x)", sprint(showerror, err))
-    @test_throws ArgumentError y .* rand.()
+    @test_throws ArgumentError y .* next_value.()
     # Workaround: materialize the symbolic array first.
-    result = collect(y) .+ randn.()
+    result = collect(y) .+ next_value.()
     @test length(result) == 3
     @test all(r -> operation(r) === +, result)
 end
@@ -324,8 +326,8 @@ end
 @testset "CSE works" begin
     @syms x[1:4, 1:4] y[1:4, 1:4]
     ex = @arrayop (i, j) x[i, k] * y[k, j]
-    xval = rand(4, 4)
-    yval = rand(4, 4)
+    xval = [0.5 2.0 -1.0 0.0; 1.0 -0.5 3.0 0.5; 0.0 1.5 2.0 -2.0; -1.0 0.0 0.5 3.0]
+    yval = [2.0 0.5 0.0 -1.0; -1.5 2.0 1.0 0.0; 0.5 -2.0 0.0 1.0; 1.0 0.0 3.0 -0.5]
     expr = quote
         let x = $xval, y = $yval
             $(Code.toexpr(Code.cse(ex)))

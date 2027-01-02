@@ -97,7 +97,7 @@ function _has_bigfloat(x::BasicSymbolic)
     return iscall(x) && any(_has_bigfloat, arguments(x))
 end
 
-struct _PolynomialDegreeOverflow <: Exception end
+struct PolynomialDegreeOverflow <: Exception end
 
 function _retry_widened(f)
     try
@@ -109,14 +109,14 @@ function _retry_widened(f)
 end
 
 _is_polynomial_exponent(@nospecialize(x::Real), ::Val{CHECK}) where {CHECK} =
-    (safe_isinteger(x) || CHECK && x == typemax(Int)) && x >= 0
+    (safe_isinteger(x) || CHECK && (x == typemax(Int))::Bool) && (x >= 0)::Bool
 
 function _poly_power(p, exp, ::Val{CHECK}) where {CHECK}
     _isone(exp) && return p
     n = Int(exp)
     if CHECK
         degree = MP.maxdegree(p)
-        last(Base.Checked.mul_with_overflow(degree, n)) && throw(_PolynomialDegreeOverflow())
+        last(Base.Checked.mul_with_overflow(degree, n)) && throw(PolynomialDegreeOverflow())
         if n == typemax(Int) &&
                 (iszero(degree) || MP.nterms(p) != 1 || !(MP.leading_coefficient(p) in (-1, 1)))
             return nothing
@@ -127,7 +127,7 @@ end
 
 function _poly_mul!(p, q, ::Val{CHECK}) where {CHECK}
     CHECK && last(Base.Checked.add_with_overflow(MP.maxdegree(p), MP.maxdegree(q))) &&
-        throw(_PolynomialDegreeOverflow())
+        throw(PolynomialDegreeOverflow())
     return MA.operate!(*, p, q isa PolynomialT ? q : MP.polynomial(q))
 end
 
@@ -297,7 +297,7 @@ function expand(expr::BasicSymbolic{T}, recurse = true)::BasicSymbolic{T} where 
             _from_ppoly(tab, partial_poly)
         end
     catch e
-        e isa _PolynomialDegreeOverflow || rethrow()
+        e isa PolynomialDegreeOverflow || rethrow()
         throw(OverflowError("polynomial degree exceeds typemax(Int)"))
     end
 end
@@ -307,7 +307,7 @@ function _expand_with_fallback(packed, expr::BasicSymbolic{T}, recurse) where {T
     try
         return _retry_widened(packed)
     catch e
-        e isa _PackedExponentOverflow || rethrow()
+        e isa PackedExponentOverflow || rethrow()
     end
     return _retry_widened() do widen
         poly_to_bs = Dict{PolyVarT, BasicSymbolic{T}}()

@@ -1865,41 +1865,66 @@ const _StructuredMatrixNoUH = Union{
     LinearAlgebra.UnitUpperTriangular,
     LinearAlgebra.UpperTriangular,
 }
-# Julia 1.13+ LinearAlgebra.map includes UpperHessenberg; mirror that in the
-# union so Aqua and runtime dispatch stay unambiguous. Older stdlibs omit it.
-@static if VERSION >= v"1.13.0-0"
+# Match the structured matrix union used by LinearAlgebra's `map`.
+@static if VERSION >= v"1.14.0-0"
+    const _StructuredMatrix = Union{
+        _StructuredMatrixNoUH, LinearAlgebra.UpperHessenberg,
+        LinearAlgebra.Symmetric, LinearAlgebra.Hermitian,
+    }
+elseif VERSION >= v"1.13.0-0"
     const _StructuredMatrix = Union{_StructuredMatrixNoUH, LinearAlgebra.UpperHessenberg}
 else
     const _StructuredMatrix = _StructuredMatrixNoUH
 end
 const _SparseVecOrMat = Union{SparseArrays.AbstractCompressedVector, SparseArrays.AbstractSparseMatrixCSC}
-# SparseArrays' broadcast-backed `map` accepts this union of sparse, structured, and
-# sparse column-block types; mirroring it exactly is what settles the intersection.
-const _SparseColumnBlock = SubArray{
+const _SparseColumnBlock{Tv, Ti} = SubArray{
     Tv, 2, <:SparseArrays.AbstractSparseMatrixCSC{Tv, Ti}, Tuple{Base.Slice{Base.OneTo{Int}}, I},
-} where {Tv, Ti, I <: AbstractUnitRange{<:Integer}}
-const _CSC = Union{SparseArrays.FixedSparseCSC, SparseMatrixCSC}
-# Julia 1.10's SparseArrays uses the union without the column block.
-const _SparseOrStructuredLTS = Union{_StructuredMatrix, _CSC}
-const _SparseOrStructured = Union{_SparseColumnBlock, _SparseOrStructuredLTS}
+} where {I <: AbstractUnitRange{<:Integer}}
+@static if VERSION >= v"1.14.0-0"
+    # SparseArrays binds Tv and Ti over the whole CSC-or-view union.
+    const _SparseCSCOrColumnBlock{Tv, Ti} = Union{
+        SparseArrays.AbstractSparseMatrixCSC{Tv, Ti}, _SparseColumnBlock{Tv, Ti},
+    }
+    const _SparseMapTypes = (
+        SparseArrays.AbstractSparseMatrixCSC, Union{_SparseCSCOrColumnBlock, _StructuredMatrix},
+    )
+    const _SparseMatrixWrapper = Union{
+        LinearAlgebra.Adjoint{<:Any, <:SparseArrays.AbstractSparseMatrixCSC},
+        LinearAlgebra.Transpose{<:Any, <:SparseArrays.AbstractSparseMatrixCSC},
+    }
+    const _SparseColumnView = SubArray{
+        Tv, 1, <:SparseArrays.AbstractSparseMatrixCSC{Tv, Ti},
+        Tuple{Base.Slice{Base.OneTo{Int}}, Int}, false,
+    } where {Tv, Ti}
+    const _SparseVectorRangeView = SubArray{
+        Tv, 1, <:SparseArrays.AbstractSparseVector{Tv, Ti}, <:Tuple{AbstractUnitRange}, false,
+    } where {Tv, Ti}
+    const _SparseUnaryMapTypes = (_SparseMatrixWrapper, Union{_SparseColumnView, _SparseVectorRangeView})
+else
+    const _CSC = Union{SparseArrays.FixedSparseCSC, SparseMatrixCSC}
+    # Julia 1.10's SparseArrays uses the union without the column block.
+    const _SparseOrStructuredLTS = Union{_StructuredMatrix, _CSC}
+    const _SparseOrStructured = Union{_SparseColumnBlock, _SparseOrStructuredLTS}
+    const _SparseMapTypes = (SparseMatrixCSC, SparseVector, _CSC, _SparseOrStructuredLTS, _SparseOrStructured)
+    const _SparseUnaryMapTypes = (_CSC, SparseMatrixCSC)
+    for S in (SparseArrays.AbstractSparseMatrixCSC, _CSC)
+        @eval function Base.map(f::BasicSymbolic{T}, x::$S, xs::SparseMatrixCSC...) where {T}
+            return _map(T, f, x, xs...)
+        end
+    end
+end
 const _AdjointVector = LinearAlgebra.Adjoint{<:Any, <:AbstractVector}
 const _TransposeVector = LinearAlgebra.Transpose{<:Any, <:AbstractVector}
 for S in (
-        _StructuredMatrix, SparseMatrixCSC, SparseVector, _SparseVecOrMat, _CSC,
-        _SparseOrStructuredLTS, _SparseOrStructured, _AdjointVector, _TransposeVector,
+        _StructuredMatrix, _SparseVecOrMat, _SparseMapTypes..., _AdjointVector, _TransposeVector,
         StaticArraysCore.StaticArray,
     )
     @eval function Base.map(f::BasicSymbolic{T}, x::$S, xs::$S...) where {T}
         return _map(T, f, x, xs...)
     end
 end
-for S in (SparseArrays.AbstractCompressedVector, SparseArrays.AbstractSparseMatrixCSC, _CSC, SparseMatrixCSC)
+for S in (SparseArrays.AbstractCompressedVector, SparseArrays.AbstractSparseMatrixCSC, _SparseUnaryMapTypes...)
     @eval Base.map(f::BasicSymbolic{T}, x::$S) where {T} = _map(T, f, x)
-end
-for S in (SparseArrays.AbstractSparseMatrixCSC, _CSC)
-    @eval function Base.map(f::BasicSymbolic{T}, x::$S, xs::SparseMatrixCSC...) where {T}
-        return _map(T, f, x, xs...)
-    end
 end
 function Base.map(f::BasicSymbolic{T}, x::StaticArraysCore.StaticArray, xs::AbstractArray...) where {T}
     return _map(T, f, x, xs...)

@@ -103,6 +103,10 @@ end
     @syms x y
     @test isequal(expand(term(*, 1.0, x, Int64(1) << 62, 4)), (Float64(2)^64) * x)
     @test isequal(expand(term(*, 1 // 1, x, Int64(1) << 62, 4)), big(2)^64 * x)
+    float_unit = expand(term(*, 1.0, x, 2, 3))
+    rational_unit = expand(term(*, 1 // 1, x, 2, 3))
+    @test SymbolicUtils.get_mul_coefficient(float_unit) isa Float64
+    @test SymbolicUtils.get_mul_coefficient(rational_unit) isa Rational
     @test isequal(expand((1.0e-310 * x + 1.0e-310 * y) / 1.0e-310), x + y)
     @test isequal(expand(x^(Int64(1) << 32)), x^(Int64(1) << 32))
 
